@@ -37,8 +37,8 @@ func releaseMetadataStaysSynchronized() throws {
     let downloadURL = try #require(manifest?["downloadURL"] as? String)
     let releaseNotesURL = try #require(manifest?["releaseNotesURL"] as? String)
 
-    #expect(version == "0.32.11")
-    #expect(build == "174")
+    #expect(version == "0.32.12")
+    #expect(build == "175")
     #expect(manifestVersion == version)
     #expect(manifestBuild == Int(build))
     #expect(
