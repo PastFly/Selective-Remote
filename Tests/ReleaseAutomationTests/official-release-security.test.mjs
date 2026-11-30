@@ -6,6 +6,7 @@ import { pathToFileURL } from "node:url";
 import test from "node:test";
 
 import {
+  resolveOfficialRelease,
   runOfficialReleasePreflight,
   validateOfficialReleasePreflight,
 } from "../../scripts/official_release_preflight.mjs";
@@ -51,9 +52,45 @@ test("accepts a complete exact official-release preflight", () => {
     version: "0.32.0",
     build: 163,
     tag: "v0.32.0",
+    releaseVersion: "0.32.0",
+    prerelease: false,
     teamID: "ABCDE12345",
     signingIdentity: "Developer ID Application: Example Company (ABCDE12345)",
   });
+});
+
+test("beta has an exact tag and asset but retains the numeric bundle version", () => {
+  const releaseVersion = "0.32.0-beta.1";
+  const tag = `v${releaseVersion}`;
+  const beta = withInput({
+    tag,
+    manifestReleaseVersion: releaseVersion,
+    manifestDownloadURL:
+      `https://github.com/PastFly/Selective-Remote/releases/download/${tag}/SelectiveRemote-${releaseVersion}-arm64.dmg`,
+    manifestReleaseNotesURL: `https://github.com/PastFly/Selective-Remote/releases/tag/${tag}`,
+  });
+  const result = validateOfficialReleasePreflight(beta);
+  assert.equal(result.version, "0.32.0");
+  assert.equal(result.releaseVersion, releaseVersion);
+  assert.equal(result.prerelease, true);
+  assert.throws(() => validateOfficialReleasePreflight({
+    ...beta, tag: "v0.32.0-beta.01",
+  }), /does not match version/u);
+  assert.throws(() => validateOfficialReleasePreflight({
+    ...beta, manifestReleaseVersion: undefined,
+  }), /manifest release version/u);
+  assert.throws(() => validateOfficialReleasePreflight({
+    ...beta, manifestDownloadURL: completeInput.manifestDownloadURL,
+  }), /download URL/u);
+});
+
+test("release numbers match canonical macOS updater syntax and range", () => {
+  for (const version of ["00.32.0", "0.032.0", "0.32.00", "0.32.9223372036854775808"]) {
+    assert.throws(() => resolveOfficialRelease(version, `v${version}`), /bundle version/u);
+  }
+  assert.throws(() => resolveOfficialRelease("0.32.0", "v0.32.0-beta.9223372036854775808"), /does not match version/u);
+  assert.equal(resolveOfficialRelease("0.32.9223372036854775807",
+    "v0.32.9223372036854775807-beta.9223372036854775807").prerelease, true);
 });
 
 test("public update feed stays on the downloadable 0.31.0 release before 0.32.0 publication", async () => {
@@ -106,6 +143,20 @@ test("official preflight reads the tagged candidate while public feed remains 0.
     );
     assert.equal(result.version, "0.32.0");
     assert.equal(result.build, 163);
+
+    const betaVersion = "0.32.0-beta.1";
+    const betaTag = `v${betaVersion}`;
+    const betaEnv = { ...env, TAG: betaTag };
+    await assert.rejects(runOfficialReleasePreflight(pathToFileURL(root + "/"), betaEnv), /updates\.prerelease\.candidate\.json/u);
+    await writeFile(join(root, "Resources/updates.prerelease.candidate.json"), JSON.stringify({
+      ...candidate,
+      releaseVersion: betaVersion,
+      downloadURL: `https://github.com/PastFly/Selective-Remote/releases/download/${betaTag}/SelectiveRemote-${betaVersion}-arm64.dmg`,
+      releaseNotesURL: `https://github.com/PastFly/Selective-Remote/releases/tag/${betaTag}`,
+    }));
+    const beta = await runOfficialReleasePreflight(pathToFileURL(root + "/"), betaEnv);
+    assert.equal(beta.releaseVersion, betaVersion);
+    assert.equal(beta.prerelease, true);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -206,11 +257,15 @@ test("official publication is manual and community DMG is an explicit separate m
   assert.match(releaseWorkflow, /EXPECTED_TEAM_ID:\s*\$\{\{ vars\.APPLE_TEAM_ID \}\}/u);
   assert.match(releaseWorkflow, /EXPECTED_SIGNING_IDENTITY:\s*\$\{\{ vars\.DEVELOPER_ID_APPLICATION_IDENTITY \}\}/u);
   assert.match(releaseWorkflow, /official_release_preflight\.mjs/u);
+  assert.match(releaseWorkflow, /rev-list -n 1 "refs\/tags\/\$tag"/u);
   assert.match(releaseWorkflow, /SOURCE_COMMIT:\s*\$\{\{ steps\.release\.outputs\.source_commit \}\}/u);
   assert.doesNotMatch(releaseWorkflow, /tag_commit[^\n]*GITHUB_SHA/u);
   assert.doesNotMatch(releaseWorkflow, /ad-hoc signed community DMG/u);
   assert.match(testDMGWorkflow, /SELECTIVEREMOTE_RELEASE_MODE:\s*community/u);
   assert.match(buildScript, /SELECTIVEREMOTE_RELEASE_MODE:-/u);
+  assert.match(buildScript, /CFBundleShortVersionString string \$VERSION/u);
+  assert.match(buildScript, /SelectiveRemoteReleaseVersion string \$RELEASE_VERSION/u);
+  assert.match(buildScript, /SelectiveRemotePrereleaseUpdateFeedURL string \$PRERELEASE_UPDATE_FEED_URL/u);
   assert.match(buildScript, /official\)\s*[\s\S]*Developer\\ ID\\ Application:/u);
   assert.match(buildScript, /community\)\s*[\s\S]*SIGN_IDENTITY="-"/u);
   assert.doesNotMatch(buildScript, /find-identity[^\n]*Developer ID Application/u);

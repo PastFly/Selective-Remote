@@ -27,6 +27,7 @@ function release({ draft = true, assets = true } = {}) {
   return {
     tag_name: tag,
     draft,
+    prerelease: false,
     assets: assets ? [
       { name: dmgName, size: dmgBytes.length, digest: `sha256:${digest}` },
       { name: hashName, size: Buffer.byteLength(checksumText),
@@ -49,8 +50,9 @@ function scenario({ initialRelease = null, failAt = "", checksum = checksumText 
     async buildOfficial() { maybeFail("buildOfficial"); },
     async localArtifacts() {
       maybeFail("localArtifacts");
-      return { dmgName, hashName, digest };
+      return { dmgPath: dmgName, dmgName, hashName, digest };
     },
+    async verifyLocalArtifact() { maybeFail("verifyLocalArtifact"); },
     async createDraft() {
       maybeFail("createDraft");
       remoteRelease = release({ assets: false });
@@ -111,8 +113,20 @@ test("existing tag without a release stages and verifies assets before feed prom
   assert.equal(result.feedAdvanced, true);
   assert.equal(state.publicVersion, version);
   assert.equal(state.remoteRelease.draft, false);
+  assert.ok(state.stages.indexOf("verifyLocalArtifact") < state.stages.indexOf("createDraft"));
   assert.ok(state.stages.indexOf("publishDraft") < state.stages.indexOf("promoteFeed"));
   assert.ok(state.stages.indexOf("verifyPublishedArtifact") < state.stages.indexOf("promoteFeed"));
+});
+
+test("local DMG verification failure prevents every GitHub release write", async () => {
+  const state = scenario({ failAt: "verifyLocalArtifact" });
+  await assert.rejects(runReleasePublication({ tag, version, sourceCommit,
+    operations: state.operations }), /test-only verifyLocalArtifact failure/u);
+  assert.equal(state.remoteRelease, null);
+  assert.equal(state.publicVersion, "0.31.0");
+  for (const write of ["createDraft", "uploadAssets", "publishDraft", "promoteFeed"]) {
+    assert.ok(!state.stages.includes(write));
+  }
 });
 
 test("missing DMG on a published release blocks retry and keeps the previous feed", async () => {
@@ -189,6 +203,73 @@ test("retry completes a published release whose feed promotion previously failed
   assert.equal(state.publicVersion, version);
 });
 
+test("beta publication rejects an existing release in the wrong channel before uploading", async () => {
+  const state = scenario({ initialRelease: {
+    ...release(), tag_name: "v0.32.0-beta.1",
+  } });
+  await assert.rejects(runReleasePublication({
+    tag: "v0.32.0-beta.1", version, sourceCommit, operations: state.operations,
+  }), /release channel/u);
+  assert.ok(!state.stages.includes("uploadAssets"));
+  assert.ok(!state.stages.includes("promoteFeed"));
+});
+
+test("a beta release verifies the beta-named DMG and leaves stable metadata untouched", async () => {
+  const releaseVersion = "0.32.0-beta.1";
+  const betaTag = `v${releaseVersion}`;
+  const betaDMG = `SelectiveRemote-${releaseVersion}-arm64.dmg`;
+  const betaChecksumText = `${digest}  ${betaDMG}\n`;
+  const betaChecksumDigest = createHash("sha256").update(betaChecksumText).digest("hex");
+  const beta = {
+    ...release(), tag_name: betaTag, prerelease: true,
+    assets: [
+      { name: betaDMG, size: dmgBytes.length, digest: `sha256:${digest}` },
+      { name: `${betaDMG}.sha256`, size: Buffer.byteLength(betaChecksumText),
+        digest: `sha256:${betaChecksumDigest}` },
+    ],
+  };
+  const stages = [];
+  let published = beta;
+  const result = await runReleasePublication({
+    tag: betaTag, version, sourceCommit,
+    operations: {
+      async verifyTag(actualTag) { assert.equal(actualTag, betaTag); },
+      async getRelease() { return published; },
+      async buildOfficial() { stages.push("build"); },
+      async localArtifacts(actualVersion) {
+        assert.equal(actualVersion, releaseVersion);
+        return { dmgPath: betaDMG, digest };
+      },
+      async verifyLocalArtifact(actualPath) {
+        assert.equal(actualPath, betaDMG);
+        stages.push("verified locally");
+      },
+      async uploadAssets() { stages.push("upload"); },
+      async readChecksumAsset() { return betaChecksumText; },
+      async publishDraft(actualTag) {
+        assert.equal(actualTag, betaTag);
+        published = { ...beta, draft: false };
+      },
+      async verifyPublishedArtifact(actualTag, actualDigest) {
+        assert.equal(actualTag, betaTag);
+        assert.equal(actualDigest, digest);
+        stages.push("verified");
+      },
+      async promoteFeed(actualTag, actualSource, prerelease) {
+        assert.equal(actualTag, betaTag);
+        assert.equal(actualSource, sourceCommit);
+        assert.equal(prerelease, true);
+        assert.equal(published.prerelease, true);
+        assert.equal(published.draft, false);
+        stages.push("promoted");
+        return true;
+      },
+    },
+  });
+  assert.equal(result.feedAdvanced, true);
+  assert.deepEqual(stages, ["build", "verified locally", "upload", "verified", "promoted"]);
+});
+
 test("local and published assets must match the exact SHA-256 sidecar", async () => {
   const root = await mkdtemp(join(tmpdir(), "sr-release-assets-"));
   try {
@@ -240,6 +321,45 @@ test("feed promotion pushes one verified manifest commit and a retry is idempote
     const second = await promotePublicFeed({ repositoryPath: checkout, tagCommit });
     assert.equal(second, false);
     assert.equal(git("--git-dir", remote, "rev-parse", "main"), head);
+
+    git("-C", checkout, "pull", "--ff-only", "origin", "main");
+    const betaPath = "Resources/updates.prerelease.json";
+    const betaCandidatePath = "Resources/updates.prerelease.candidate.json";
+    const beta = { version: "0.32.1", releaseVersion: "0.32.1-beta.2", build: 164 };
+    await writeFile(join(checkout, betaCandidatePath), JSON.stringify(beta));
+    git("-C", checkout, "add", betaCandidatePath);
+    git("-C", checkout, "commit", "-m", "test-only beta candidate");
+    git("-C", checkout, "push", "origin", "main");
+    const betaCommit = git("-C", checkout, "rev-parse", "HEAD");
+    assert.equal(await promotePublicFeed({ repositoryPath: checkout, tagCommit: betaCommit, prerelease: true }), true);
+    assert.deepEqual(JSON.parse(git("--git-dir", remote, "show", `main:${betaPath}`)), beta);
+    assert.equal(git("--git-dir", remote, "show", "main:Resources/updates.json"), published);
+    assert.equal(await promotePublicFeed({ repositoryPath: checkout, tagCommit: betaCommit, prerelease: true }), false);
+
+    git("-C", checkout, "pull", "--ff-only", "origin", "main");
+    await writeFile(join(checkout, "Resources/updates.candidate.json"), JSON.stringify({
+      version: "0.32.1", build: 164,
+    }));
+    git("-C", checkout, "add", "Resources/updates.candidate.json");
+    git("-C", checkout, "commit", "-m", "test-only nonmonotonic stable build");
+    git("-C", checkout, "push", "origin", "main");
+    const reusedBuild = git("-C", checkout, "rev-parse", "HEAD");
+    await assert.rejects(promotePublicFeed({ repositoryPath: checkout, tagCommit: reusedBuild }), /does not advance/u);
+    assert.equal(git("--git-dir", remote, "show", "main:Resources/updates.json"), published);
+
+    for (const [candidatePath, regressed, prerelease] of [
+      ["Resources/updates.candidate.json", { version: "0.31.9", build: 165 }, false],
+      [betaCandidatePath, { version: "0.32.0", releaseVersion: "0.32.0-beta.3", build: 165 }, true],
+      [betaCandidatePath, { version: "0.32.1", releaseVersion: "0.32.1-beta.1", build: 165 }, true],
+    ]) {
+      await writeFile(join(checkout, candidatePath), JSON.stringify(regressed));
+      git("-C", checkout, "add", candidatePath);
+      git("-C", checkout, "commit", "-m", "test-only lower release version");
+      git("-C", checkout, "push", "origin", "main");
+      const tagCommit = git("-C", checkout, "rev-parse", "HEAD");
+      await assert.rejects(promotePublicFeed({ repositoryPath: checkout, tagCommit, prerelease }), /version regresses/u);
+      assert.equal(git("--git-dir", remote, "rev-parse", "main"), tagCommit);
+    }
   } finally {
     await rm(root, { recursive: true, force: true });
   }

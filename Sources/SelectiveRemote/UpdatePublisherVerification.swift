@@ -119,6 +119,22 @@ enum UpdatePublisherVerifier {
     }
 }
 
+enum UpdateBundleRelease {
+    static func matches(
+        _ info: [String: Any],
+        manifest: SelectiveRemoteUpdateManifest
+    ) -> Bool {
+        guard info["CFBundleShortVersionString"] as? String == manifest.version,
+              let build = info["CFBundleVersion"] as? String,
+              Int(build) == manifest.build
+        else { return false }
+
+        // Stable bundles shipped before release channels have no separate release label.
+        let label = info["SelectiveRemoteReleaseVersion"] ?? manifest.version
+        return label as? String == (manifest.releaseVersion ?? manifest.version)
+    }
+}
+
 enum UpdateInstallationScript {
     static func make() -> String {
         #"""

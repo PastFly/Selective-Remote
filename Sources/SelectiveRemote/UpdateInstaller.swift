@@ -124,6 +124,7 @@ enum UpdateInstallerError: LocalizedError, Sendable {
     case applicationMissing
     case invalidApplicationSignature
     case bundleIdentifierMismatch
+    case bundleReleaseMismatch
     case missingPublisherIdentity
     case invalidPublisherIdentity
     case translocatedApplication
@@ -150,6 +151,8 @@ enum UpdateInstallerError: LocalizedError, Sendable {
             UpdateLocalization.text(ru: "Проверка подписи приложения из DMG завершилась ошибкой.", en: "The application signature in the DMG failed verification.")
         case .bundleIdentifierMismatch:
             UpdateLocalization.text(ru: "Bundle identifier приложения в DMG не совпадает с установленным Selective Remote.", en: "The application bundle identifier in the DMG does not match the installed Selective Remote app.")
+        case .bundleReleaseMismatch:
+            UpdateLocalization.text(ru: "Версия, сборка или канал приложения в DMG не совпадают с объявленным обновлением.", en: "The application version, build, or channel in the DMG does not match the advertised update.")
         case .missingPublisherIdentity:
             UpdateLocalization.text(ru: "Эта сборка не содержит доверенную identity официального издателя и не может устанавливать обновления автоматически.", en: "This build does not contain a trusted official publisher identity and cannot install updates automatically.")
         case .invalidPublisherIdentity:
@@ -177,6 +180,7 @@ private final class UpdateDownloadOperation: @unchecked Sendable {
     private let lock = NSLock()
     private var task: URLSessionDownloadTask?
     private var finished = false
+    private var cancelled = false
 
     init(sourceURL: URL, destinationURL: URL) {
         self.sourceURL = sourceURL
@@ -197,6 +201,14 @@ private final class UpdateDownloadOperation: @unchecked Sendable {
     }
 
     func start() async throws -> URL {
+        try await withTaskCancellationHandler {
+            try await startDownload()
+        } onCancel: {
+            cancel()
+        }
+    }
+
+    private func startDownload() async throws -> URL {
         try await withCheckedThrowingContinuation { continuation in
             let task = URLSession.shared.downloadTask(with: sourceURL) { [self] temporaryURL, response, error in
                 defer { markFinished() }
@@ -230,14 +242,28 @@ private final class UpdateDownloadOperation: @unchecked Sendable {
             }
             lock.lock()
             self.task = task
+            let cancelledBeforeStart = cancelled
             lock.unlock()
-            task.resume()
+            if cancelledBeforeStart {
+                task.cancel()
+            } else {
+                task.resume()
+            }
         }
+    }
+
+    private func cancel() {
+        lock.lock()
+        cancelled = true
+        let downloadTask = task
+        lock.unlock()
+        downloadTask?.cancel()
     }
 
     private func markFinished() {
         lock.lock()
         finished = true
+        task = nil
         lock.unlock()
     }
 }
@@ -272,7 +298,9 @@ enum UpdateInstaller {
            attributes.isRegularFile == true, attributes.isSymbolicLink != true,
            (attributes.fileSize ?? 0) > 1_048_576 {
             stage(.verifying)
-            if try await sha256Hex(of: destinationURL) == publishedSHA256 {
+            let cachedChecksum = try await sha256Hex(of: destinationURL)
+            try Task.checkCancellation()
+            if cachedChecksum == publishedSHA256 {
                 try markWebDownload(destinationURL, sourceURL: sourceURL)
                 progress(1)
                 return destinationURL
@@ -297,6 +325,7 @@ enum UpdateInstaller {
         defer { progressTask.cancel() }
 
         let downloadedURL = try await operation.start()
+        try Task.checkCancellation()
         progress(0.985)
         stage(.verifying)
         try await validatePublishedChecksum(for: downloadedURL, sourceURL: sourceURL, publishedSHA256: publishedSHA256)
@@ -317,7 +346,10 @@ enum UpdateInstaller {
         return destinationURL
     }
 
-    static func mountValidatedDMG(_ dmgURL: URL) throws -> MountedSelectiveRemoteUpdate {
+    static func mountValidatedDMG(
+        _ dmgURL: URL,
+        expected manifest: SelectiveRemoteUpdateManifest
+    ) throws -> MountedSelectiveRemoteUpdate {
         let output = try runAndCapture(
             "/usr/bin/hdiutil",
             arguments: ["attach", "-plist", "-nobrowse", "-readonly", dmgURL.path]
@@ -364,6 +396,9 @@ enum UpdateInstaller {
                 expected: publisher
             )
             try UpdatePublisherVerifier.verifyApplication(at: appURL, expected: publisher)
+            guard let info = Bundle(url: appURL)?.infoDictionary,
+                  UpdateBundleRelease.matches(info, manifest: manifest)
+            else { throw UpdateInstallerError.bundleReleaseMismatch }
             return MountedSelectiveRemoteUpdate(
                 dmgURL: dmgURL,
                 mountURL: mountURL,

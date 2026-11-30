@@ -12,6 +12,7 @@ import {
   releaseRepository,
   runReleasePublication,
   validateLocalArtifacts,
+  verifyPublicFeedCandidate,
 } from "./official_release_publication.mjs";
 
 const execFile = promisify(execFileCallback);
@@ -25,12 +26,12 @@ async function capture(program, args) {
   return stdout.trim();
 }
 
-async function visible(program, args) {
+async function visible(program, args, env = process.env) {
   await new Promise((resolvePromise, reject) => {
     const child = spawn(program, args, {
       cwd: repositoryPath,
       stdio: "inherit",
-      env: process.env,
+      env,
     });
     child.on("error", reject);
     child.on("close", (code) => code === 0
@@ -63,12 +64,15 @@ async function downloadedChecksum(tag, version) {
   }
 }
 
-function productionOperations({ version, sourceCommit }) {
+function productionOperations({ version, build, releaseVersion, prerelease, sourceCommit }) {
+  const verifyArtifact = (dmgPath) => visible("./scripts/verify_official_release_asset.sh", [
+    dmgPath, version, String(build), releaseVersion,
+  ]);
   return {
     async verifyTag(tag) {
       const [head, tagCommit, remoteRefs] = await Promise.all([
         capture("git", ["rev-parse", "HEAD"]),
-        capture("git", ["rev-list", "-n", "1", tag]),
+        capture("git", ["rev-list", "-n", "1", `refs/tags/${tag}`]),
         capture("git", ["ls-remote", "--tags", "origin",
           `refs/tags/${tag}`, `refs/tags/${tag}^{}`]),
       ]);
@@ -79,19 +83,23 @@ function productionOperations({ version, sourceCommit }) {
           || remoteCommit !== sourceCommit) {
         throw new Error("release tag is missing or does not match exact checked-out source");
       }
+      await verifyPublicFeedCandidate({ repositoryPath, tagCommit, prerelease });
     },
     getRelease: releaseForTag,
     async buildOfficial() {
-      await visible("./scripts/build_app.sh", []);
+      await visible("./scripts/build_app.sh", [], {
+        ...process.env, SELECTIVEREMOTE_RELEASE_VERSION: releaseVersion,
+      });
     },
     async localArtifacts() {
-      const name = `SelectiveRemote-${version}-arm64.dmg`;
+      const name = `SelectiveRemote-${releaseVersion}-arm64.dmg`;
       return validateLocalArtifacts(
         join(repositoryPath, "dist", name),
         join(repositoryPath, "dist", `${name}.sha256`),
-        version,
+        releaseVersion,
       );
     },
+    verifyLocalArtifact: verifyArtifact,
     async createDraft(tag) {
       const notes = await capture("python3", ["scripts/release_notes.py", version]);
       if (!notes) throw new Error("official release notes are empty");
@@ -102,7 +110,8 @@ function productionOperations({ version, sourceCommit }) {
         await visible("gh", ["release", "create", tag,
           "--repo", releaseRepository,
           "--draft", "--verify-tag", "--fail-on-no-commits",
-          "--title", `Selective Remote ${version}`,
+          ...(prerelease ? ["--prerelease", "--latest=false"] : []),
+          "--title", `Selective Remote ${releaseVersion}`,
           "--notes-file", file]);
       } finally {
         await rm(root, { recursive: true, force: true });
@@ -113,36 +122,37 @@ function productionOperations({ version, sourceCommit }) {
         local.dmgPath, local.hashPath,
         "--repo", releaseRepository, "--clobber"]);
     },
-    readChecksumAsset: (tag) => downloadedChecksum(tag, version),
+    readChecksumAsset: (tag) => downloadedChecksum(tag, releaseVersion),
     async publishDraft(tag) {
       await visible("gh", ["release", "edit", tag,
-        "--repo", releaseRepository, "--draft=false", "--latest"]);
+        "--repo", releaseRepository, "--draft=false",
+        ...(prerelease ? ["--prerelease", "--latest=false"] : ["--latest"])]);
     },
     async verifyPublishedArtifact(tag, expectedDigest) {
       const root = await mkdtemp(join(tmpdir(), "sr-release-verify-"));
-      const dmgName = `SelectiveRemote-${version}-arm64.dmg`;
+      const dmgName = `SelectiveRemote-${releaseVersion}-arm64.dmg`;
       const hashName = `${dmgName}.sha256`;
       try {
         await visible("gh", ["release", "download", tag,
           "--repo", releaseRepository,
           "--pattern", dmgName,
           "--dir", root]);
-        const checksum = await downloadedChecksum(tag, version);
+        const checksum = await downloadedChecksum(tag, releaseVersion);
         const hashPath = join(root, hashName);
         await writeFile(hashPath, checksum);
         const local = await validateLocalArtifacts(
-          join(root, dmgName), hashPath, version,
+          join(root, dmgName), hashPath, releaseVersion,
         );
         if (local.digest !== expectedDigest) {
           throw new Error("downloaded release DMG differs from the published checksum");
         }
-        await visible("./scripts/verify_official_release_asset.sh", [local.dmgPath]);
+        await verifyArtifact(local.dmgPath);
       } finally {
         await rm(root, { recursive: true, force: true });
       }
     },
     async promoteFeed(_tag, tagCommit) {
-      return promotePublicFeed({ repositoryPath, tagCommit });
+      return promotePublicFeed({ repositoryPath, tagCommit, prerelease });
     },
   };
 }
@@ -162,6 +172,9 @@ async function main() {
     sourceCommit: process.env.SOURCE_COMMIT,
     operations: productionOperations({
       version: preflight.version,
+      build: preflight.build,
+      releaseVersion: preflight.releaseVersion,
+      prerelease: preflight.prerelease,
       sourceCommit: process.env.SOURCE_COMMIT,
     }),
   });

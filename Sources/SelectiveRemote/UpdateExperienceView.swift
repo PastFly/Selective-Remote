@@ -69,8 +69,22 @@ private struct UpdateSettingsView: View {
         Form {
             Section("Версия приложения") {
                 LabeledContent("Установлено") {
-                    Text(AppBuildInfo.fullText).monospacedDigit()
+                    Text(installedVersionText).monospacedDigit()
                 }
+                Picker(
+                    UpdateLocalization.text(ru: "Канал обновлений", en: "Update Channel"),
+                    selection: Binding(
+                        get: { model.updateChannel },
+                        set: model.selectUpdateChannel
+                    )
+                ) {
+                    Text(UpdateLocalization.text(ru: "Стабильный", en: "Stable"))
+                        .tag(UpdateChannel.stable)
+                    Text(UpdateLocalization.text(ru: "Предрелизный", en: "Pre-release"))
+                        .tag(UpdateChannel.prerelease)
+                }
+                .pickerStyle(.menu)
+                .disabled(model.updateDownloadStage == .installing)
                 if let version = model.availableUpdateVersion {
                     LabeledContent("Доступно") {
                         Text(version)
@@ -93,10 +107,16 @@ private struct UpdateSettingsView: View {
                     .disabled(!model.automaticallyCheckForUpdates)
                 if model.supportsAutomaticUpdateInstallation {
                     Toggle(UpdateLocalization.text(
-                        ru: "При запуске устанавливать обновление и перезапускать приложение",
-                        en: "Install updates and restart the app at launch"
-                    ), isOn: $model.automaticallyInstallUpdatesOnLaunch)
+                        ru: "Автоматически устанавливать обновления и перезапускать приложение",
+                        en: "Automatically install updates and restart the app"
+                    ), isOn: $model.automaticallyInstallUpdates)
                     .disabled(!model.automaticallyCheckForUpdates || !model.automaticallyDownloadUpdates)
+                    Text(UpdateLocalization.text(
+                        ru: "Установка начнётся, когда нет активных сеансов и передач.",
+                        en: "Installation starts when there are no active sessions or transfers."
+                    ))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
                 } else {
                     Text(UpdateLocalization.text(
                         ru: "В Community для установки откройте скачанный DMG. Установка с перезапуском из приложения доступна сборкам с Developer ID.",
@@ -152,6 +172,11 @@ private struct UpdateSettingsView: View {
             }
         }
         .formStyle(.grouped)
+    }
+
+    private var installedVersionText: String {
+        let version = UpdateService.configuredReleaseVersion() ?? AppBuildInfo.version
+        return "\(AppBrand.name) v\(version) (\(AppBuildInfo.build))"
     }
 
     @ViewBuilder
@@ -429,9 +454,7 @@ struct UpdateExperiencePopover: View {
             if model.availableUpdateManifest != nil {
                 updateStep(
                     title: UpdateLocalization.text(ru: "Установка", en: "Installation"),
-                    detail: model.updateDownloadStage == .installing
-                        ? UpdateLocalization.text(ru: "Перезапуск приложения…", en: "Restarting application…")
-                        : nil,
+                    detail: installationStepDetail,
                     state: model.updateDownloadStage == .installing ? .active : .pending
                 )
             }
@@ -447,6 +470,19 @@ struct UpdateExperiencePopover: View {
             RoundedRectangle(cornerRadius: 12)
                 .strokeBorder(Color.primary.opacity(0.06))
         }
+    }
+
+    private var installationStepDetail: String? {
+        if model.updateDownloadStage == .installing {
+            return UpdateLocalization.text(ru: "Перезапуск приложения…", en: "Restarting application…")
+        }
+        if model.updateDownloadStage == .ready, model.isUpdateInstallationQueued {
+            return UpdateLocalization.text(
+                ru: "Ожидает завершения активной работы",
+                en: "Waiting for current activity to finish"
+            )
+        }
+        return nil
     }
 
     private enum StepState {

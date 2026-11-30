@@ -4,6 +4,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { promisify } from "node:util";
+import { officialUpdateFeedPaths, resolveOfficialRelease } from "./official_release_preflight.mjs";
 
 const RELEASE_OWNER = "PastFly";
 const RELEASE_REPOSITORY = "Selective-Remote";
@@ -58,11 +59,18 @@ export async function validateLocalArtifacts(dmgPath, hashPath, version) {
   return { dmgPath, hashPath, dmgName, hashName, digest };
 }
 
-export function validateReleaseAssets(release, checksumText, version, localDigest) {
-  const { dmgName, hashName } = assetNames(version);
-  if (!release || release.tag_name !== `v${version}`) {
+function validatePublishedReleaseChannel(release, releaseVersion) {
+  if (!release || release.tag_name !== `v${releaseVersion}`) {
     throw new Error("release tag does not match the candidate manifest");
   }
+  if (release.prerelease !== releaseVersion.includes("-beta.")) {
+    throw new Error("GitHub release channel does not match the candidate manifest");
+  }
+}
+
+export function validateReleaseAssets(release, checksumText, releaseVersion, localDigest) {
+  validatePublishedReleaseChannel(release, releaseVersion);
+  const { dmgName, hashName } = assetNames(releaseVersion);
   const assets = release.assets ?? [];
   for (const name of [dmgName, hashName]) {
     if (assets.filter((asset) => asset.name === name).length !== 1) {
@@ -87,14 +95,17 @@ export function validateReleaseAssets(release, checksumText, version, localDiges
 }
 
 export async function runReleasePublication({ tag, version, sourceCommit, operations }) {
+  const { releaseVersion, prerelease } = resolveOfficialRelease(version, tag);
   await operations.verifyTag(tag, sourceCommit);
   let release = await operations.getRelease(tag);
+  if (release) validatePublishedReleaseChannel(release, releaseVersion);
   let localDigest;
 
   if (!release || release.draft) {
     await operations.buildOfficial();
-    const local = await operations.localArtifacts(version);
+    const local = await operations.localArtifacts(releaseVersion);
     localDigest = local.digest;
+    await operations.verifyLocalArtifact(local.dmgPath);
     if (!release) await operations.createDraft(tag);
     await operations.uploadAssets(tag, local);
     release = await operations.getRelease(tag);
@@ -102,7 +113,7 @@ export async function runReleasePublication({ tag, version, sourceCommit, operat
       throw new Error("release must remain draft until assets are verified");
     }
     validateReleaseAssets(
-      release, await operations.readChecksumAsset(tag), version, localDigest,
+      release, await operations.readChecksumAsset(tag), releaseVersion, localDigest,
     );
     await operations.publishDraft(tag);
   }
@@ -112,50 +123,76 @@ export async function runReleasePublication({ tag, version, sourceCommit, operat
     throw new Error("official release is not published");
   }
   const publishedDigest = validateReleaseAssets(
-    release, await operations.readChecksumAsset(tag), version, localDigest,
+    release, await operations.readChecksumAsset(tag), releaseVersion, localDigest,
   );
   await operations.verifyPublishedArtifact(tag, publishedDigest);
-  const feedAdvanced = await operations.promoteFeed(tag, sourceCommit);
+  const feedAdvanced = await operations.promoteFeed(tag, sourceCommit, prerelease);
   return { feedAdvanced };
 }
 
-export async function promotePublicFeed({ repositoryPath, tagCommit }) {
-  const candidateText = await readFile(
-    join(repositoryPath, "Resources/updates.candidate.json"), "utf8",
-  );
+async function readPublishedFeed(repositoryPath, ref, path, optional) {
+  if (optional && !(await git(repositoryPath, "ls-tree", ref, "--", path))) return null;
+  return JSON.parse(await git(repositoryPath, "show", `${ref}:${path}`));
+}
+
+function manifestReleaseOrder(manifest, prerelease) {
+  const { version, releaseVersion = version } = manifest;
+  const release = resolveOfficialRelease(version, `v${releaseVersion}`);
+  if (release.prerelease !== prerelease) {
+    throw new Error("update manifest release version does not match its channel");
+  }
+  return release.order;
+}
+
+export async function verifyPublicFeedCandidate({ repositoryPath, tagCommit, prerelease = false }) {
+  const { candidatePath, publicPath } = officialUpdateFeedPaths(prerelease);
+  const candidateText = await readFile(join(repositoryPath, candidatePath), "utf8");
   const candidate = JSON.parse(candidateText);
+  const candidateOrder = manifestReleaseOrder(candidate, prerelease);
   await git(repositoryPath, "fetch", "origin", "main");
   const mainHead = await git(repositoryPath, "rev-parse", "origin/main");
-  const publicText = await git(repositoryPath, "show", "origin/main:Resources/updates.json");
-  const publicManifest = JSON.parse(publicText);
-  if (JSON.stringify(publicManifest) === JSON.stringify(candidate)) return false;
+  const publicManifest = await readPublishedFeed(repositoryPath, mainHead, publicPath, prerelease);
+  if (JSON.stringify(publicManifest) === JSON.stringify(candidate)) return null;
   if (mainHead !== tagCommit) {
     throw new Error("main changed after the release tag; public feed was not advanced");
   }
-  const taggedPublic = JSON.parse(await git(
-    repositoryPath, "show", `${tagCommit}:Resources/updates.json`,
-  ));
+  const taggedPublic = await readPublishedFeed(repositoryPath, tagCommit, publicPath, prerelease);
   if (JSON.stringify(publicManifest) !== JSON.stringify(taggedPublic)) {
     throw new Error("public feed changed after the release tag");
   }
-  if (!Number.isSafeInteger(candidate.build)
-      || !Number.isSafeInteger(publicManifest.build)
-      || candidate.build <= publicManifest.build) {
+  if (publicManifest) {
+    const previousOrder = manifestReleaseOrder(publicManifest, prerelease);
+    const change = previousOrder.findIndex((number, index) => number !== candidateOrder[index]);
+    if (change >= 0 && candidateOrder[change] < previousOrder[change]) {
+      throw new Error("candidate feed version regresses within its channel");
+    }
+  }
+  const otherPath = officialUpdateFeedPaths(!prerelease).publicPath;
+  const otherManifest = await readPublishedFeed(repositoryPath, mainHead, otherPath, !prerelease);
+  const publishedBuilds = [publicManifest, otherManifest].filter(Boolean).map((manifest) => manifest.build);
+  if (!Number.isSafeInteger(candidate.build) || candidate.build <= 0
+      || publishedBuilds.some((build) => !Number.isSafeInteger(build) || candidate.build <= build)) {
     throw new Error("candidate feed does not advance the public release");
   }
+  return { candidate, candidateText, publicPath };
+}
 
+export async function promotePublicFeed({ repositoryPath, tagCommit, prerelease = false }) {
+  const promotion = await verifyPublicFeedCandidate({ repositoryPath, tagCommit, prerelease });
+  if (!promotion) return false;
+  const { candidate, candidateText, publicPath } = promotion;
   const tempRoot = await mkdtemp(join(tmpdir(), "sr-publish-feed-"));
   const worktree = join(tempRoot, "worktree");
   let added = false;
   try {
-    await git(repositoryPath, "worktree", "add", "--detach", worktree, "origin/main");
+    await git(repositoryPath, "worktree", "add", "--detach", worktree, tagCommit);
     added = true;
-    await writeFile(join(worktree, "Resources/updates.json"), candidateText);
-    await git(worktree, "add", "Resources/updates.json");
+    await writeFile(join(worktree, publicPath), candidateText);
+    await git(worktree, "add", publicPath);
     await git(worktree,
       "-c", "user.name=github-actions[bot]",
       "-c", "user.email=41898282+github-actions[bot]@users.noreply.github.com",
-      "commit", "-m", `Publish verified ${candidate.version} update feed`);
+      "commit", "-m", `Publish verified ${candidate.releaseVersion ?? candidate.version} update feed`);
     await git(worktree, "push", "origin", "HEAD:refs/heads/main");
   } finally {
     if (added) await git(repositoryPath, "worktree", "remove", worktree);

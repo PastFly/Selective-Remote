@@ -9,18 +9,41 @@ VERSION="0.32.11"
 # by macOS and the update comparator. It is deliberately not shown as part of
 # the public application version.
 BUILD_NUMBER="174"
+is_canonical_version_number() {
+    local number="$1" LC_ALL=C
+    [[ "$number" =~ ^(0|[1-9][0-9]{0,18})$ && ( ${#number} -lt 19 || "$number" < "9223372036854775808" ) ]]
+}
+
+IFS=. read -r major minor patch <<< "$VERSION"
+if [[ "$VERSION" != "$major.$minor.$patch" ]] ||
+    ! is_canonical_version_number "$major" ||
+    ! is_canonical_version_number "$minor" ||
+    ! is_canonical_version_number "$patch"; then
+    echo "Ошибка: VERSION должна состоять из трёх целых чисел без ведущих нулей." >&2
+    exit 1
+fi
+RELEASE_VERSION="${SELECTIVEREMOTE_RELEASE_VERSION:-$VERSION}"
+if [[ "$RELEASE_VERSION" != "$VERSION" ]]; then
+    beta_prefix="$VERSION-beta."
+    beta_number="${RELEASE_VERSION#"$beta_prefix"}"
+    if [[ "$RELEASE_VERSION" != "$beta_prefix"* || "$beta_number" == "0" ]] ||
+        ! is_canonical_version_number "$beta_number"; then
+        echo "Ошибка: SELECTIVEREMOTE_RELEASE_VERSION должна совпадать с VERSION или иметь суффикс -beta.N." >&2
+        exit 1
+    fi
+fi
 APP_NAME="Selective Remote"
 ARTIFACT_NAME="SelectiveRemote"
 EXECUTABLE_NAME="SelectiveRemote"
 BUILD_ARCH="$(uname -m)"
 APP="$ROOT/dist/$APP_NAME.app"
-DMG="$ROOT/dist/$ARTIFACT_NAME-$VERSION-$BUILD_ARCH.dmg"
+DMG="$ROOT/dist/$ARTIFACT_NAME-$RELEASE_VERSION-$BUILD_ARCH.dmg"
 DMG_HASH="$DMG.sha256"
 DMG_STAGE="$ROOT/.build/dmg-stage"
-DMG_RW="$ROOT/.build/$ARTIFACT_NAME-$VERSION-$BUILD_ARCH-rw.dmg"
+DMG_RW="$ROOT/.build/$ARTIFACT_NAME-$RELEASE_VERSION-$BUILD_ARCH-rw.dmg"
 DMG_ATTACH_PLIST="$ROOT/.build/dmg-attach.plist"
 DMG_BACKGROUND="$DMG_STAGE/.background/installer-background.png"
-DMG_VOLUME_NAME="$APP_NAME $VERSION"
+DMG_VOLUME_NAME="$APP_NAME $RELEASE_VERSION"
 BIN_DIR="$APP/Contents/MacOS"
 RES_DIR="$APP/Contents/Resources"
 HELPERS_DIR="$APP/Contents/Helpers"
@@ -39,6 +62,7 @@ APP_ENTITLEMENTS="$ROOT/Resources/SelectiveRemote.entitlements"
 SESSION_ENTITLEMENTS="$ROOT/Resources/SelectiveRemoteSession.entitlements"
 LICENSES_DIR="$RES_DIR/ThirdPartyLicenses"
 UPDATE_FEED_URL="${SELECTIVEREMOTE_UPDATE_FEED_URL:-https://raw.githubusercontent.com/PastFly/Selective-Remote/main/Resources/updates.json}"
+PRERELEASE_UPDATE_FEED_URL="${SELECTIVEREMOTE_PRERELEASE_UPDATE_FEED_URL:-https://raw.githubusercontent.com/PastFly/Selective-Remote/main/Resources/updates.prerelease.json}"
 NOTARY_PROFILE="${SELECTIVEREMOTE_NOTARY_PROFILE:-}"
 RELEASE_MODE="${SELECTIVEREMOTE_RELEASE_MODE:-}"
 EXPECTED_TEAM_ID="${SELECTIVEREMOTE_EXPECTED_TEAM_ID:-}"
@@ -716,6 +740,9 @@ chmod +x "$SESSION_BIN"
 /usr/libexec/PlistBuddy -c "Add :CFBundleLocalizations:1 string en" "$APP/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Add :CFBundleShortVersionString string $VERSION" "$APP/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Add :CFBundleVersion string $BUILD_NUMBER" "$APP/Contents/Info.plist"
+if [[ "$RELEASE_VERSION" != "$VERSION" ]]; then
+    /usr/libexec/PlistBuddy -c "Add :SelectiveRemoteReleaseVersion string $RELEASE_VERSION" "$APP/Contents/Info.plist"
+fi
 /usr/libexec/PlistBuddy -c "Add :LSMinimumSystemVersion string 14.0" "$APP/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Add :NSHighResolutionCapable bool true" "$APP/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Add :NSMicrophoneUsageDescription string Selective Remote передаёт звук с микрофона на удалённый компьютер только после запуска профиля с включённым микрофоном." "$APP/Contents/Info.plist"
@@ -732,6 +759,11 @@ if [[ -n "$UPDATE_FEED_URL" ]]; then
     fi
     /usr/libexec/PlistBuddy -c "Add :SelectiveRemoteUpdateFeedURL string $UPDATE_FEED_URL" "$APP/Contents/Info.plist"
 fi
+if [[ "$PRERELEASE_UPDATE_FEED_URL" != https://* ]]; then
+    echo "Ошибка: SELECTIVEREMOTE_PRERELEASE_UPDATE_FEED_URL должен начинаться с https://" >&2
+    exit 1
+fi
+/usr/libexec/PlistBuddy -c "Add :SelectiveRemotePrereleaseUpdateFeedURL string $PRERELEASE_UPDATE_FEED_URL" "$APP/Contents/Info.plist"
 
 require_nonempty_plist_string() {
     local plist="$1"
@@ -1213,9 +1245,15 @@ BUNDLE_MINIMUM_MACOS="$(/usr/bin/awk -F. '
 /usr/libexec/PlistBuddy -c "Set :LSMinimumSystemVersion $BUNDLE_MINIMUM_MACOS" "$APP/Contents/Info.plist"
 /usr/bin/plutil -replace version -string "$VERSION" "$RES_DIR/updates.example.json"
 /usr/bin/plutil -replace build -integer "$BUILD_NUMBER" "$RES_DIR/updates.example.json"
+if [[ "$RELEASE_VERSION" != "$VERSION" ]]; then
+    /usr/bin/plutil -insert releaseVersion -string "$RELEASE_VERSION" "$RES_DIR/updates.example.json"
+fi
 /usr/bin/plutil -replace minimumMacOS -string "$BUNDLE_MINIMUM_MACOS" "$RES_DIR/updates.example.json"
 /usr/bin/plutil -replace downloadURL -string \
-    "https://github.com/PastFly/Selective-Remote/releases/download/v$VERSION/$ARTIFACT_NAME-$VERSION-$BUILD_ARCH.dmg" \
+    "https://github.com/PastFly/Selective-Remote/releases/download/v$RELEASE_VERSION/$ARTIFACT_NAME-$RELEASE_VERSION-$BUILD_ARCH.dmg" \
+    "$RES_DIR/updates.example.json"
+/usr/bin/plutil -replace releaseNotesURL -string \
+    "https://github.com/PastFly/Selective-Remote/releases/tag/v$RELEASE_VERSION" \
     "$RES_DIR/updates.example.json"
 echo "Минимальная macOS готового пакета: $BUNDLE_MINIMUM_MACOS"
 

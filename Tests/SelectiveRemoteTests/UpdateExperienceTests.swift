@@ -95,4 +95,33 @@ struct UpdateExperienceTests {
         #expect(UpdateDMGRetention.removeAfterInstallation.removesDMG)
         #expect(!UpdateDMGRetention.keepAfterInstallation.removesDMG)
     }
+
+    @Test("Channel changes invalidate earlier checks, downloads, and installation requests")
+    func updateChannelPickerInvalidatesPriorRequests() throws {
+        let model = try repositorySource("Sources/SelectiveRemote/AppModel.swift")
+        let view = try repositorySource("Sources/SelectiveRemote/UpdateExperienceView.swift")
+
+        #expect(view.contains(".tag(UpdateChannel.stable)"))
+        #expect(view.contains(".tag(UpdateChannel.prerelease)"))
+        #expect(view.contains("set: model.selectUpdateChannel"))
+        #expect(model.contains("func selectUpdateChannel(_ channel: UpdateChannel)"))
+        #expect(model.contains("updateChannelGeneration = UUID()"))
+        #expect(model.contains("updateRequestTask?.cancel()"))
+        #expect(model.contains("updateDownloadTask?.cancel()"))
+        #expect(model.contains("channel: channel,"))
+        #expect(model.contains("self.updateChannelGeneration == generation"))
+    }
+
+    @Test("Automatic updates wait for a safe idle state and keep Community installation manual")
+    func automaticUpdatesWaitForSafeIdle() throws {
+        let model = try repositorySource("Sources/SelectiveRemote/AppModel.swift")
+        let view = try repositorySource("Sources/SelectiveRemote/UpdateExperienceView.swift")
+
+        #expect(model.contains("supportsAutomaticUpdateInstallation && automaticallyCheckForUpdates"))
+        #expect(model.contains("guard isIdleForAutomaticUpdate else"))
+        #expect(model.contains("runningLocalTerminalCount == 0"))
+        #expect(model.contains("sftpWorkspace.activeTransferCount == 0 && NSApp?.modalWindow == nil"))
+        #expect(model.contains("mountValidatedDMG(downloadedUpdateDMGURL, expected: manifest)"))
+        #expect(view.contains("when there are no active sessions or transfers"))
+    }
 }
