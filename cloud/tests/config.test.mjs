@@ -29,6 +29,14 @@ test("production Personal pilot requires explicit Team access and a strict opt-i
   assert.throws(() => loadConfig({...baseEnv, CLOUD_PRODUCTION_PERSONAL_PILOT_ENABLED:"yes"}), /must be true or false/);
 });
 
+test("standing production Personal writes require explicit Team access and default to closed", () => {
+  assert.equal(loadConfig(baseEnv).productionPersonalWritesEnabled, false);
+  assert.throws(() => loadConfig({ ...baseEnv, CLOUD_PRODUCTION_PERSONAL_WRITES_ENABLED: "true" }),
+    /invalid_production_personal_writes_configuration/);
+  assert.throws(() => loadConfig({ ...baseEnv, CLOUD_PRODUCTION_PERSONAL_WRITES_ENABLED: "yes" }),
+    /must be true or false/);
+});
+
 test("runtime secrets reject placeholders and short values", () => {
   assert.throws(() => validateSecret("TEST_SECRET", "short"), /at least 32 random bytes/);
   assert.throws(
