@@ -4,7 +4,7 @@ import { WholePublicationStore } from './whole-publication-store.mjs';
 import { holdV1CommitFence } from './v1-commit-fence.mjs';
 import { createPublicationFenceTransaction, createTeamAuthorizationTransaction } from './publication-fence-coordinator.mjs';
 import { assertV1DataFloor, readV1VaultState, v1CiphertextHash } from './v1-data-fence.mjs';
-import { productionPilotOpened } from './migration-fence-journal.mjs';
+import { productionAdmissionEnabled, productionPilotOpened } from './migration-fence-journal.mjs';
 import { assertV1TeamAuthorization, holdV1TeamAuthorizationReadback, lockV1TeamAuthorizationWriter } from './v1-team-authorization.mjs';
 import { personalWritePilotIsCurrent } from './v1-write-fence.mjs';
 import pg from "pg";
@@ -1459,22 +1459,25 @@ export class PostgresStore {
     return result.rows[0] ?? null;
   }
 
-  async personalPilotMatchesVault(userID, vaultID) {
-    const result = await this.pool.query('SELECT 1 FROM personal_vaults WHERE user_id = $1 AND id = $2', [userID, vaultID]);
+  async personalVaultMatchesScope(userID, vaultID) {
+    const result = await this.pool.query(
+      'SELECT 1 FROM personal_vaults WHERE user_id = $1 AND ($2::uuid IS NULL OR id = $2)', [userID, vaultID],
+    );
     return result.rowCount === 1;
   }
 
-  async putVault(session, envelope, { pilotID = null, pilotType = 'V1_PERSONAL_PILOT_OPENED' } = {}) {
+  async putVault(session, envelope, { pilotID = null, pilotType = 'V1_PERSONAL_PILOT_OPENED', admissionID = null } = {}) {
     const { session_id: sessionID, user_id: userID, device_id: deviceID } = session ?? {};
     if (![sessionID, userID, deviceID].every(isUUID)) throw new Error("unauthorized");
+    if (admissionID !== null && pilotID !== null) throw Error('vault_write_temporarily_unavailable');
     const client = await this.pool.connect();
     const fenced=this.v1Fence?createPublicationFenceTransaction({query:(sql,values)=>client.query(sql,values),fence:this.v1Fence}):null;
     let pilot, unlock, releaseError;
-    const production = pilotType === productionPilotOpened;
+    const production = pilotType === productionPilotOpened || admissionID !== null;
     const query = (sql, values) => client.query(sql, values);
     try {
       if (production) {
-        if (!fenced || !pilotID) throw Error('vault_write_temporarily_unavailable');
+        if (!fenced || (pilotID === null && admissionID === null)) throw Error('vault_write_temporarily_unavailable');
         try { unlock = await lockV1TeamAuthorizationWriter(client); }
         catch (error) { releaseError = error; throw error; }
       }
@@ -1492,6 +1495,14 @@ export class PostgresStore {
         if (production) {
           if (snapshot.v1TeamAuthorization?.protocol !== 2) throw Error('vault_write_temporarily_unavailable');
           await assertV1TeamAuthorization(query, snapshot.v1TeamAuthorization);
+        }
+        if (admissionID !== null) {
+          const admission = snapshot.productionPersonalAdmission;
+          if (admission?.type !== productionAdmissionEnabled || admission.admissionID !== admissionID || pilot) {
+            throw Error('vault_write_temporarily_unavailable');
+          }
+        } else if (snapshot.productionPersonalAdmission || (snapshot.productionPersonalAdmissionVersion === 1 && pilotID === null)) {
+          throw Error('vault_write_temporarily_unavailable');
         }
         if (pilot?.type === productionPilotOpened && !production) throw Error('vault_write_temporarily_unavailable');
         await assertV1DataFloor((sql,values)=>client.query(sql,values),snapshot);
@@ -1526,7 +1537,7 @@ export class PostgresStore {
         if(!committed)throw Error('deployment_v1_data_mismatch');
         await fenced.beforeCommit({kind:'V1',operationID:randomUUID(),vaultKind:'PERSONAL',ownerID:userID,vaultID:vault.id,
           baseRevision:envelope.baseRevision,revision,ciphertextHash:v1CiphertextHash(envelope.ciphertext),envelopeHash:committed.envelopeHash,
-          ...(pilotID === null ? {} : { pilotID })});
+          ...(pilotID === null ? {} : { pilotID }), ...(admissionID === null ? {} : { admissionID })});
       }
       // The session can expire while the Vault lock or durable intent is pending.
       await requirePersonalVaultWriteSession(client, sessionID, userID, deviceID);

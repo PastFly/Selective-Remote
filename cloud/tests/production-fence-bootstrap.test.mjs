@@ -68,7 +68,8 @@ test('separately restored schema 22 authorizes the first format 2 baseline with 
 test('controller compares the pinned backup digest before closure and finishes bootstrap with ingress closed', async () => {
   const {verifyControllerFixture}=await import('../scripts/verify-staging-controller.mjs');
   const {currentCapabilities}=await import('../src/deployment-compatibility.mjs');
-  const {v1ProductionPersonalPilotVersion:unused,...rollback}=currentCapabilities;
+  const {v1ProductionPersonalPilotVersion:unused, v1ProductionPersonalAdmissionVersion:reader,
+    v1ProductionPersonalWritesVersion:writer, ...rollback}=currentCapabilities;
   const forward={...rollback,v1ProductionPersonalPilotVersion:1};
   const pair={rollback:{sourceSHA:'1'.repeat(40),imageDigest:'sha256:'+'2'.repeat(64)},
     forward:{sourceSHA:'3'.repeat(40),imageDigest:'sha256:'+'4'.repeat(64)}};

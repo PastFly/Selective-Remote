@@ -15,10 +15,14 @@ export function validateInstallerCapabilities(capabilities){
  const hasRegistrationVersion=Object.hasOwn(capabilities??{},'v1TeamAuthorizationRegistrationVersion');
  const hasProductionTeam=Object.hasOwn(capabilities??{},'v1ProductionTeamVersion');
  const hasProductionPilot=Object.hasOwn(capabilities??{},'v1ProductionPersonalPilotVersion');
- const expectedFieldCount=10+[hasTeamProtocol,hasRegistrationVersion,hasProductionTeam,hasProductionPilot].filter(Boolean).length;
+ const hasAdmission=Object.hasOwn(capabilities??{},'v1ProductionPersonalAdmissionVersion');
+ const hasStandingWriter=Object.hasOwn(capabilities??{},'v1ProductionPersonalWritesVersion');
+ const expectedFieldCount=10+[hasTeamProtocol,hasRegistrationVersion,hasProductionTeam,hasProductionPilot,hasAdmission,hasStandingWriter].filter(Boolean).length;
  if(!capabilities||Object.keys(capabilities).length!==expectedFieldCount
   ||(hasProductionTeam&&(!hasRegistrationVersion||capabilities.v1ProductionTeamVersion!==1))
   ||(hasProductionPilot&&(!hasProductionTeam||capabilities.v1ProductionPersonalPilotVersion!==1))
+  ||(hasAdmission&&(!hasProductionTeam||capabilities.v1ProductionPersonalAdmissionVersion!==1||hasProductionPilot!==hasStandingWriter))
+  ||(hasStandingWriter&&(!hasAdmission||capabilities.v1ProductionPersonalWritesVersion!==1))
   ||(hasRegistrationVersion&&(!hasTeamProtocol||capabilities.v1TeamAuthorizationRegistrationVersion!==1))
   ||(hasTeamProtocol&&(capabilities.v1TeamAuthorizationProtocol!==2||capabilities.maxSchemaVersion!==23))
   ||capabilities.teamSafetyStopVersion!==1||capabilities.emptyVaultCreationVersion!==1||capabilities.v1AnchorProtocol!==1||capabilities.wrapperEnvelopeVersion!==1||capabilities.version!==1||capabilities.fenceVersion!==2

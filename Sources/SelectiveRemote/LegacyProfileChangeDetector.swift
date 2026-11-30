@@ -77,8 +77,13 @@ enum LegacyProfileChangeDetector {
             }
         }
         let decoder = JSONDecoder()
-        let leftProfiles = try decoder.decode([ConnectionProfile].self, from: JSONSerialization.data(withJSONObject: left))
-        let rightProfiles = try decoder.decode([ConnectionProfile].self, from: JSONSerialization.data(withJSONObject: right))
+        var leftProfiles = try decoder.decode([ConnectionProfile].self, from: JSONSerialization.data(withJSONObject: left))
+        var rightProfiles = try decoder.decode([ConnectionProfile].self, from: JSONSerialization.data(withJSONObject: right))
+        for index in leftProfiles.indices {
+            // Connecting to a Host updates activity history without editing the profile.
+            leftProfiles[index].lastConnectedAt = nil
+            rightProfiles[index].lastConnectedAt = nil
+        }
         if leftProfiles != rightProfiles { return true }
         let encoder = JSONEncoder()
         let encodedLeft = try profileObjects(encoder.encode(leftProfiles))

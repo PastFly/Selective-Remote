@@ -39,6 +39,7 @@ export function validateFenceDirectory(stat){
 
 const sourcePin = /^[a-f0-9]{40}$/;
 const imagePin = /^sha256:[a-f0-9]{64}$/;
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 function activeRelease(settings) {
   const pair = settings.productionReleasePair;
   if (pair === undefined) return null;
@@ -90,10 +91,11 @@ export function validateCandidateCapabilities(candidate,settings={}){
   const teamFields = [...baseFields, 'teamSafetyStopVersion', 'v1TeamAuthorizationProtocol'];
   const registrationField = 'v1TeamAuthorizationRegistrationVersion';
   const productionTeam = 'v1ProductionTeamVersion', productionPilot = 'v1ProductionPersonalPilotVersion';
+  const admissionReader = 'v1ProductionPersonalAdmissionVersion', standingWriter = 'v1ProductionPersonalWritesVersion';
   const productionFields = [...teamFields, registrationField, productionTeam];
-  const productionShape = candidate?.[registrationField] === 1 && candidate?.[productionTeam] === 1 && (
-    fieldList === [...productionFields].sort().join(',') ||
-    (fieldList === [...productionFields, productionPilot].sort().join(',') && candidate[productionPilot] === 1));
+  const productionShape = candidate?.[registrationField] === 1 && candidate?.[productionTeam] === 1 &&
+    [[], [productionPilot], [admissionReader], [admissionReader, productionPilot, standingWriter]].some(extra =>
+      fieldList === [...productionFields, ...extra].sort().join(',') && extra.every(key => candidate[key] === 1));
   const role = activeRelease(settings);
   if (role && (!productionShape || (role === 'forward') !== (candidate[productionPilot] === 1)))
     fail('deployment_code_floor');
@@ -152,14 +154,15 @@ function effectiveEnvironment(cloud,{imageEnvironment,dockerEnvironment}={},sett
   }
   const role = activeRelease(settings);
   const team = 'CLOUD_PRODUCTION_TEAM_ENABLED', personal = 'CLOUD_PRODUCTION_PERSONAL_PILOT_ENABLED';
+  const standing = 'CLOUD_PRODUCTION_PERSONAL_WRITES_ENABLED';
   if (role) {
     let origin;
     try { origin = new URL(actual.CLOUD_PUBLIC_ORIGIN); } catch { fail('deployment_production_scope'); }
     if (origin.protocol !== 'https:' || origin.username || origin.password || origin.pathname !== '/' || origin.search || origin.hash ||
         actual.ALLOW_REGISTRATION !== 'true' || actual[team] !== 'true' ||
-        ![undefined, 'false', ...(role === 'forward' ? ['true'] : [])].includes(actual[personal]) ||
-        base[team] === 'true' || base[personal] === 'true') fail('deployment_production_scope');
-  } else if ([team, personal].some(key => actual[key] !== undefined && actual[key] !== 'false')) {
+        [personal, standing].some(key => ![undefined, 'false', ...(role === 'forward' ? ['true'] : [])].includes(actual[key])) ||
+        [team, personal, standing].some(key => base[key] === 'true')) fail('deployment_production_scope');
+  } else if ([team, personal, standing].some(key => actual[key] !== undefined && actual[key] !== 'false')) {
     fail('deployment_production_scope');
   }
   return actual;
@@ -217,28 +220,47 @@ export async function readControllerComposeEnvironment(docker,compose,settings,e
 
 // Production uses this exact orchestration. Tests substitute command transport,
 // then run the retained compatibility checker against a real disposable DB.
-export async function verifyControllerFixture({candidate,runCommand,report=()=>{},maintenance=false,authorizationUpgrade=false,verifyProductionPair=false,pilotOperation=null,bootstrap=null}){
+export async function verifyControllerFixture({candidate,runCommand,report=()=>{},maintenance=false,authorizationUpgrade=false,verifyProductionPair=false,pilotOperation=null,admissionOperation=null,personalRecoveryID=null,bootstrap=null}){
   const step=async(stage,extra={})=>{report({stage});return runCommand({stage,candidate,...extra});};
   const role = activeRelease(candidate);
-  if ((verifyProductionPair || pilotOperation || bootstrap) && !role ||
+  if ((verifyProductionPair || pilotOperation || admissionOperation || personalRecoveryID !== null || bootstrap) && !role ||
       bootstrap && (!['inspect','apply'].includes(bootstrap) || bootstrap === 'apply' && !validHash(candidate.productionBootstrapDigest)) ||
-      pilotOperation?.[0] === 'open' && role !== 'forward' || role && (maintenance || authorizationUpgrade))
+      (pilotOperation?.[0] === 'open' || admissionOperation?.[0] === 'enable') && role !== 'forward' || role && (maintenance || authorizationUpgrade))
     fail('deployment_production_scope');
+  if (personalRecoveryID !== null && !uuid.test(personalRecoveryID)) fail('invalid_deployment_arguments');
   await step('attest');
   const metadata=await step('candidate-metadata');
   validateCandidateCapabilities(metadata,candidate);
   if (role) {
     const peer = candidate.productionReleasePair[peerRole(role)];
-    validateCandidateCapabilities(await step('peer-metadata'), { ...candidate, ...peer });
+    const peerMetadata = await step('peer-metadata');
+    validateCandidateCapabilities(peerMetadata, { ...candidate, ...peer });
+    const reader = 'v1ProductionPersonalAdmissionVersion';
+    if (metadata[reader] !== peerMetadata[reader] || (admissionOperation || personalRecoveryID !== null) && metadata[reader] !== 1)
+      fail('deployment_code_floor');
   }
   if(authorizationUpgrade&&(!candidate.anchorProtocol||candidate.registrationMode||metadata.v1TeamAuthorizationProtocol!==2))
     fail('deployment_code_floor');
-  await step('storage');
+  await step('storage', {metadata});
   await step('assert-project');
   const check = async mode => {
     if (role) await step('check', {mode, peer:true, requireClosedPilot:pilotOperation?.[0] !== 'close'});
     await step('check', {metadata, mode, ...(role ? {requireClosedPilot:pilotOperation?.[0] !== 'close'} : {})});
   };
+  if (personalRecoveryID !== null) {
+    // Normal compatibility refuses pending history. Recover under closed
+    // ingress and use the normal check only after exact readback confirms it.
+    await step('verify-recovery-target');
+    await step('close-traffic');
+    await step('assert-closed');
+    await step('verify-recovery-target', {requireStoppedRecovery:true});
+    await step('attest');
+    await step('recover-personal-write', {personalRecoveryID});
+    await check('traffic');
+    const result = {personalWriteRecovered:true, trafficOpened:false};
+    report({stage:'complete', ...result});
+    return result;
+  }
   if (bootstrap) {
     if (bootstrap === 'inspect') {
       const evidence = await step('inspect-baseline');
@@ -255,7 +277,7 @@ export async function verifyControllerFixture({candidate,runCommand,report=()=>{
     report({stage:'complete',...result});
     return result;
   }
-  if (verifyProductionPair || pilotOperation) {
+  if (verifyProductionPair || pilotOperation || admissionOperation) {
     await check('traffic');
     if (pilotOperation) {
       if (pilotOperation[0] === 'open') await step('verify-running-forward');
@@ -264,7 +286,13 @@ export async function verifyControllerFixture({candidate,runCommand,report=()=>{
         await step('check', {metadata, mode:'traffic', requireClosedPilot:true});
       }
     }
-    const result = pilotOperation ? {pilotOperation:pilotOperation[0]} : {productionPairVerified:true};
+    if (admissionOperation) {
+      if (admissionOperation[0] === 'enable') await step('verify-running-forward', {standing:true});
+      await step('production-personal-admission', {admissionOperation});
+      if (admissionOperation[0] === 'disable') await check('traffic');
+    }
+    const result = admissionOperation ? {admissionOperation:admissionOperation[0]}
+      : pilotOperation ? {pilotOperation:pilotOperation[0]} : {productionPairVerified:true};
     report({stage:'complete', ...result});
     return result;
   }
@@ -354,8 +382,8 @@ export async function runControllerTrafficStage(stage, { docker, compose, inspec
   fail('invalid_deployment_stage');
 }
 
-export async function runController({maintenance=false, verifyInstallation=false, authorizationUpgrade=false, verifyProductionPair=false, pilotOperation=null, bootstrap=null}={}){
-  if ([maintenance,verifyInstallation,authorizationUpgrade,verifyProductionPair,pilotOperation,bootstrap].filter(Boolean).length>1) fail('invalid_deployment_arguments');
+export async function runController({maintenance=false, verifyInstallation=false, authorizationUpgrade=false, verifyProductionPair=false, pilotOperation=null, admissionOperation=null, personalRecoveryID=null, bootstrap=null}={}){
+  if ([maintenance,verifyInstallation,authorizationUpgrade,verifyProductionPair,pilotOperation,admissionOperation,personalRecoveryID,bootstrap].filter(Boolean).length>1) fail('invalid_deployment_arguments');
   if(process.getuid?.()!==0||resolve(dirname(fileURLToPath(import.meta.url)),'..')!==controllerRoot)fail('deployment_controller_owner');
   await protectedPath(join(controllerRoot,'settings.json'));
   const settings=validateControllerSettings(JSON.parse(await readFile(join(controllerRoot,'settings.json'),'utf8')));
@@ -403,7 +431,8 @@ export async function runController({maintenance=false, verifyInstallation=false
       const containers=ids.length?JSON.parse((await docker(['inspect',...ids])).stdout):[];
       validateControllerProject(network,containers);
     };
-    return await verifyControllerFixture({candidate:settings,maintenance,authorizationUpgrade,verifyProductionPair,pilotOperation,bootstrap,report:event=>process.stdout.write(JSON.stringify(event)+'\n'),runCommand:async({stage,mode,peer=false,requireClosedPilot=false})=>{
+    return await verifyControllerFixture({candidate:settings,maintenance,authorizationUpgrade,verifyProductionPair,pilotOperation,admissionOperation,personalRecoveryID,bootstrap,report:event=>process.stdout.write(JSON.stringify(event)+'\n'),
+      runCommand:async({stage,mode,metadata,peer=false,requireClosedPilot=false,standing=false,requireStoppedRecovery=false})=>{
       if(stage==='attest')return attest();
       if(stage==='candidate-metadata' || stage==='peer-metadata'){
         const isPeer = stage === 'peer-metadata';
@@ -423,6 +452,8 @@ export async function runController({maintenance=false, verifyInstallation=false
         await invoke('/bin/bash',[join(controllerRoot,'scripts/validate-postgres-storage.sh'),'--check'],{env});
         await invoke(process.execPath,[join(controllerRoot,'scripts/validate-postgres-bind-source.mjs'),...settings.composeFiles.map(f=>f.path)],{env});
         effective=await readControllerComposeEnvironment(docker,compose,settings,{imageEnvironment,dockerEnvironment});
+        if (effective.CLOUD_PRODUCTION_PERSONAL_WRITES_ENABLED === 'true' && metadata.v1ProductionPersonalWritesVersion !== 1)
+          fail('deployment_production_scope');
         await writeFile(join(temp,'effective.env'),Object.entries(effective).map(([key,value])=>key+'='+value).join('\n')+'\n',{mode:0o600,flag:'wx'});return;
       }
       if(stage==='assert-project')return inspectProject();
@@ -432,19 +463,34 @@ export async function runController({maintenance=false, verifyInstallation=false
         const [running] = JSON.parse((await docker(['inspect',id])).stdout);
         if (!running?.State?.Running || running.Image !== settings.imageDigest) fail('deployment_candidate_digest');
         const values = environmentMap(running.Config?.Env);
-        if (effective.CLOUD_PRODUCTION_PERSONAL_PILOT_ENABLED !== 'true' ||
+        const expectedFlag = standing ? 'CLOUD_PRODUCTION_PERSONAL_WRITES_ENABLED' : 'CLOUD_PRODUCTION_PERSONAL_PILOT_ENABLED';
+        if (effective[expectedFlag] !== 'true' ||
             Object.keys({...effective,...values}).some(k => values[k] !== effective[k])) fail('deployment_environment_mismatch');
         return runControllerTrafficStage('verify-cloud-ready', {docker, compose, inspectProject});
       }
-      if(['check','check-authorization-upgrade','upgrade-authorization','production-pilot','inspect-baseline','check-baseline','apply-baseline'].includes(stage)){
+      if (stage === 'verify-recovery-target') {
+        const id = (await docker([...compose,'ps','--all','--quiet','cloud'])).stdout.trim();
+        if (!/^[a-f0-9]{12,64}$/.test(id)) fail('deployment_candidate_digest');
+        const [target] = JSON.parse((await docker(['inspect',id])).stdout);
+        if (target?.Image !== settings.imageDigest || typeof target?.State?.Running !== 'boolean' ||
+            target.Config?.Labels?.['com.docker.compose.project'] !== 'cloud' ||
+            target.Config?.Labels?.['com.docker.compose.service'] !== 'cloud') fail('deployment_candidate_digest');
+        if (requireStoppedRecovery && target.State.Running) fail('deployment_traffic_not_closed');
+        const values = environmentMap(target.Config.Env);
+        if (Object.keys({...effective,...values}).some(key => values[key] !== effective[key])) fail('deployment_environment_mismatch');
+        return;
+      }
+      if(['check','check-authorization-upgrade','upgrade-authorization','production-pilot','production-personal-admission','recover-personal-write','inspect-baseline','check-baseline','apply-baseline'].includes(stage)){
         // A fresh process reads the independently retained checker + journal.
         // Candidate code is never used to decide whether it is safe to start.
-        const writable = stage==='upgrade-authorization' || stage==='production-pilot' || stage==='apply-baseline';
+        const writable = ['upgrade-authorization','production-pilot','production-personal-admission','recover-personal-write','apply-baseline'].includes(stage);
         const journalMode=writable?'':',readonly';
         const command=stage==='check'
           ? ['check-deployment-compatibility.mjs','--candidate','/candidate.json',...(mode==='maintenance-upgrade'?['--maintenance-upgrade']:[]),...(requireClosedPilot?['--require-closed-pilot']:[])]
           : stage.endsWith('-baseline') ? ['bootstrap-production-fence.mjs',stage.split('-')[0],...(stage === 'inspect-baseline'?[]:[settings.productionBootstrapDigest])]
           : stage==='production-pilot' ? ['production-personal-vault-pilot.mjs',...pilotOperation]
+          : stage==='production-personal-admission' ? ['production-personal-vault-writes.mjs',...admissionOperation]
+          : stage==='recover-personal-write' ? ['production-personal-vault-recovery.mjs',personalRecoveryID]
           : ['staging-upgrade-team-authorization.mjs',...(stage==='check-authorization-upgrade'?['--preflight']:[])];
         const [script,...args]=command;
         const checkerArgs=['--pull=never','--network',settings.network,'--read-only','--cap-drop','ALL','--group-add',String(fenceGroup),'--security-opt','no-new-privileges',
@@ -456,6 +502,11 @@ export async function runController({maintenance=false, verifyInstallation=false
         const result = writable
           ? await runAuthorizationUpgradeContainer(docker,checkerArgs)
           : await docker(['run','--rm',...checkerArgs]);
+        if (stage === 'recover-personal-write') {
+          const receipt = JSON.parse(result.stdout);
+          if (Object.keys(receipt ?? {}).sort().join(',') !== 'intentID,status' || receipt.status !== 'confirmed' ||
+              receipt.intentID !== personalRecoveryID) fail('deployment_personal_recovery_receipt');
+        }
         if (stage === 'inspect-baseline') {
           const {schemaVersion,baselineDigest} = JSON.parse(result.stdout);
           if (![22,23].includes(schemaVersion) || !validHash(baselineDigest)) fail('deployment_production_baseline_unavailable');
@@ -481,18 +532,24 @@ if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){
   try{
     const args=process.argv.slice(2);
     const [mode] = args;
-    let pilotOperation = null;
+    let pilotOperation = null, admissionOperation = null, personalRecoveryID = null;
     if (mode === '--production-personal-pilot') {
       const [, action, ...values] = args;
-      const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
       if (!(action === 'close' && values.length === 1 && uuid.test(values[0]) ||
             action === 'open' && values.length === 4 && values.slice(0,3).every(v => uuid.test(v)) && /^(?:[1-9]|[1-5][0-9]|60)$/.test(values[3])))
         fail('invalid_deployment_arguments');
       pilotOperation = args.slice(1);
+    } else if (mode === '--production-personal-writes') {
+      if (args.length !== 3 || !['enable','disable'].includes(args[1]) || !uuid.test(args[2]))
+        fail('invalid_deployment_arguments');
+      admissionOperation = args.slice(1);
+    } else if (mode === '--recover-production-personal-write') {
+      if (args.length !== 2 || !uuid.test(args[1])) fail('invalid_deployment_arguments');
+      personalRecoveryID = args[1];
     } else if (args.length > 1 || mode !== undefined && !['--maintenance-upgrade', '--verify-installation', '--upgrade-team-authorization','--verify-production-pair','--inspect-production-baseline','--bootstrap-production-pair'].includes(mode))
       fail('invalid_deployment_arguments');
     await runController({ maintenance: mode === '--maintenance-upgrade', verifyInstallation: mode === '--verify-installation',
-      authorizationUpgrade: mode === '--upgrade-team-authorization', verifyProductionPair: mode === '--verify-production-pair', pilotOperation,
+      authorizationUpgrade: mode === '--upgrade-team-authorization', verifyProductionPair: mode === '--verify-production-pair', pilotOperation, admissionOperation, personalRecoveryID,
       bootstrap: mode === '--inspect-production-baseline' ? 'inspect' : mode === '--bootstrap-production-pair' ? 'apply' : null });
   }catch(error){process.stderr.write(/^[a-z_]+$/.test(error?.message??'')?error.message+'\n':'deployment_controller_failed\n');process.exitCode=1;}
 }

@@ -27,3 +27,24 @@ For a previously armed baseline, start with `--verify-production-pair`. A differ
 On the forward image, run the installed launcher with `--production-personal-pilot open PILOT_ID OWNER_ID VAULT_ID MINUTES`. Supply one synthetic account and its Personal Vault, a fresh UUID for the operation, and a duration from 1 through 60 minutes. Check the ordinary client write and readback. Close explicitly with `--production-personal-pilot close PILOT_ID`. The close operation works with either compatible image. Verify closure with `--verify-production-pair`.
 
 To roll back, select the pinned rollback source and image and disable the Personal pilot flag in the protected environment. Update its environment digest. Keep the same independent anchor, journal, database and declared image pair. Use `--verify-production-pair` followed by the normal launcher. It rechecks the authorization and Vault floors before the proxy can open.
+
+## Standing Personal write admission
+
+Qualify and pin two new images before adding any standing admission event. The forward image declares Personal admission reader and writer versions. Its rollback peer declares the reader only. Both use the existing schema 23, protected controller, journal and independent TLS anchor. The previous images cannot start against history containing a standing admission event, even after that admission is disabled.
+
+Keep registration enabled. On the forward runtime, pin `CLOUD_PRODUCTION_PERSONAL_WRITES_ENABLED=true` in the reviewed environment and update its digest. This enables the authenticated preflight but writes remain closed until the controller adds a standing admission. Keep that flag false or absent on rollback.
+
+1. With both images independently validated and the forward running, run `--verify-production-pair`. Confirm a closed timed pilot and retained journal head before proceeding.
+2. Run `--production-personal-writes enable ID` from the installed controller with a fresh UUID. The admission has no expiry. Confirm the authenticated availability and a framed write on an isolated fixture before any authorized production activation. The standing policy and a timed pilot cannot be active together.
+3. Run `--production-personal-writes disable ID` using the same UUID. After disabling, authenticated Personal write availability is closed again. Keep ciphertext, journal and anchor in place.
+4. Select the pinned reader-only rollback image and protected environment, then run `--verify-production-pair` and the ordinary launcher. Verify HTTPS, registration, and retained Personal Vault revisions. When returning to forward, a disabled admission stays closed. Use a fresh ID for a subsequent enable.
+
+The journal reserves room to disable an active admission, including during archive checkpoints. The physical and replay limits still apply. Monitor capacity and qualify recovery from an unresolved commit before accepting general production write traffic. A database backup must agree with the retained anchored history before startup.
+
+## Resolve a standing Personal write with a lost commit response
+
+Keep the controller settings on the image actually deployed when the write occurred. Run the independently installed controller with `--recover-production-personal-write INTENT_ID`, using the exact protected Personal intent identifier. The controller attests both pinned images, stops Cloud and Caddy, and checks the stopped deployment before handing the intent to the recovery command. PostgreSQL, the retained journal and the separate TLS anchor stay in place.
+
+Recovery requires a single unresolved standing Personal intent. It checks the exact current and historical revision and the complete Vault and Team state. The writable primary must flush WAL through the sampled position before the controller confirms the intent in the independent journal. Missing data, stale data, lagging WAL, an unsupported intent or a retained journal lock leaves the pending record unresolved. Keep those failures closed for separate investigation.
+
+After confirmed reconciliation, ingress is still closed. Inspect the existing admission, explicitly disable it if needed, run `--verify-production-pair`, then start the ordinary protected launcher and verify readiness and signup. Keep the same database, journal and anchor when choosing the reader-only rollback image. Never substitute a snapshot to manufacture confirmation or use absence as proof of abort.

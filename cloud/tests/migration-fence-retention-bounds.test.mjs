@@ -89,3 +89,29 @@ test('nearly 8 MiB valid retained history remains readable with 96 MiB heap',asy
  const marker=JSON.stringify({version:3,type:'ARCHIVE_CHECKPOINT',archiveDigest:digest})+'\n';await writeFile(path,marker+pair.repeat(repeats));
  const result=await isolatedSnapshot(path,{expectSuccess:true});assert.equal(result.signal,null,result.stderr);assert.equal(result.code,0,result.stderr);
 });
+
+test('standing admission reserves a replay slot to disable across writes and compaction', async t => {
+ const directory = await mkdtemp(join(tmpdir(), 'sr-standing-reservation-'));
+ t.after(() => rm(directory, {recursive:true, force:true}));
+ const {MigrationFence,FENCE_MAX_REPLAY_RECORDS} = await import('../src/migration-fence.mjs');
+ const path = join(directory, 'journal');
+ const floor = {version:2,type:'V1_WRITER_FLOOR',writerProtocol:1};
+ const baseline = {version:2,type:'V1_BASELINE',baselineID:randomUUID(),vaults:[]};
+ const team = {version:2,type:'V1_TEAM_AUTHORIZATION_BASELINE',authorizationProtocol:2,digest:'a'.repeat(64)};
+ const enabled = {version:2,type:'V1_PRODUCTION_PERSONAL_ADMISSION_ENABLED',admissionID:randomUUID()};
+ const disabled = {...enabled,type:'V1_PRODUCTION_PERSONAL_ADMISSION_DISABLED'};
+ const revoked = {version:2,type:'V1_SESSION_REVOKED',sessionID:randomUUID()};
+ const events = [baseline,...Array(FENCE_MAX_REPLAY_RECORDS - 4).fill(floor),team,enabled];
+ await writeFile(path, events.map(e => JSON.stringify(e) + '\n').join(''));
+ let current = head(events);
+ const anchor = {read:async () => current, advance:async (previous, next) => {
+  assert.deepEqual(previous, current);
+  current = next;
+ }};
+ const fence = new MigrationFence(path, {anchor});
+ await assert.rejects(fence.append(revoked), /deployment_fence_history_limit/);
+ await assert.rejects(fence.compact(), /deployment_fence_history_limit/);
+ await fence.append(disabled);
+ assert.equal(current.position, FENCE_MAX_REPLAY_RECORDS);
+ assert.equal((await fence.snapshot()).productionPersonalAdmission, undefined);
+});
