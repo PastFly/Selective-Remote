@@ -7,7 +7,6 @@ import Testing
 @MainActor
 struct SyncStatusUtilityRenderedTests {
     @Test("RU/EN, Light/Graphite, narrow/normal/wide render each attention state")
-    @available(macOS, deprecated: 14)
     func matrix() throws {
         let output = ProcessInfo.processInfo.environment["SR_CAPTURE_SYNC_STATUS_MATRIX"]
         let states: [(String, SyncLifecycle)] = [
@@ -36,28 +35,29 @@ struct SyncStatusUtilityRenderedTests {
                         }
                         .padding(12)
                         .frame(width: CGFloat(width), height: 115)
-                        .preferredColorScheme(scheme)
+                        .environment(\.colorScheme, scheme)
                         let hosting = NSHostingView(rootView: view)
                         hosting.frame = CGRect(x: 0, y: 0, width: width, height: 115)
                         let window = NSWindow(contentRect: hosting.frame, styleMask: [.borderless],
                                               backing: .buffered, defer: false)
                         window.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
                         window.contentView = hosting
-                        window.makeKeyAndOrderFront(nil)
-                        RunLoop.main.run(until: Date().addingTimeInterval(0.03))
                         window.layoutIfNeeded()
                         hosting.layoutSubtreeIfNeeded()
-                        let image = try #require(CGWindowListCreateImage(
-                            .null, .optionIncludingWindow, CGWindowID(window.windowNumber),
-                            [.boundsIgnoreFraming, .bestResolution]
+                        let bitmap = try #require(NSBitmapImageRep(
+                            bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: 115,
+                            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
+                            isPlanar: false, colorSpaceName: .deviceRGB,
+                            bytesPerRow: 0, bitsPerPixel: 0
                         ))
-                        let bitmap = NSBitmapImageRep(cgImage: image)
-                        window.orderOut(nil)
-                        #expect(bitmap.colorAt(x: width / 2, y: 76) != nil)
+                        hosting.cacheDisplay(in: hosting.bounds, to: bitmap)
+                        let panelPixel = try #require(bitmap.colorAt(x: width / 2, y: 57))
+                        #expect(panelPixel.alphaComponent > 0, "\(name), \(english), \(scheme), \(width)")
                         if let output {
                             let filename = "\(name)-\(english ? "en" : "ru")-\(scheme == .dark ? "graphite" : "light")-\(width).png"
                             let url = URL(fileURLWithPath: output).appending(path: filename)
-                            try bitmap.representation(using: .png, properties: [:])?.write(to: url)
+                            let png = try #require(bitmap.representation(using: .png, properties: [:]))
+                            try png.write(to: url)
                         }
                     }
                 }
