@@ -39,6 +39,7 @@ export function validateFenceDirectory(stat){
 
 const sourcePin = /^[a-f0-9]{40}$/;
 const imagePin = /^sha256:[a-f0-9]{64}$/;
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 function activeRelease(settings) {
   const pair = settings.productionReleasePair;
   if (pair === undefined) return null;
@@ -219,13 +220,14 @@ export async function readControllerComposeEnvironment(docker,compose,settings,e
 
 // Production uses this exact orchestration. Tests substitute command transport,
 // then run the retained compatibility checker against a real disposable DB.
-export async function verifyControllerFixture({candidate,runCommand,report=()=>{},maintenance=false,authorizationUpgrade=false,verifyProductionPair=false,pilotOperation=null,admissionOperation=null,bootstrap=null}){
+export async function verifyControllerFixture({candidate,runCommand,report=()=>{},maintenance=false,authorizationUpgrade=false,verifyProductionPair=false,pilotOperation=null,admissionOperation=null,personalRecoveryID=null,bootstrap=null}){
   const step=async(stage,extra={})=>{report({stage});return runCommand({stage,candidate,...extra});};
   const role = activeRelease(candidate);
-  if ((verifyProductionPair || pilotOperation || admissionOperation || bootstrap) && !role ||
+  if ((verifyProductionPair || pilotOperation || admissionOperation || personalRecoveryID !== null || bootstrap) && !role ||
       bootstrap && (!['inspect','apply'].includes(bootstrap) || bootstrap === 'apply' && !validHash(candidate.productionBootstrapDigest)) ||
       (pilotOperation?.[0] === 'open' || admissionOperation?.[0] === 'enable') && role !== 'forward' || role && (maintenance || authorizationUpgrade))
     fail('deployment_production_scope');
+  if (personalRecoveryID !== null && !uuid.test(personalRecoveryID)) fail('invalid_deployment_arguments');
   await step('attest');
   const metadata=await step('candidate-metadata');
   validateCandidateCapabilities(metadata,candidate);
@@ -234,7 +236,7 @@ export async function verifyControllerFixture({candidate,runCommand,report=()=>{
     const peerMetadata = await step('peer-metadata');
     validateCandidateCapabilities(peerMetadata, { ...candidate, ...peer });
     const reader = 'v1ProductionPersonalAdmissionVersion';
-    if (metadata[reader] !== peerMetadata[reader] || admissionOperation && metadata[reader] !== 1)
+    if (metadata[reader] !== peerMetadata[reader] || (admissionOperation || personalRecoveryID !== null) && metadata[reader] !== 1)
       fail('deployment_code_floor');
   }
   if(authorizationUpgrade&&(!candidate.anchorProtocol||candidate.registrationMode||metadata.v1TeamAuthorizationProtocol!==2))
@@ -245,6 +247,20 @@ export async function verifyControllerFixture({candidate,runCommand,report=()=>{
     if (role) await step('check', {mode, peer:true, requireClosedPilot:pilotOperation?.[0] !== 'close'});
     await step('check', {metadata, mode, ...(role ? {requireClosedPilot:pilotOperation?.[0] !== 'close'} : {})});
   };
+  if (personalRecoveryID !== null) {
+    // Normal compatibility refuses pending history. Recover under closed
+    // ingress and use the normal check only after exact readback confirms it.
+    await step('verify-recovery-target');
+    await step('close-traffic');
+    await step('assert-closed');
+    await step('verify-recovery-target', {requireStoppedRecovery:true});
+    await step('attest');
+    await step('recover-personal-write', {personalRecoveryID});
+    await check('traffic');
+    const result = {personalWriteRecovered:true, trafficOpened:false};
+    report({stage:'complete', ...result});
+    return result;
+  }
   if (bootstrap) {
     if (bootstrap === 'inspect') {
       const evidence = await step('inspect-baseline');
@@ -366,8 +382,8 @@ export async function runControllerTrafficStage(stage, { docker, compose, inspec
   fail('invalid_deployment_stage');
 }
 
-export async function runController({maintenance=false, verifyInstallation=false, authorizationUpgrade=false, verifyProductionPair=false, pilotOperation=null, admissionOperation=null, bootstrap=null}={}){
-  if ([maintenance,verifyInstallation,authorizationUpgrade,verifyProductionPair,pilotOperation,admissionOperation,bootstrap].filter(Boolean).length>1) fail('invalid_deployment_arguments');
+export async function runController({maintenance=false, verifyInstallation=false, authorizationUpgrade=false, verifyProductionPair=false, pilotOperation=null, admissionOperation=null, personalRecoveryID=null, bootstrap=null}={}){
+  if ([maintenance,verifyInstallation,authorizationUpgrade,verifyProductionPair,pilotOperation,admissionOperation,personalRecoveryID,bootstrap].filter(Boolean).length>1) fail('invalid_deployment_arguments');
   if(process.getuid?.()!==0||resolve(dirname(fileURLToPath(import.meta.url)),'..')!==controllerRoot)fail('deployment_controller_owner');
   await protectedPath(join(controllerRoot,'settings.json'));
   const settings=validateControllerSettings(JSON.parse(await readFile(join(controllerRoot,'settings.json'),'utf8')));
@@ -415,8 +431,8 @@ export async function runController({maintenance=false, verifyInstallation=false
       const containers=ids.length?JSON.parse((await docker(['inspect',...ids])).stdout):[];
       validateControllerProject(network,containers);
     };
-    return await verifyControllerFixture({candidate:settings,maintenance,authorizationUpgrade,verifyProductionPair,pilotOperation,admissionOperation,bootstrap,report:event=>process.stdout.write(JSON.stringify(event)+'\n'),
-      runCommand:async({stage,mode,metadata,peer=false,requireClosedPilot=false,standing=false})=>{
+    return await verifyControllerFixture({candidate:settings,maintenance,authorizationUpgrade,verifyProductionPair,pilotOperation,admissionOperation,personalRecoveryID,bootstrap,report:event=>process.stdout.write(JSON.stringify(event)+'\n'),
+      runCommand:async({stage,mode,metadata,peer=false,requireClosedPilot=false,standing=false,requireStoppedRecovery=false})=>{
       if(stage==='attest')return attest();
       if(stage==='candidate-metadata' || stage==='peer-metadata'){
         const isPeer = stage === 'peer-metadata';
@@ -452,16 +468,29 @@ export async function runController({maintenance=false, verifyInstallation=false
             Object.keys({...effective,...values}).some(k => values[k] !== effective[k])) fail('deployment_environment_mismatch');
         return runControllerTrafficStage('verify-cloud-ready', {docker, compose, inspectProject});
       }
-      if(['check','check-authorization-upgrade','upgrade-authorization','production-pilot','production-personal-admission','inspect-baseline','check-baseline','apply-baseline'].includes(stage)){
+      if (stage === 'verify-recovery-target') {
+        const id = (await docker([...compose,'ps','--all','--quiet','cloud'])).stdout.trim();
+        if (!/^[a-f0-9]{12,64}$/.test(id)) fail('deployment_candidate_digest');
+        const [target] = JSON.parse((await docker(['inspect',id])).stdout);
+        if (target?.Image !== settings.imageDigest || typeof target?.State?.Running !== 'boolean' ||
+            target.Config?.Labels?.['com.docker.compose.project'] !== 'cloud' ||
+            target.Config?.Labels?.['com.docker.compose.service'] !== 'cloud') fail('deployment_candidate_digest');
+        if (requireStoppedRecovery && target.State.Running) fail('deployment_traffic_not_closed');
+        const values = environmentMap(target.Config.Env);
+        if (Object.keys({...effective,...values}).some(key => values[key] !== effective[key])) fail('deployment_environment_mismatch');
+        return;
+      }
+      if(['check','check-authorization-upgrade','upgrade-authorization','production-pilot','production-personal-admission','recover-personal-write','inspect-baseline','check-baseline','apply-baseline'].includes(stage)){
         // A fresh process reads the independently retained checker + journal.
         // Candidate code is never used to decide whether it is safe to start.
-        const writable = ['upgrade-authorization','production-pilot','production-personal-admission','apply-baseline'].includes(stage);
+        const writable = ['upgrade-authorization','production-pilot','production-personal-admission','recover-personal-write','apply-baseline'].includes(stage);
         const journalMode=writable?'':',readonly';
         const command=stage==='check'
           ? ['check-deployment-compatibility.mjs','--candidate','/candidate.json',...(mode==='maintenance-upgrade'?['--maintenance-upgrade']:[]),...(requireClosedPilot?['--require-closed-pilot']:[])]
           : stage.endsWith('-baseline') ? ['bootstrap-production-fence.mjs',stage.split('-')[0],...(stage === 'inspect-baseline'?[]:[settings.productionBootstrapDigest])]
           : stage==='production-pilot' ? ['production-personal-vault-pilot.mjs',...pilotOperation]
           : stage==='production-personal-admission' ? ['production-personal-vault-writes.mjs',...admissionOperation]
+          : stage==='recover-personal-write' ? ['production-personal-vault-recovery.mjs',personalRecoveryID]
           : ['staging-upgrade-team-authorization.mjs',...(stage==='check-authorization-upgrade'?['--preflight']:[])];
         const [script,...args]=command;
         const checkerArgs=['--pull=never','--network',settings.network,'--read-only','--cap-drop','ALL','--group-add',String(fenceGroup),'--security-opt','no-new-privileges',
@@ -473,6 +502,11 @@ export async function runController({maintenance=false, verifyInstallation=false
         const result = writable
           ? await runAuthorizationUpgradeContainer(docker,checkerArgs)
           : await docker(['run','--rm',...checkerArgs]);
+        if (stage === 'recover-personal-write') {
+          const receipt = JSON.parse(result.stdout);
+          if (Object.keys(receipt ?? {}).sort().join(',') !== 'intentID,status' || receipt.status !== 'confirmed' ||
+              receipt.intentID !== personalRecoveryID) fail('deployment_personal_recovery_receipt');
+        }
         if (stage === 'inspect-baseline') {
           const {schemaVersion,baselineDigest} = JSON.parse(result.stdout);
           if (![22,23].includes(schemaVersion) || !validHash(baselineDigest)) fail('deployment_production_baseline_unavailable');
@@ -498,8 +532,7 @@ if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){
   try{
     const args=process.argv.slice(2);
     const [mode] = args;
-    let pilotOperation = null, admissionOperation = null;
-    const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+    let pilotOperation = null, admissionOperation = null, personalRecoveryID = null;
     if (mode === '--production-personal-pilot') {
       const [, action, ...values] = args;
       if (!(action === 'close' && values.length === 1 && uuid.test(values[0]) ||
@@ -510,10 +543,13 @@ if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){
       if (args.length !== 3 || !['enable','disable'].includes(args[1]) || !uuid.test(args[2]))
         fail('invalid_deployment_arguments');
       admissionOperation = args.slice(1);
+    } else if (mode === '--recover-production-personal-write') {
+      if (args.length !== 2 || !uuid.test(args[1])) fail('invalid_deployment_arguments');
+      personalRecoveryID = args[1];
     } else if (args.length > 1 || mode !== undefined && !['--maintenance-upgrade', '--verify-installation', '--upgrade-team-authorization','--verify-production-pair','--inspect-production-baseline','--bootstrap-production-pair'].includes(mode))
       fail('invalid_deployment_arguments');
     await runController({ maintenance: mode === '--maintenance-upgrade', verifyInstallation: mode === '--verify-installation',
-      authorizationUpgrade: mode === '--upgrade-team-authorization', verifyProductionPair: mode === '--verify-production-pair', pilotOperation, admissionOperation,
+      authorizationUpgrade: mode === '--upgrade-team-authorization', verifyProductionPair: mode === '--verify-production-pair', pilotOperation, admissionOperation, personalRecoveryID,
       bootstrap: mode === '--inspect-production-baseline' ? 'inspect' : mode === '--bootstrap-production-pair' ? 'apply' : null });
   }catch(error){process.stderr.write(/^[a-z_]+$/.test(error?.message??'')?error.message+'\n':'deployment_controller_failed\n');process.exitCode=1;}
 }

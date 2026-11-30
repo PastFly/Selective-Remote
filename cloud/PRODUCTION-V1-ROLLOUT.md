@@ -40,3 +40,11 @@ Keep registration enabled. On the forward runtime, pin `CLOUD_PRODUCTION_PERSONA
 4. Select the pinned reader-only rollback image and protected environment, then run `--verify-production-pair` and the ordinary launcher. Verify HTTPS, registration, and retained Personal Vault revisions. When returning to forward, a disabled admission stays closed. Use a fresh ID for a subsequent enable.
 
 The journal reserves room to disable an active admission, including during archive checkpoints. The physical and replay limits still apply. Monitor capacity and qualify recovery from an unresolved commit before accepting general production write traffic. A database backup must agree with the retained anchored history before startup.
+
+## Resolve a standing Personal write with a lost commit response
+
+Keep the controller settings on the image actually deployed when the write occurred. Run the independently installed controller with `--recover-production-personal-write INTENT_ID`, using the exact protected Personal intent identifier. The controller attests both pinned images, stops Cloud and Caddy, and checks the stopped deployment before handing the intent to the recovery command. PostgreSQL, the retained journal and the separate TLS anchor stay in place.
+
+Recovery requires a single unresolved standing Personal intent. It checks the exact current and historical revision and the complete Vault and Team state. The writable primary must flush WAL through the sampled position before the controller confirms the intent in the independent journal. Missing data, stale data, lagging WAL, an unsupported intent or a retained journal lock leaves the pending record unresolved. Keep those failures closed for separate investigation.
+
+After confirmed reconciliation, ingress is still closed. Inspect the existing admission, explicitly disable it if needed, run `--verify-production-pair`, then start the ordinary protected launcher and verify readiness and signup. Keep the same database, journal and anchor when choosing the reader-only rollback image. Never substitute a snapshot to manufacture confirmation or use absence as proof of abort.

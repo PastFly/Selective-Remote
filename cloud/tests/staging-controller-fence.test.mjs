@@ -509,3 +509,33 @@ test('standing admission requires the pinned compatible pair and a running forwa
     'attest','candidate-metadata','peer-metadata','storage','assert-project','check','check','production-personal-admission','check','check',
   ]);
 });
+
+test('standing Personal recovery validates pinned targets, closes traffic first and leaves it closed', async () => {
+  const reader = {...rollbackManifest,v1ProductionPersonalAdmissionVersion:1};
+  const writer = {...forwardManifest,v1ProductionPersonalAdmissionVersion:1,v1ProductionPersonalWritesVersion:1};
+  const intentID = randomUUID(), calls = [];
+  const transport = async args => {
+    calls.push(args);
+    if (args.stage === 'candidate-metadata') return reader;
+    if (args.stage === 'peer-metadata') return writer;
+  };
+  assert.deepEqual(await verifyControllerFixture({candidate:productionPair('rollback'), personalRecoveryID:intentID, runCommand:transport}),
+    {personalWriteRecovered:true,trafficOpened:false});
+  assert.deepEqual(calls.map(item=>item.stage), ['attest','candidate-metadata','peer-metadata','storage','assert-project',
+    'verify-recovery-target','close-traffic','assert-closed','verify-recovery-target','attest','recover-personal-write','check','check']);
+  assert.equal(calls.find(item=>item.stage==='recover-personal-write').personalRecoveryID, intentID);
+  assert.equal(calls.filter(item=>item.stage==='verify-recovery-target')[1].requireStoppedRecovery,true);
+
+  calls.length=0;
+  await assert.rejects(verifyControllerFixture({candidate:productionPair('rollback'),personalRecoveryID:intentID,
+    runCommand:async args=>{
+      if (args.stage==='assert-closed') throw Error('deployment_traffic_not_closed');
+      return transport(args);
+    }}), /deployment_traffic_not_closed/);
+  assert.ok(!calls.some(item=>item.stage==='recover-personal-write'));
+
+  calls.length=0;
+  await assert.rejects(verifyControllerFixture({candidate:productionPair('rollback'),personalRecoveryID:intentID,
+    runCommand:async args=>args.stage==='peer-metadata'?forwardManifest:transport(args)}), /deployment_code_floor/);
+  assert.ok(!calls.some(item=>item.stage==='close-traffic'));
+});
