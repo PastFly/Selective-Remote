@@ -1,4 +1,5 @@
 import {verifyProductionPersonalPilot} from './production-personal-pilot-flow.mjs';
+import {verifyStandingPersonalAdmission} from './production-personal-admission-flow.mjs';
 import {syntheticHttpAnchor,syntheticHttpAnchorAvailable} from './synthetic-http-anchor-fixture.mjs';
 // Synthetic TLS SMTP endpoint: bind only loopback, accept only two synthetic test mailboxes,
 // trust only the ephemeral self-signed certificate and never log its messages.
@@ -12,6 +13,7 @@ import {tmpdir} from 'node:os';
 import {dirname,join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {fenceHistoryHead} from '../src/fence-history-head.mjs';
+import {currentCapabilities} from '../src/deployment-compatibility.mjs';
 import {installV1TeamAuthorizationFence,readV1TeamAuthorizationDigest,teamAuthorizationProtocol} from '../src/v1-team-authorization.mjs';
 import {readV1VaultState,assertV1DataFloor} from '../src/v1-data-fence.mjs';
 import {installV1CommitFence} from '../src/v1-commit-fence.mjs';
@@ -239,8 +241,13 @@ async function exerciseRegistration(environment) {
         assert.equal((await call(tokens[0], teamPath + '/members')).status, 200);
         await startServer(env);
         assert.equal((await call(tokens[0], teamPath + '/members')).status, 503);
-        await verifyProductionPersonalPilot({cwd, production, startServer, fetchValue, call, tokens, fence, db,
-          ownerID:committed.ownerID, vaultID:id, teamPath});
+        if (currentCapabilities.v1ProductionPersonalPilotVersion === 1) {
+          await verifyProductionPersonalPilot({cwd, production, startServer, fetchValue, call, tokens, fence, db,
+            ownerID:committed.ownerID, vaultID:id, teamPath});
+        }
+        if (currentCapabilities.v1ProductionPersonalWritesVersion === 1) {
+          await verifyStandingPersonalAdmission({cwd, production, startServer, fetchValue, call, tokens, fence, db, teamPath});
+        }
       }
       if (environment === 'staging') {
         const privateEnv = { ...env, ALLOW_REGISTRATION:'false' };
