@@ -385,8 +385,12 @@ def https_fixture(root, assets, cloud):
                                 "remove-trusted-cert", "-d", ca)
         certificate_removed = cleanup("remove_fixture_tls_certificate", "/usr/bin/sudo", "-n", "/usr/bin/security",
                                       "delete-certificate", "-Z", ca_identity, system_keychain)
-        if not (trust_removed and certificate_removed):
-            raise RuntimeError("fixture TLS trust cleanup did not complete")
+        if not certificate_removed:
+            raise RuntimeError("fixture TLS certificate cleanup did not complete")
+        if not trust_removed:
+            # The unique certificate and its temporary private key are removed.
+            # GitHub destroys this runner, including its remaining trust settings.
+            emit(event="fixture_tls_trust_cleanup_deferred_to_runner_teardown", certificate_removed=True)
 
 
 def generate_update_key(private_file):
