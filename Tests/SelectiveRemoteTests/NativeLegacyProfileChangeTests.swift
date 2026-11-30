@@ -169,3 +169,40 @@ func malformedLegacyDataCannotLookUnchanged() throws {
         try LegacyProfileChangeDetector.hasChanges(defaults)
     }
 }
+
+@Test("Legacy Host connection history and display ordering do not block Personal Vault")
+func lateLegacyConnectionHistoryDoesNotBlockPersonalVault() throws {
+    let defaults = IsolatedPreferences()
+    let key = "SelectiveRemote.connectionProfiles.v2"
+    let target = try #require(NativeStorageMigration.newKey(for: key))
+    let original = Data("""
+    [{"id":"00000000-0000-0000-0000-000000000001","host":"same.invalid",
+      "lastConnectedAt":1,"selectedDisplayIDs":["a","b"]}]
+    """.utf8)
+    let lateActivity = Data("""
+    [{"id":"00000000-0000-0000-0000-000000000001","host":"same.invalid",
+      "lastConnectedAt":2,"selectedDisplayIDs":["b","a"]}]
+    """.utf8)
+    let current = Data("""
+    [{"id":"00000000-0000-0000-0000-000000000001","host":"current.invalid",
+      "lastConnectedAt":3,"selectedDisplayIDs":["a","b"]}]
+    """.utf8)
+    defaults.set(original, forKey: key)
+    try NativeStorageMigration.prepare(defaults)
+    defaults.set(lateActivity, forKey: key)
+    defaults.set(current, forKey: target)
+    #expect(try !LegacyProfileChangeDetector.hasChanges(defaults))
+    try LegacyProfileChangeDetector.requireUnchangedPersonalVaultSources(defaults)
+    #expect(defaults.object(forKey: key) as? Data == lateActivity)
+    #expect(defaults.object(forKey: target) as? Data == current)
+
+    let changedDisplays = Data("""
+    [{"id":"00000000-0000-0000-0000-000000000001","host":"same.invalid",
+      "lastConnectedAt":2,"selectedDisplayIDs":["c","a"]}]
+    """.utf8)
+    defaults.set(changedDisplays, forKey: key)
+    #expect(try LegacyProfileChangeDetector.hasChanges(defaults))
+    #expect(throws: SelectiveRemotePersonalVaultError.legacyStorageNeedsReview) {
+        try LegacyProfileChangeDetector.requireUnchangedPersonalVaultSources(defaults)
+    }
+}

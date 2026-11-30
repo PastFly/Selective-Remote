@@ -19,7 +19,7 @@ import { browserSessionBinding } from './browser-session-binding.mjs';
 import { isolatedTeamAcceptance, isolatedTeamWindowOpen, isolatedTeamRouteAllowed, verifyIsolatedTeamAccounts } from './isolated-team-acceptance.mjs';
 import { v1TeamRouteAllowed } from './v1-team-routes.mjs';
 import { v1WriteFenceHeader, v1WriteFenceValue, v1WriteRequiresFence, v1WriteFenceAccepted, unwrapV1Write,
-  personalVaultPilotHeader, personalVaultPilotValue, currentPersonalWritePilot } from './v1-write-fence.mjs';
+  personalVaultPilotHeader, personalVaultPilotValue, currentPersonalWritePilot, currentProductionPersonalAdmission } from './v1-write-fence.mjs';
 
 const config = loadConfig();
 const teamAcceptance = isolatedTeamAcceptance(config, process.argv.slice(2), process.env);
@@ -73,6 +73,7 @@ async function route(request, response) {
   try { deploymentEvidence = await checkDeployment(); }
   catch { return sendError(response, 503, "publication_guard_unavailable"); }
   const pilot = currentPersonalWritePilot(config, deploymentEvidence, currentCapabilities);
+  const admission = currentProductionPersonalAdmission(config, deploymentEvidence, currentCapabilities);
   if (method === "GET" && url.pathname === "/readyz") {
     await store.ready();
     return sendJSON(response, 200, { status: "ready" });
@@ -83,7 +84,10 @@ async function route(request, response) {
     // actual write always checks the authenticated account and the Vault ACL.
     if (!deploymentEvidence.productionTeamEnabled && !isolatedTeamWindowOpen(teamAcceptance, deploymentEvidence))
       response.setHeader("X-Selective-V1-Write-Status", v1WriteStopReason);
-    if (pilot) response.setHeader(personalVaultPilotHeader, personalVaultPilotValue);
+    // The existing header tells Personal clients to check authenticated write availability.
+    if (pilot || admission || config.productionPersonalWritesEnabled) {
+      response.setHeader(personalVaultPilotHeader, personalVaultPilotValue);
+    }
     return sendJSON(response, 200, { apiVersion: 1, vaultSchemaVersion: 1, registrationEnabled: config.allowRegistration });
   }
   if (method === "GET" && url.pathname === "/v1/auth/username-availability") {
@@ -159,12 +163,12 @@ async function route(request, response) {
     if (v1WriteRequiresFence(method, url.pathname) && deploymentEvidence?.writerFloor !== 1) {
       return sendError(response, 503, "vault_write_fence_unavailable");
     }
-    // The retained pilot permits only the selected Personal owner in private staging.
-    const personalPilotAllowed = pilot?.ownerID === session.user_id;
+    const personalWriteAccess = admission ? { admissionID: admission.admissionID }
+      : pilot?.ownerID === session.user_id ? { pilotID: pilot.pilotID, pilotType: pilot.type } : null;
     const teamRouteAllowed = (deploymentEvidence.productionTeamEnabled === true && v1TeamRouteAllowed(method, url.pathname, true))
       || isolatedTeamRouteAllowed(teamAcceptance, deploymentEvidence, session.user_id, method, url.pathname);
     if (v1WriteRequiresFence(method, url.pathname)
-      && !(url.pathname === "/v1/vault" ? personalPilotAllowed : teamRouteAllowed)) {
+      && !(url.pathname === "/v1/vault" ? personalWriteAccess : teamRouteAllowed)) {
       return sendError(response, 503, v1WriteStopReason);
     }
     // Deny unpublished surfaces before dispatch, even for a valid session.
@@ -312,7 +316,7 @@ async function route(request, response) {
       return sendJSON(response, 200, await service.getVault(session));
     }
     if (method === "GET" && url.pathname === "/v1/vault/write-availability") {
-      return personalPilotAllowed && await store.personalPilotMatchesVault(session.user_id, pilot.vaultID)
+      return personalWriteAccess && await store.personalVaultMatchesScope(session.user_id, pilot?.vaultID ?? null)
         ? empty(response, 204) : sendError(response, 503, v1WriteStopReason);
     }
     const vaultRevision = /^\/v1\/vault\/revisions\/([1-9][0-9]*)$/u.exec(url.pathname);
@@ -324,7 +328,7 @@ async function route(request, response) {
     }
     if (method === "PUT" && url.pathname === "/v1/vault") {
       try {
-        const result = await service.putVault(session, unwrapV1Write(await readJSON(request)), { pilotID: pilot.pilotID, pilotType: pilot.type });
+        const result = await service.putVault(session, unwrapV1Write(await readJSON(request)), personalWriteAccess);
         return result.conflict ? sendJSON(response, 409, result) : sendJSON(response, 200, result);
       } catch (error) {
         return handleOperationError(response, error);

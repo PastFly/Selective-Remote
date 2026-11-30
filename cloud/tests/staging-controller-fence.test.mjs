@@ -295,7 +295,7 @@ test('controller validates writer capability metadata without accepting unknown 
 });
 
 test('controller checks the registered Team manifest before touching the deployment', async () => {
-  const { v1ProductionTeamVersion, v1ProductionPersonalPilotVersion, ...registered } = currentCapabilities;
+  const { v1ProductionTeamVersion, v1ProductionPersonalPilotVersion, v1ProductionPersonalAdmissionVersion, v1ProductionPersonalWritesVersion, ...registered } = currentCapabilities;
   const { v1TeamAuthorizationRegistrationVersion, ...earlier } = registered;
   const { v1TeamAuthorizationProtocol, ...missingProtocol } = registered;
   assert.doesNotThrow(() => validateCandidateCapabilities(registered));
@@ -394,7 +394,8 @@ function productionPair(role = 'forward') {
   return {...settings(),...pair[role],productionReleasePair:pair,anchorProtocol:1,
     anchorDeploymentID:'11111111-1111-4111-8111-111111111111',registrationMode:'production-v1'};
 }
-const {v1ProductionPersonalPilotVersion: ignoredPilotCapability, ...teamManifest} = currentCapabilities;
+const {v1ProductionPersonalPilotVersion: ignoredPilotCapability, v1ProductionPersonalAdmissionVersion: ignoredReader,
+  v1ProductionPersonalWritesVersion: ignoredWriter, ...teamManifest} = currentCapabilities;
 const rollbackManifest = {...teamManifest,v1ProductionTeamVersion:1};
 const forwardManifest = {...rollbackManifest,v1ProductionPersonalPilotVersion:1};
 
@@ -475,4 +476,66 @@ test('pilot open attests the running forward runtime, rollback may close and ver
   }
   await assert.rejects(verifyControllerFixture({candidate:productionPair('rollback'),pilotOperation:['open'],
     runCommand:()=>assert.fail('reached candidate')}),/deployment_production_scope/);
+});
+
+test('standing admission requires the pinned compatible pair and a running forward before enable', async () => {
+  const reader = {...rollbackManifest,v1ProductionPersonalAdmissionVersion:1};
+  const writer = {...forwardManifest,v1ProductionPersonalAdmissionVersion:1,v1ProductionPersonalWritesVersion:1};
+  const admissionID = randomUUID();
+  const calls = [];
+  const transport = async args => {
+    calls.push(args);
+    if(args.stage === 'candidate-metadata') return writer;
+    if(args.stage === 'peer-metadata') return reader;
+  };
+  assert.deepEqual(await verifyControllerFixture({candidate:productionPair(),
+    admissionOperation:['enable',admissionID],runCommand:transport}), {admissionOperation:'enable'});
+  assert.deepEqual(calls.map(x=>x.stage),[
+    'attest','candidate-metadata','peer-metadata','storage','assert-project','check','check','verify-running-forward','production-personal-admission',
+  ]);
+  await assert.rejects(verifyControllerFixture({candidate:productionPair(),admissionOperation:['enable',admissionID],
+    runCommand:async args=>args.stage==='peer-metadata'?rollbackManifest:transport(args)}), /deployment_code_floor/);
+  await assert.rejects(verifyControllerFixture({candidate:productionPair('rollback'),admissionOperation:['enable',admissionID],
+    runCommand:()=>assert.fail('reached rollback')}), /deployment_production_scope/);
+
+  calls.length=0;
+  assert.deepEqual(await verifyControllerFixture({candidate:productionPair('rollback'),
+    admissionOperation:['disable',admissionID],runCommand:async args=>{
+      calls.push(args);
+      if(args.stage === 'candidate-metadata') return reader;
+      if(args.stage === 'peer-metadata') return writer;
+    }}), {admissionOperation:'disable'});
+  assert.deepEqual(calls.map(x=>x.stage),[
+    'attest','candidate-metadata','peer-metadata','storage','assert-project','check','check','production-personal-admission','check','check',
+  ]);
+});
+
+test('standing Personal recovery validates pinned targets, closes traffic first and leaves it closed', async () => {
+  const reader = {...rollbackManifest,v1ProductionPersonalAdmissionVersion:1};
+  const writer = {...forwardManifest,v1ProductionPersonalAdmissionVersion:1,v1ProductionPersonalWritesVersion:1};
+  const intentID = randomUUID(), calls = [];
+  const transport = async args => {
+    calls.push(args);
+    if (args.stage === 'candidate-metadata') return reader;
+    if (args.stage === 'peer-metadata') return writer;
+  };
+  assert.deepEqual(await verifyControllerFixture({candidate:productionPair('rollback'), personalRecoveryID:intentID, runCommand:transport}),
+    {personalWriteRecovered:true,trafficOpened:false});
+  assert.deepEqual(calls.map(item=>item.stage), ['attest','candidate-metadata','peer-metadata','storage','assert-project',
+    'verify-recovery-target','close-traffic','assert-closed','verify-recovery-target','attest','recover-personal-write','check','check']);
+  assert.equal(calls.find(item=>item.stage==='recover-personal-write').personalRecoveryID, intentID);
+  assert.equal(calls.filter(item=>item.stage==='verify-recovery-target')[1].requireStoppedRecovery,true);
+
+  calls.length=0;
+  await assert.rejects(verifyControllerFixture({candidate:productionPair('rollback'),personalRecoveryID:intentID,
+    runCommand:async args=>{
+      if (args.stage==='assert-closed') throw Error('deployment_traffic_not_closed');
+      return transport(args);
+    }}), /deployment_traffic_not_closed/);
+  assert.ok(!calls.some(item=>item.stage==='recover-personal-write'));
+
+  calls.length=0;
+  await assert.rejects(verifyControllerFixture({candidate:productionPair('rollback'),personalRecoveryID:intentID,
+    runCommand:async args=>args.stage==='peer-metadata'?forwardManifest:transport(args)}), /deployment_code_floor/);
+  assert.ok(!calls.some(item=>item.stage==='close-traffic'));
 });
