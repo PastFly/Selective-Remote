@@ -28,10 +28,12 @@ function requireCandidate(candidate) {
   const fields=Object.keys(candidate??{}).sort().join(',');
   const registered = ['v1AnchorProtocol','wrapperEnvelopeVersion','teamSafetyStopVersion','v1TeamAuthorizationProtocol','v1TeamAuthorizationRegistrationVersion'];
   const productionTeam = [...registered, 'v1ProductionTeamVersion'];
+  const admissionReader = [...productionTeam, 'v1ProductionPersonalAdmissionVersion'];
   const variants=[['v1AnchorProtocol'],['wrapperEnvelopeVersion'],['v1AnchorProtocol','wrapperEnvelopeVersion'],
     ['v1AnchorProtocol','wrapperEnvelopeVersion','teamSafetyStopVersion'],
     ['v1AnchorProtocol','wrapperEnvelopeVersion','teamSafetyStopVersion','v1TeamAuthorizationProtocol'],
-    registered, productionTeam, [...productionTeam, 'v1ProductionPersonalPilotVersion']];
+    registered, productionTeam, [...productionTeam, 'v1ProductionPersonalPilotVersion'], admissionReader,
+    [...admissionReader, 'v1ProductionPersonalPilotVersion', 'v1ProductionPersonalWritesVersion']];
   const extended=variants.some(extra=>fields===[...keys,'v1WriterProtocol','emptyVaultCreationVersion',...extra].sort().join(',')
     &&candidate.v1WriterProtocol===1&&candidate.emptyVaultCreationVersion===1
     &&extra.every(k=>candidate[k]===(k==='v1TeamAuthorizationProtocol'?teamAuthorizationProtocol:1)));
@@ -56,6 +58,9 @@ function requireResolved(snapshot) {
 }
 
 function requireTeamAuthorizationCapability(snapshot, candidate, teamAuthorizationEnabled, productionTeamEnabled) {
+  if (snapshot.productionPersonalAdmissionVersion !== undefined &&
+    (!productionTeamEnabled || snapshot.productionPersonalAdmissionVersion !== 1 || candidate.v1ProductionPersonalAdmissionVersion !== 1))
+    throw Error('deployment_code_floor');
   if (snapshot.productionPersonalPilotHistory && candidate.v1ProductionTeamVersion !== 1) throw Error('deployment_code_floor');
   if (productionTeamEnabled && !snapshot.v1TeamAuthorization) throw Error('deployment_team_authorization_unavailable');
   if (!snapshot.v1TeamAuthorization) return;
@@ -67,6 +72,10 @@ function requireTeamAuthorizationCapability(snapshot, candidate, teamAuthorizati
 
 function sameTeamAuthorization(before, after) {
   return before?.protocol === after?.protocol && before?.digest === after?.digest;
+}
+function sameProductionPersonalAdmission(before, after) {
+  return before.productionPersonalAdmissionVersion === after.productionPersonalAdmissionVersion &&
+    before.productionPersonalAdmission?.admissionID === after.productionPersonalAdmission?.admissionID;
 }
 function samePublication(record, row) {
   if (!row || row.teamID !== record.teamID || row.vaultID !== record.vaultID || row.manifestHash !== record.manifestHash) return false;
@@ -155,10 +164,11 @@ export async function verifyDeploymentCompatibility({ query, fence, candidate, m
   requireTeamAuthorizationCapability(after, candidate, teamAuthorizationEnabled, productionTeamEnabled);
   if (!sameTeamAuthorization(before.v1TeamAuthorization, after.v1TeamAuthorization))
     throw Error('deployment_team_authorization_history_changed');
+  if (!sameProductionPersonalAdmission(before, after)) throw Error('deployment_personal_admission_history_changed');
   const afterWriterFloor = requireWriterFloor(after, candidate);
   if (afterWriterFloor) requireIndependentV1Anchor(fence);
   if (afterWriterFloor < beforeWriterFloor) throw Error('deployment_writer_floor');
-  let personalWritePilot;
+  let personalWritePilot, productionPersonalAdmission;
   if (afterWriterFloor) {
     await assertV1CommitFence(query);
     await assertV1DataFloor(query,after);
@@ -174,7 +184,9 @@ export async function verifyDeploymentCompatibility({ query, fence, candidate, m
     if(requireWriterFloor(final,candidate)!==afterWriterFloor
       ||JSON.stringify([final.v1BaselineID,final.v1Committed,final.v1Outcomes])
         !==JSON.stringify([after.v1BaselineID,after.v1Committed,after.v1Outcomes]))throw Error('deployment_v1_history_changed');
+    if (!sameProductionPersonalAdmission(after, final)) throw Error('deployment_personal_admission_history_changed');
     personalWritePilot = final.personalWritePilot;
+    productionPersonalAdmission = final.productionPersonalAdmission;
   }
   if (!Number.isSafeInteger(after.schemaFloor) || version < after.schemaFloor
       || after.committed.some(record => version < record.schemaFloor)) throw Error('deployment_schema_floor');
@@ -193,5 +205,6 @@ export async function verifyDeploymentCompatibility({ query, fence, candidate, m
   return { compatible: true, schemaVersion: version, ...(afterWriterFloor ? { writerFloor: afterWriterFloor } : {}),
     ...(productionTeamEnabled ? {productionTeamEnabled:true} : {}),
     ...(after.v1TeamAuthorization ? { teamAuthorizationProtocol: after.v1TeamAuthorization.protocol } : {}),
-    ...(personalWritePilot ? { personalWritePilot } : {}) };
+    ...(personalWritePilot ? { personalWritePilot } : {}),
+    ...(productionPersonalAdmission ? { productionPersonalAdmission } : {}) };
 }

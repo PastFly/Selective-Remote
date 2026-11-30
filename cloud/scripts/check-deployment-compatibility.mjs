@@ -23,10 +23,10 @@ try {
     const candidate = candidateIndex === -1 ? currentCapabilities : JSON.parse(await readFile(args[candidateIndex + 1], 'utf8'));
     pool = new pg.Pool({ connectionString: config.databaseURL, max: 1 });
     configuredFence=createConfiguredMigrationFence(config.deployment);
-    const { personalWritePilot: pilot, ...result } = await verifyDeploymentCompatibility({ query: (text, values) => pool.query(text, values),
+    const { personalWritePilot: pilot, productionPersonalAdmission: admission, ...result } = await verifyDeploymentCompatibility({ query: (text, values) => pool.query(text, values),
       fence: configuredFence.fence, candidate, mode, productionTeamEnabled: config.productionTeamEnabled, teamAuthorizationEnabled: supportsTeamAuthorizationRuntime(config, candidate) });
     if (requireClosedPilot && pilot) throw Error('deployment_pilot_open');
-    process.stdout.write(JSON.stringify(result) + '\n');
+    process.stdout.write(JSON.stringify({ ...result, ...(admission ? { productionPersonalWritesActive:true } : {}) }) + '\n');
   }
 } catch (error) {
   process.stderr.write(/^[a-z_]+$/.test(error?.message ?? '') ? error.message + '\n' : 'deployment_compatibility_failed\n');

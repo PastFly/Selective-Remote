@@ -44,3 +44,27 @@ test('confirmed deletion revokes the owner while a production window can still b
   assert.equal(state.v1TeamAuthorization.digest, deletion.nextDigest);
   assert.equal(state.personalWritePilot, undefined);
 });
+
+test('standing admission preserves previous pilot history and permits only the current epoch', () => {
+  const prior = [...baseline, team, open, close];
+  const admissionID = randomUUID();
+  const enabled = { version:2, type:'V1_PRODUCTION_PERSONAL_ADMISSION_ENABLED', admissionID };
+  const disabled = { ...enabled, type:'V1_PRODUCTION_PERSONAL_ADMISSION_DISABLED' };
+  const {pilotID: ignored, ...unscoped} = v1;
+  const admitted = {...unscoped, admissionID};
+  const current = [...prior, enabled];
+  assert.throws(() => reduceFenceEvents([...baseline, enabled]), /deployment_fence_conflict/);
+  assert.throws(() => reduceFenceEvents([...baseline, team, open, enabled]), /deployment_fence_conflict/);
+  assert.throws(() => reduceFenceEvents([...current, unscoped]), /deployment_fence_conflict/);
+  assert.throws(() => reduceFenceEvents([...current, {...admitted, admissionID:randomUUID()}]), /deployment_fence_conflict/);
+  assert.throws(() => reduceFenceEvents([...current, {...admitted, pilotID}]), /invalid_deployment_fence/);
+  assert.throws(() => reduceFenceEvents([...current, admitted, disabled]), /deployment_fence_conflict/);
+  assert.throws(() => reduceFenceEvents([...current, disabled, admitted]), /deployment_fence_conflict/);
+  assert.throws(() => reduceFenceEvents([...current, disabled, enabled]), /deployment_fence_conflict/);
+  assert.deepEqual(reduceFenceEvents(current).productionPersonalAdmission, enabled);
+  const terminal = {version:2,type:'V1_CONFIRMED_COMMIT',intentID:admitted.intentID,intentDigest:fenceIntentDigest(admitted)};
+  const after = reduceFenceEvents([...current, admitted, terminal, disabled]);
+  assert.equal(after.productionPersonalAdmission, undefined);
+  assert.equal(after.productionPersonalAdmissionVersion, 1);
+  assert.equal(after.v1Committed[0].revision, 2);
+});

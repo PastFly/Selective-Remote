@@ -2,7 +2,7 @@ import {open, mkdir, rmdir, lstat, rename} from 'node:fs/promises';
 import {constants} from 'node:fs';
 import {dirname, isAbsolute} from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
-import {FENCE_MAX_BYTES,validateFenceEvent,reduceFenceEvents,productionPilotOpened,productionPilotClosed} from './migration-fence-journal.mjs';
+import {FENCE_MAX_BYTES,validateFenceEvent,reduceFenceEvents,productionPilotOpened,productionPilotClosed,productionAdmissionEnabled,productionAdmissionDisabled} from './migration-fence-journal.mjs';
 import {fenceHistoryHead,sameFenceHistoryHead} from './fence-history-head.mjs';
 
 // Bound replay BEFORE parsing archives. This is a fail-closed operational cap,
@@ -10,6 +10,14 @@ import {fenceHistoryHead,sameFenceHistoryHead} from './fence-history-head.mjs';
 // the external anchor and archives when this cap is reached.
 export const FENCE_MAX_REPLAY_BYTES=8*1024*1024;
 export const FENCE_MAX_REPLAY_RECORDS=25000;
+function closeReservationBytes(state) {
+ const close=state.productionPersonalAdmission
+  ? {version:2,type:productionAdmissionDisabled,admissionID:state.productionPersonalAdmission.admissionID}
+  : state.personalWritePilot?.type===productionPilotOpened
+    ? {version:2,type:productionPilotClosed,pilotID:state.personalWritePilot.pilotID}
+    : null;
+ return close ? Buffer.byteLength(JSON.stringify(close)+'\n') : 0;
+}
 function verifySchemaFloor(schemaVersion,snapshot){
  if(!Number.isSafeInteger(schemaVersion)||schemaVersion<snapshot.schemaFloor)throw Error('deployment_schema_floor');
  return true;
@@ -89,7 +97,9 @@ export class MigrationFence{
    if(!bytes.length||(parsed.length===1&&parsed[0]?.version===3))throw Error('deployment_fence_empty');
    const digest=createHash('sha256').update(bytes).digest('hex'),archiveDir=this.path+'.archives';
    const marker=Buffer.from(JSON.stringify({version:3,type:'ARCHIVE_CHECKPOINT',archiveDigest:digest})+'\n');
-   if(budget.bytes+marker.length>FENCE_MAX_REPLAY_BYTES||budget.records+1>FENCE_MAX_REPLAY_RECORDS)throw Error('deployment_fence_history_limit');
+   const closeReservation=closeReservationBytes(state);
+   if(budget.bytes+marker.length+closeReservation>FENCE_MAX_REPLAY_BYTES
+      ||budget.records+1+Number(closeReservation>0)>FENCE_MAX_REPLAY_RECORDS)throw Error('deployment_fence_history_limit');
    let archiveCreated=false;
    try{await mkdir(archiveDir,{mode:0o750});archiveCreated=true;retain=true;const parent=await this.openFile(directory,constants.O_RDONLY|constants.O_NOFOLLOW);try{await parent.sync();}finally{await parent.close();}}
    catch(e){if(e.code!=='EEXIST')throw e;}
@@ -128,7 +138,7 @@ export class MigrationFence{
   const validated=validateFenceEvent(event);
   if(validated.version!==2)throw Error('invalid_deployment_fence');
   if((validated.type==='V1_WRITER_FLOOR'||validated.type.startsWith('V1_TEAM_AUTHORIZATION_')
-    ||validated.type===productionPilotOpened||validated.type===productionPilotClosed)&&!this.anchor)
+    ||[productionPilotOpened,productionPilotClosed,productionAdmissionEnabled,productionAdmissionDisabled].includes(validated.type))&&!this.anchor)
    throw Error('deployment_anchor_required');
   return this.#enqueue(()=>this.#writeRecord(validated));
  }
@@ -200,10 +210,9 @@ export class MigrationFence{
     if(budget.bytes+line.length>FENCE_MAX_REPLAY_BYTES||budget.records+1>FENCE_MAX_REPLAY_RECORDS)throw Error('deployment_fence_history_limit');
     const teamPending=snapshot.v1TeamAuthorization?.pending;
     // Leave room to close even if unrelated registered users fill the journal.
-    const closeReservation=snapshot.personalWritePilot?.type===productionPilotOpened
-     ? Buffer.byteLength(JSON.stringify({version:2,type:productionPilotClosed,pilotID:snapshot.personalWritePilot.pilotID})+'\n') : 0;
+    const closeReservation=closeReservationBytes(snapshot);
     const atomicAccountDeletion=(snapshot.v1Pending??[]).some(intent=>intent.type==='V1_ACCOUNT_DELETION_PENDING_INTENT');
-    if(closeReservation||record.type===productionPilotClosed||teamPending||!record.version||record.type==='PENDING_INTENT'||record.type==='V1_PENDING_INTENT'
+    if(closeReservation||record.type===productionPilotClosed||record.type===productionAdmissionDisabled||teamPending||!record.version||record.type==='PENDING_INTENT'||record.type==='V1_PENDING_INTENT'
       ||record.type==='V1_WRAPPER_BATCH_PENDING_INTENT'||record.type==='V1_ACCOUNT_DELETION_PENDING_INTENT'
       ||record.type==='V1_SESSION_REVOKED'
       ||record.type==='V1_DEVICE_REVOKED'||record.type==='V1_ACCOUNT_REVOKED'

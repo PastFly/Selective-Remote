@@ -3,6 +3,8 @@ import {createHash} from 'node:crypto';
 export const FENCE_MAX_BYTES = 4 * 1024 * 1024;
 export const productionPilotOpened = 'V1_PRODUCTION_PERSONAL_PILOT_OPENED';
 export const productionPilotClosed = 'V1_PRODUCTION_PERSONAL_PILOT_CLOSED';
+export const productionAdmissionEnabled = 'V1_PRODUCTION_PERSONAL_ADMISSION_ENABLED';
+export const productionAdmissionDisabled = 'V1_PRODUCTION_PERSONAL_ADMISSION_DISABLED';
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
 const hash=/^[a-f0-9]{64}$/u;
 const isUUID=v=>typeof v==='string'&&uuid.test(v);
@@ -82,6 +84,10 @@ export function validateFenceEvent(value){
   if(!keys(value,['version','type','pilotID'])||!isUUID(value.pilotID))invalid();
   return {version:2,type:value.type,pilotID:value.pilotID};
  }
+ if(value.type===productionAdmissionEnabled||value.type===productionAdmissionDisabled){
+  if(!keys(value,['version','type','admissionID'])||!isUUID(value.admissionID))invalid();
+  return {version:2,type:value.type,admissionID:value.admissionID};
+ }
  const revocationField={V1_SESSION_REVOKED:'sessionID',V1_DEVICE_REVOKED:'deviceID',V1_ACCOUNT_REVOKED:'userID'}[value.type];
  if(typeof revocationField==='string'){
   if(!keys(value,['version','type',revocationField])||!isUUID(value[revocationField]))invalid();
@@ -108,16 +114,16 @@ export function validateFenceEvent(value){
  }
  if(value.type==='V1_PENDING_INTENT'){
   const fields=['version','type','intentID','operationID','vaultKind','ownerID','vaultID','baseRevision','revision','ciphertextHash','envelopeHash'];
-  const pilot=Object.hasOwn(value,'pilotID');
-  if(!keys(value,pilot?[...fields,'pilotID']:fields)
-   ||(pilot&&(!isUUID(value.pilotID)||value.vaultKind!=='PERSONAL'||value.baseRevision<0))
+  const pilot=Object.hasOwn(value,'pilotID'),admission=Object.hasOwn(value,'admissionID');
+  if(pilot&&admission||!keys(value,[...fields,...(pilot?['pilotID']:admission?['admissionID']:[])])
+   ||((pilot||admission)&&(!isUUID(pilot?value.pilotID:value.admissionID)||value.vaultKind!=='PERSONAL'||value.baseRevision<0))
    ||!isUUID(value.intentID)||!isUUID(value.operationID)||!['PERSONAL','TEAM'].includes(value.vaultKind)
    ||!isUUID(value.ownerID)||!isUUID(value.vaultID)||!Number.isSafeInteger(value.baseRevision)||value.baseRevision< -1
    ||!Number.isSafeInteger(value.revision)||value.revision!==value.baseRevision+1||!isHash(value.ciphertextHash)||!isHash(value.envelopeHash)
    ||(value.baseRevision===-1&&value.ciphertextHash!==emptyV1CiphertextHash))invalid();
   return {version:2,type:value.type,intentID:value.intentID,operationID:value.operationID,vaultKind:value.vaultKind,
    ownerID:value.ownerID,vaultID:value.vaultID,baseRevision:value.baseRevision,revision:value.revision,ciphertextHash:value.ciphertextHash,envelopeHash:value.envelopeHash,
-   ...(pilot?{pilotID:value.pilotID}:{})};
+   ...(pilot?{pilotID:value.pilotID}:admission?{admissionID:value.admissionID}:{})};
  }
  if(value.type==='V1_WRAPPER_BATCH_PENDING_INTENT'||value.type===accountDeletionType){
   const deletion=value.type===accountDeletionType;
@@ -179,10 +185,10 @@ export function reduceFenceEvents(events){
  const v1Intents=new Map(),v1Outcomes=new Map(),v1Committed=new Map(),v1Pending=new Map(),v1Owners=new Map(),v1Operations=new Map();
  const revokedSessionIDs=new Set(),revokedDeviceIDs=new Set(),revokedAccountIDs=new Set();
  const passwordResetIDs=new Map(),passwordIdentityIDs=new Map();
- const pilotIDs=new Set();
+ const pilotIDs=new Set(),admissionIDs=new Set();
  const teamAuthorizationIntents=new Map(),teamAuthorizationOutcomes=new Map();
  let writerFloor=0,v1Baseline=null,personalWritePilot=null;
- let productionPersonalPilotHistory=false;
+ let productionPersonalPilotHistory=false,productionPersonalAdmission=null;
  let teamAuthorizationBaseline=null,teamAuthorizationDigest=null,teamAuthorizationPending=null;
  let teamAuthorizationProtocol=0,teamAuthorizationUpgrade=null;
  for(const raw of events){
@@ -231,12 +237,12 @@ export function reduceFenceEvents(events){
   }
   if(event.type==='V1_PERSONAL_PILOT_OPENED'||event.type===productionPilotOpened){
    const vault=v1Committed.get('PERSONAL:'+event.vaultID);
-   if(writerFloor!==1||!v1Baseline||pending.size||v1Pending.size||teamAuthorizationPending||personalWritePilot||pilotIDs.has(event.pilotID)||
+   if(writerFloor!==1||!v1Baseline||pending.size||v1Pending.size||teamAuthorizationPending||personalWritePilot||productionPersonalAdmission||pilotIDs.has(event.pilotID)||
     vault?.ownerID!==event.ownerID||revokedAccountIDs.has(event.ownerID))conflict();
    if(event.type===productionPilotOpened){
     if(teamAuthorizationProtocol!==2||committed.size)conflict();
     productionPersonalPilotHistory=true;
-   }else if(productionPersonalPilotHistory)conflict();
+   }else if(productionPersonalPilotHistory||admissionIDs.size)conflict();
    pilotIDs.add(event.pilotID);
    personalWritePilot=event;
    continue;
@@ -246,6 +252,19 @@ export function reduceFenceEvents(events){
     (event.type===productionPilotClosed)!==(personalWritePilot.type===productionPilotOpened)||
     [...v1Pending.values()].some(intent=>intent.pilotID===event.pilotID))conflict();
    personalWritePilot=null;
+   continue;
+  }
+  if(event.type===productionAdmissionEnabled){
+   if(writerFloor!==1||!v1Baseline||teamAuthorizationProtocol!==2||committed.size||pending.size||v1Pending.size||
+     teamAuthorizationPending||personalWritePilot||productionPersonalAdmission||admissionIDs.has(event.admissionID))conflict();
+   admissionIDs.add(event.admissionID);
+   productionPersonalAdmission=event;
+   continue;
+  }
+  if(event.type===productionAdmissionDisabled){
+   if(productionPersonalAdmission?.admissionID!==event.admissionID||
+     [...v1Pending.values()].some(intent=>intent.admissionID===event.admissionID))conflict();
+   productionPersonalAdmission=null;
    continue;
   }
   if(event.type==='V1_SESSION_REVOKED'){
@@ -284,8 +303,9 @@ export function reduceFenceEvents(events){
    if([...v1Pending.values()].some(item=>item.type===accountDeletionType))conflict();
    if(event.vaultKind==='PERSONAL'&&revokedAccountIDs.has(event.ownerID))conflict();
    // Registration still creates empty Vaults. All later Personal revisions need a production permit.
-   if(productionPersonalPilotHistory&&event.vaultKind==='PERSONAL'&&event.baseRevision>=0&&
-     (!event.pilotID||personalWritePilot?.type!==productionPilotOpened))conflict();
+   if((productionPersonalPilotHistory||admissionIDs.size)&&event.vaultKind==='PERSONAL'&&event.baseRevision>=0&&
+     !event.admissionID&&(!event.pilotID||personalWritePilot?.type!==productionPilotOpened))conflict();
+   if(event.admissionID&&productionPersonalAdmission?.admissionID!==event.admissionID)conflict();
    if(event.pilotID&&(personalWritePilot?.pilotID!==event.pilotID||personalWritePilot.ownerID!==event.ownerID||
      personalWritePilot.vaultID!==event.vaultID||revokedAccountIDs.has(event.ownerID)))conflict();
    if(v1Operations.has(event.operationID))conflict();
@@ -353,7 +373,7 @@ export function reduceFenceEvents(events){
    v1Pending.delete(event.intentID);v1Outcomes.set(event.intentID,event);continue;
   }
   if(!event.version||event.type==='PENDING_INTENT'){
-   if(v1Pending.size)conflict();
+   if(v1Pending.size||productionPersonalAdmission)conflict();
    const intentDigest=fenceIntentDigest(event);
    const intent=event.version===2?{...event,intentDigest}:{version:1,type:'PENDING_INTENT',legacy:true,intentID:'legacy:'+intentDigest,
     operationID:event.attemptID,kind:'MIGRATION',schemaFloor:event.schemaFloor,
@@ -399,6 +419,8 @@ export function reduceFenceEvents(events){
   }:{}),
   ...(personalWritePilot?{personalWritePilot}:{}),
   ...(productionPersonalPilotHistory?{productionPersonalPilotHistory:true}:{}),
+  ...(admissionIDs.size?{productionPersonalAdmissionVersion:1}:{}),
+  ...(productionPersonalAdmission?{productionPersonalAdmission}:{}),
   ...(revokedSessionIDs.size?{revokedSessionIDs:[...revokedSessionIDs].sort(compare)}:{}),
   ...(revokedDeviceIDs.size?{revokedDeviceIDs:[...revokedDeviceIDs].sort(compare)}:{}),
   ...(deniedAccounts.size?{revokedAccountIDs:[...deniedAccounts].sort(compare)}:{}),

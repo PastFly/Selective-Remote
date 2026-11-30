@@ -103,7 +103,8 @@ test('old and unknown newer schemas deny before publication queries', async () =
 
 test('a schema-22 candidate cannot start against the account-deletion migration', async () => {
   const s = scenario({ schema: '23' });
-  const {v1TeamAuthorizationProtocol: _team, v1TeamAuthorizationRegistrationVersion: _registration, v1ProductionTeamVersion: _prodTeam, v1ProductionPersonalPilotVersion: _prodPilot, ...previous} = candidate;
+  const {v1TeamAuthorizationProtocol: _team, v1TeamAuthorizationRegistrationVersion: _registration, v1ProductionTeamVersion: _prodTeam, v1ProductionPersonalPilotVersion: _prodPilot,
+    v1ProductionPersonalAdmissionVersion: _admission, v1ProductionPersonalWritesVersion: _writes, ...previous} = candidate;
   await assert.rejects(verifyDeploymentCompatibility({ ...s, candidate: { ...previous, maxSchemaVersion: 22 } }),
     /deployment_schema_floor/);
   assert.ok(!s.events.includes('publications'));
@@ -221,7 +222,8 @@ test('only explicit empty-journal maintenance can upgrade a pre019 DB; never tra
 test('a retained writer floor denies an old candidate before database access', async () => {
   const s = scenario();
   s.fence.snapshot = async () => ({ schemaFloor:19, writerFloor:1, committed:[], pending:[], outcomes:[] });
-  const { v1WriterProtocol: _, emptyVaultCreationVersion: __, v1AnchorProtocol: ___, wrapperEnvelopeVersion: ____, teamSafetyStopVersion: _____, v1TeamAuthorizationProtocol: ______, v1TeamAuthorizationRegistrationVersion: _registration, v1ProductionTeamVersion: _prodTeam, v1ProductionPersonalPilotVersion: _prodPilot, ...oldCandidate } = candidate;
+  const { v1WriterProtocol: _, emptyVaultCreationVersion: __, v1AnchorProtocol: ___, wrapperEnvelopeVersion: ____, teamSafetyStopVersion: _____, v1TeamAuthorizationProtocol: ______, v1TeamAuthorizationRegistrationVersion: _registration, v1ProductionTeamVersion: _prodTeam, v1ProductionPersonalPilotVersion: _prodPilot,
+    v1ProductionPersonalAdmissionVersion: _admission, v1ProductionPersonalWritesVersion: _writes, ...oldCandidate } = candidate;
   await assert.rejects(verifyDeploymentCompatibility({ ...s, candidate: oldCandidate }), /deployment_writer_floor/);
   assert.deepEqual(s.events, []);
 });
@@ -231,4 +233,14 @@ test('a writer-capable candidate cannot pass an armed floor without the database
   s.fence.anchor = { read: async () => ({}), advance: async () => {} }; // synthetic guard fixture
   s.fence.snapshot = async () => ({ schemaFloor:19, writerFloor:1, committed:[], pending:[], outcomes:[] });
   await assert.rejects(verifyDeploymentCompatibility({ ...s, candidate: { ...candidate, v1WriterProtocol:1 } }), /v1_writer_fence_missing/);
+});
+
+test('closed standing admission still requires its production reader before database access', async () => {
+  const scenarioWithHistory = scenario();
+  scenarioWithHistory.fence.snapshot = async () => ({
+    schemaFloor:19, committed:[], pending:[], outcomes:[], productionPersonalAdmissionVersion:1,
+  });
+  const {v1ProductionPersonalAdmissionVersion, v1ProductionPersonalWritesVersion, ...previous} = candidate;
+  await assert.rejects(verifyDeploymentCompatibility({...scenarioWithHistory,candidate:previous}), /deployment_code_floor/);
+  assert.deepEqual(scenarioWithHistory.events, []);
 });
