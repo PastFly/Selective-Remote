@@ -134,3 +134,44 @@ Selective Remote. Удалить SSH-профиль с работающим ту
 проверяются отдельным Swift-тестом. Затем скрипт проверяет переносимость
 библиотек, подписывает основной bundle, RDP helper и SSH askpass-helper и создаёт
 Drag & Drop DMG.
+
+## Подписанные обновления Community
+
+Обычная Community-сборка устанавливает обновления вручную из DMG.
+Для отдельной тестовой сборки задайте параметры перед запуском `scripts/build_app.sh`.
+
+- `SELECTIVEREMOTE_RELEASE_MODE=community`
+- `SELECTIVEREMOTE_COMMUNITY_UPDATE_PUBLIC_KEY` — Base64 от 32 байтов тестового публичного ключа Ed25519.
+- `SELECTIVEREMOTE_COMMUNITY_UPDATE_FEED_URL` — HTTPS-адрес тестового манифеста Stable.
+- `SELECTIVEREMOTE_COMMUNITY_UPDATE_STORAGE_EPOCH` — положительное целое число, совпадающее с эпохой формата локальных данных, для которой проверена установка с откатом.
+- `SELECTIVEREMOTE_COMMUNITY_PRERELEASE_UPDATE_FEED_URL` — отдельный HTTPS-адрес манифеста Pre-release. Для проверки только Stable оставьте переменную незаданной.
+
+Чтобы выпустить манифест, считайте версию, номер сборки, минимальную macOS и
+идентификатор из `Info.plist` **готового** приложения. Сверьте эпоху и
+публичный ключ с параметрами уже установленной сборки. Для подписываемого
+релиза используйте следующий номер сборки. Подписывайте окончательный DMG
+локальным инструментом на Node.js.
+
+```bash
+node scripts/sign_community_update.mjs \
+  --key "$COMMUNITY_TEST_PRIVATE_KEY_FILE" \
+  --expected-public-key "$SELECTIVEREMOTE_COMMUNITY_UPDATE_PUBLIC_KEY" \
+  --dmg "$FINAL_DMG" --channel stable --version "$BUNDLE_VERSION" \
+  --build "$BUNDLE_BUILD" --minimum-macos "$BUNDLE_MIN_MACOS" \
+  --storage-epoch "$SELECTIVEREMOTE_COMMUNITY_UPDATE_STORAGE_EPOCH" \
+  --download-url "$FINAL_DMG_HTTPS_URL" > community-stable.json
+```
+
+Для Pre-release укажите `--channel prerelease` и
+`--release-version "$BUNDLE_RELEASE_VERSION"`, например `0.32.13-beta.1`.
+Скрипт считает размер и SHA-256 по байтам DMG. После подписания опубликуйте
+точно этот DMG и убедитесь, что он скачивается, прежде чем размещать
+манифест по адресу его канала. `--key` принимает путь к приватному ключу
+Ed25519 в PEM. Вывод скрипта содержит только подписанный манифест.
+
+Установите первую сборку с публичным ключом из DMG и включите автоматическую
+установку в настройках обновлений, если она нужна. Запуск новой версии
+подчиняется обычным проверкам Gatekeeper и Keychain. Для тестов используйте
+отдельную пару ключей и отдельный HTTPS-стенд. Для публичного выпуска нужен
+свой приватный ключ в защищённом хранилище с доступом только на этапе подписи.
+Храните приватные ключи вне репозитория, DMG и журналов сборки.

@@ -41,6 +41,13 @@ enum NativeStorageValidation {
         try validate(defaults.dictionaryRepresentation())
     }
 
+    static func validateCommunityUpdateCheckpoint(_ defaults: UserDefaults) throws {
+        guard defaults.object(forKey: legacyProfileConsumedKey) as? Bool == true else {
+            throw NativeStorageMigration.MigrationError.inconsistentCheckpoint
+        }
+        try validate(defaults)
+    }
+
     static func validate(_ values: [String: Any]) throws {
         let workspacePrefix = "SelectiveRemote.native032.terminal.workspace.v1."
         for (key, value) in values where key.hasPrefix(workspacePrefix) {

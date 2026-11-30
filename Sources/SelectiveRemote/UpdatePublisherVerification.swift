@@ -63,6 +63,18 @@ enum UpdatePublisherPolicy {
 }
 
 enum UpdatePublisherVerifier {
+    static func communityRequirement(at applicationURL: URL) throws -> String {
+        _ = try runCodesign(["--verify", "--deep", "--strict", applicationURL.path])
+        let details = try runCodesign(["--display", "--verbose=4", applicationURL.path])
+            .split(separator: "\n")
+        guard details.contains("Signature=adhoc"),
+              let line = details.first(where: { $0.hasPrefix("CDHash=") }),
+              let hash = line.split(separator: "=", maxSplits: 1).last,
+              hash.range(of: #"^[a-f0-9]{40}$"#, options: .regularExpression) != nil
+        else { throw UpdateInstallerError.invalidPublisherIdentity }
+        return "=cdhash H\"\(hash)\""
+    }
+
     static func verifyApplication(
         at applicationURL: URL,
         expected: UpdatePublisherIdentity
@@ -110,8 +122,8 @@ enum UpdatePublisherVerifier {
         process.standardOutput = output
         process.standardError = output
         try process.run()
-        process.waitUntilExit()
         let data = try output.fileHandleForReading.readToEnd() ?? Data()
+        process.waitUntilExit()
         guard process.terminationStatus == 0 else {
             throw UpdateInstallerError.invalidPublisherIdentity
         }

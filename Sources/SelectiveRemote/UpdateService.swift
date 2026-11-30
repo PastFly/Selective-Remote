@@ -55,6 +55,7 @@ enum UpdateCheckResult: Equatable, Sendable {
     case upToDate
     case available(SelectiveRemoteUpdateManifest)
     case incompatible(SelectiveRemoteUpdateManifest)
+    case communityAvailable(CommunitySignedUpdate)
     case githubRelease(GitHubUpdateRelease)
 }
 
@@ -180,6 +181,7 @@ enum UpdateService {
         currentBuild: Int,
         currentReleaseVersion: String? = nil,
         currentMacOS: OperatingSystemVersion = ProcessInfo.processInfo.operatingSystemVersion,
+        communityTrust: CommunityUpdateTrust? = nil,
         load: LoadResponse = { try await URLSession.shared.data(for: $0) }
     ) async throws -> UpdateCheckResult {
         try Task.checkCancellation()
@@ -205,6 +207,18 @@ enum UpdateService {
             }
         }
 
+        if let communityTrust,
+           let signed = try await checkSignedCommunityFeeds(
+               trust: communityTrust,
+               channel: channel,
+               installed: installed,
+               currentBuild: currentBuild,
+               currentMacOS: currentMacOS,
+               load: load
+           ) {
+            return .communityAvailable(signed)
+        }
+
         let community: CommunityUpdate?
         do {
             community = try await checkCommunity(channel: channel, installed: installed, load: load)
@@ -222,6 +236,49 @@ enum UpdateService {
             return .githubRelease(community.release)
         }
         return try officialResult.get().map { .incompatible($0.manifest) } ?? .upToDate
+    }
+
+    private static func checkSignedCommunityFeeds(
+        trust: CommunityUpdateTrust,
+        channel: UpdateChannel,
+        installed: ReleaseVersion,
+        currentBuild: Int,
+        currentMacOS: OperatingSystemVersion,
+        load: LoadResponse
+    ) async throws -> CommunitySignedUpdate? {
+        var feeds = [(trust.feedURL, UpdateChannel.stable)]
+        if channel == .prerelease, let prereleaseFeedURL = trust.prereleaseFeedURL {
+            feeds.append((prereleaseFeedURL, .prerelease))
+        }
+
+        var preferred: (update: CommunitySignedUpdate, version: ReleaseVersion)?
+        for (url, feedChannel) in feeds {
+            do {
+                let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+                let (data, response) = try await load(request)
+                try Task.checkCancellation()
+                guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+                      let responseURL = http.url, CommunityUpdateTrust.isSecureURL(responseURL)
+                else { continue }
+
+                let update = try trust.verifiedUpdate(from: data, channel: feedChannel)
+                let manifest = update.manifest
+                guard let number = ReleaseVersion(manifest.version), number.channel == .stable,
+                      let version = ReleaseVersion(manifest.displayVersion), version.number == number.number,
+                      version.channel == feedChannel, version >= installed, manifest.build > currentBuild,
+                      isMacOSSupported(minimumVersion: manifest.minimumMacOS, currentVersion: currentMacOS)
+                else { continue }
+
+                if preferred.map({ version > $0.version }) ?? true {
+                    preferred = (update, version)
+                }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                try Task.checkCancellation()
+            }
+        }
+        return preferred?.update
     }
 
     private static func checkOfficialFeeds(
@@ -369,7 +426,7 @@ enum UpdateService {
             download = nil
         }
         guard channel == .stable || download != nil else { return nil }
-        // Only the configured publisher feed can produce an installable manifest.
+        // Public discovery never authorizes in-app installation.
         return CommunityUpdate(
             release: GitHubUpdateRelease(version: versionText, pageURL: pageURL, download: download),
             version: version

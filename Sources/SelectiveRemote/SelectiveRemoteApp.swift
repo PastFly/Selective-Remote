@@ -185,6 +185,11 @@ struct SelectiveRemoteApp: App {
     private static func acquireStorageLease() -> NativeStorageLease {
         do {
             let lease = try NativeStorageLease()
+            if CommunityUpdateLaunchTrial.wasRequested {
+                try CommunityUpdateLaunchTrial.beginIfRequested()
+                return lease
+            }
+            try CommunityUpdateLaunchTrial.requireNoPendingReplacement()
             try NativeStorageMigration.prepare(UserDefaults.standard)
             try NativeStorageMigration.prepareWorkspaces(UserDefaults.standard)
             try NativeStorageValidation.validate(UserDefaults.standard)
@@ -192,6 +197,7 @@ struct SelectiveRemoteApp: App {
             return lease
         }
         catch {
+            if CommunityUpdateLaunchTrial.wasRequested { Darwin.exit(EXIT_FAILURE) }
             let alert = NSAlert()
             alert.messageText = UpdateLocalization.text(ru: "Не удалось открыть хранилище", en: "Unable to open storage")
             alert.informativeText = UpdateLocalization.text(
@@ -227,11 +233,12 @@ struct SelectiveRemoteApp: App {
                     .modifier(SelectiveRemoteCloudTeamInvitationPrompt())
                     .frame(minWidth: 1050, minHeight: 700)
                     .onAppear {
-                        model.presentWhatsNewAfterUpgradeIfNeeded()
-                        personalSyncSnippets = TerminalCommandHistoryStore.shared.templates()
-                        configureSyncPresentation()
+                        configureOpenedWindow()
                     }
                     .task {
+                        if CommunityUpdateLaunchTrial.wasRequested {
+                            updateTeamVaultAutoSync()
+                        }
                         await runPersonalVaultInboundSyncLoop()
                     }
                     .onChange(of: model.profiles) { old, new in
@@ -271,6 +278,7 @@ struct SelectiveRemoteApp: App {
                     .onReceive(NotificationCenter.default.publisher(
                         for: .selectiveRemoteTeamVaultSyncNow
                     )) { _ in
+                        guard CommunityUpdateLaunchTrial.permitsUserStateChanges else { return }
                         Task {
                             do { _ = try await teamVaultAutoSync.synchronizeConfiguredAccountNow() }
                             catch {
@@ -294,6 +302,7 @@ struct SelectiveRemoteApp: App {
                     deviceID: UserDefaults.standard.string(forKey: "SelectiveRemote.cloud.device-id.v1")
                 )
             }
+            .modifier(CommunityUpdateTrialGate())
         }
         .windowResizability(.contentMinSize)
         .commands {
@@ -524,6 +533,7 @@ struct SelectiveRemoteApp: App {
     }
 
     private func updateTeamVaultAutoSync() {
+        guard CommunityUpdateLaunchTrial.permitsUserStateChanges else { return }
         let shouldRun = !appLock.isLocked
         if !shouldRun {
             syncPresentation.setPrerequisite(.team, lifecycle: .locked)
@@ -536,6 +546,18 @@ struct SelectiveRemoteApp: App {
             } else {
                 await teamVaultAutoSync.stop()
             }
+        }
+    }
+
+    private func configureOpenedWindow() {
+        model.presentWhatsNewAfterUpgradeIfNeeded()
+        personalSyncSnippets = TerminalCommandHistoryStore.shared.templates()
+        configureSyncPresentation()
+        if CommandLine.arguments.contains(CommunityUpdateLaunchTrial.restoredArgument) {
+            model.updateInstallError = UpdateLocalization.text(
+                ru: "Новая сборка не запустилась или не смогла открыть хранилище. Восстановлена предыдущая версия.",
+                en: "The new build could not start or open storage. The previous version was restored."
+            )
         }
     }
 
@@ -590,7 +612,7 @@ struct SelectiveRemoteApp: App {
     @discardableResult
     @MainActor
     private func schedulePersonalVaultAutoSync(editDates: [UUID: Date] = [:]) -> Task<Void, Never>? {
-        guard !applyingPersonalVaultDownload else { return nil }
+        guard CommunityUpdateLaunchTrial.permitsUserStateChanges, !applyingPersonalVaultDownload else { return nil }
         guard !appLock.isLocked else {
             syncPresentation.setPrerequisite(.personal, lifecycle: .locked)
             return nil

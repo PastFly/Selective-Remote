@@ -1,0 +1,469 @@
+#!/usr/bin/env python3
+"""Exercise packaged Community updates only in a disposable hosted macOS VM."""
+
+from contextlib import contextmanager
+import base64
+import hashlib
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import plistlib
+import secrets
+import signal
+import ssl
+import subprocess
+import tempfile
+import threading
+import time
+import uuid
+
+
+BUNDLE_ID = "local.selectiveremote"
+EXECUTABLE = "Contents/MacOS/SelectiveRemote"
+PROFILE_KEY = "SelectiveRemote.connectionProfiles.v2"
+CURRENT_PROFILE_KEY = "SelectiveRemote.native032.connectionProfiles.v2"
+VAULT_SERVICE = "local.selectiveremote.credentials.unified.v2"
+MIGRATION_SERVICE = VAULT_SERVICE + "-migration"
+VAULT_ACCOUNT = "credential-vault"
+TRIAL_PREFIX = ".selective-remote-community-update."
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def run(*arguments, **kwargs):
+    return subprocess.run(arguments, check=True, **kwargs)
+
+
+def emit(**event):
+    line = json.dumps(event, sort_keys=True)
+    print(line, flush=True)
+    report = Path(os.environ["RUNNER_TEMP"]) / "community-update-report.jsonl"
+    with report.open("a", encoding="utf-8") as file:
+        file.write(line + "\n")
+
+
+def read(*arguments):
+    return run(*arguments, capture_output=True, text=True, timeout=30).stdout.strip()
+
+
+def preferences():
+    data = run("/usr/bin/defaults", "export", BUNDLE_ID, "-", capture_output=True).stdout
+    return plistlib.loads(data)
+
+
+def app_info(app):
+    return plistlib.loads((app / "Contents/Info.plist").read_bytes())
+
+
+def exact_processes(app):
+    executable = str(app / EXECUTABLE)
+    result = subprocess.run(
+        ["/usr/bin/pgrep", "-x", "SelectiveRemote"], capture_output=True, text=True, check=False
+    )
+    processes = {}
+    for process in result.stdout.split():
+        if not process.isdecimal():
+            continue
+        path = subprocess.run(
+            ["/bin/ps", "-p", process, "-o", "comm="], capture_output=True, text=True, check=False
+        ).stdout.strip()
+        if path in (executable, "/System/Volumes/Data" + executable):
+            command = subprocess.run(
+                ["/bin/ps", "-p", process, "-o", "command="], capture_output=True, text=True, check=False
+            ).stdout
+            processes[int(process)] = command
+    return processes
+
+
+def wait_until(function, description, timeout=20):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        result = function()
+        if result:
+            return result
+        time.sleep(0.05)
+    raise RuntimeError(description)
+
+
+def stop_app(app):
+    active = exact_processes(app)
+    for pid in active:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+    wait_until(lambda: not exact_processes(app), "fixture app did not exit")
+
+
+def seed_profile():
+    values = [{
+        "id": str(uuid.uuid4()), "friendlyName": "TEST-ONLY-COMMUNITY-UPDATE",
+        "host": "192.0.2.117", "username": "fixture",
+    }]
+    run("/usr/bin/defaults", "write", BUNDLE_ID, PROFILE_KEY, "-data", json.dumps(values).encode().hex())
+    run("/usr/bin/defaults", "write", BUNDLE_ID, "SelectiveRemote.update.autoCheck.v1", "-bool", "false")
+
+
+def enable_updates():
+    for preference in ("autoCheck.v1", "autoDownload.v1", "community.autoInstall.v1"):
+        run("/usr/bin/defaults", "write", BUNDLE_ID, "SelectiveRemote.update." + preference, "-bool", "true")
+
+
+@contextmanager
+def mounted(package, directory):
+    directory.mkdir()
+    run("/usr/bin/hdiutil", "attach", "-readonly", "-nobrowse", "-mountpoint", directory, package,
+        stdout=subprocess.DEVNULL)
+    try:
+        yield directory / "Selective Remote.app"
+    finally:
+        run("/usr/bin/hdiutil", "detach", directory, stdout=subprocess.DEVNULL)
+
+
+@contextmanager
+def fixture_keychain(root):
+    security = "/usr/bin/security"
+    previous_default = read(security, "default-keychain", "-d", "user").strip('"')
+    previous_search = [path.strip().strip('"') for path in read(security, "list-keychains", "-d", "user").splitlines()]
+    password = secrets.token_urlsafe(24)
+    path = root / "fixture.keychain-db"
+    run(security, "create-keychain", "-p", password, path, capture_output=True)
+    try:
+        run(security, "unlock-keychain", "-p", password, path, capture_output=True)
+        run(security, "set-keychain-settings", "-lut", "1800", path, capture_output=True)
+        run(security, "list-keychains", "-d", "user", "-s", path, *previous_search, capture_output=True)
+        run(security, "default-keychain", "-d", "user", "-s", path, capture_output=True)
+        yield path
+    finally:
+        run(security, "default-keychain", "-d", "user", "-s", previous_default, capture_output=True)
+        run(security, "list-keychains", "-d", "user", "-s", *previous_search, capture_output=True)
+        run(security, "delete-keychain", path, capture_output=True)
+
+
+def seed_vault(app, keychain):
+    vault_material = json.dumps({
+        "vaultID": str(uuid.uuid4()),
+        "vaultKey": base64.b64encode(secrets.token_bytes(32)).decode("ascii"),
+        "wrappedKey": {
+            "algorithm": "PBKDF2-SHA256+A256KW", "iterations": 600000,
+            "salt": base64.urlsafe_b64encode(secrets.token_bytes(16)).decode("ascii").rstrip("="),
+            "value": base64.urlsafe_b64encode(secrets.token_bytes(40)).decode("ascii").rstrip("="),
+        },
+        "revision": 1,
+        "documentHash": base64.b64encode(hashlib.sha256(b"synthetic personal vault").digest()).decode("ascii"),
+        "includesCredentials": False,
+    }).encode()
+    envelope = json.dumps({
+        "personalVaultKeyMaterials": {
+            str(uuid.uuid4()): base64.b64encode(vault_material).decode("ascii"),
+        },
+    }).encode()
+    fixture = json.dumps({
+        "fixture.ssh\u001ffixture": secrets.token_urlsafe(24),
+        "\u001eprotected-data\u001fcloud-secure-envelope.v1\u001fhttps://vault-fixture.invalid":
+            base64.b64encode(envelope).decode("ascii"),
+    }, sort_keys=True)
+    for service, value in [(VAULT_SERVICE, fixture), (MIGRATION_SERVICE, "committed")]:
+        run("/usr/bin/security", "add-generic-password", "-U", "-a", VAULT_ACCOUNT, "-s", service,
+            "-w", value, "-T", app / EXECUTABLE, keychain, capture_output=True, timeout=30)
+    return fixture
+
+
+def vault_matches(expected, keychain):
+    return read("/usr/bin/security", "find-generic-password", "-a", VAULT_ACCOUNT,
+                "-s", VAULT_SERVICE, "-w", keychain) == expected
+
+
+class FixtureHandler(SimpleHTTPRequestHandler):
+    def __init__(self, *args, directory, served, **kwargs):
+        self.served = served
+        super().__init__(*args, directory=directory, **kwargs)
+
+    def end_headers(self):
+        self.send_header("Cache-Control", "no-store")
+        super().end_headers()
+
+    def log_request(self, code="-", size="-"):
+        self.served.append((self.path, code))
+
+    def list_directory(self, path):
+        self.send_error(404)
+
+
+@contextmanager
+def https_fixture(root, assets):
+    ca = root / "transport-ca.pem"
+    leaf = root / "transport-leaf.pem"
+    leaf_key = root / "transport-leaf.key"
+    request = root / "transport-leaf.csr"
+    ca_config = root / "transport-ca.cnf"
+    ca_config.write_text(
+        "[req]\nprompt=no\ndistinguished_name=subject\nx509_extensions=root_extensions\n"
+        "[subject]\nCN=Selective Remote Disposable VM TLS CA\n"
+        "[root_extensions]\nbasicConstraints=critical,CA:TRUE,pathlen:0\n"
+        "keyUsage=critical,keyCertSign,cRLSign\nsubjectKeyIdentifier=hash\n"
+    )
+    extensions = root / "transport-leaf.cnf"
+    extensions.write_text(
+        "basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\n"
+        "extendedKeyUsage=serverAuth\nsubjectAltName=IP:127.0.0.1\n"
+    )
+    openssl = "/usr/bin/openssl"
+    run(openssl, "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-sha256", "-days", "2",
+        "-config", ca_config, "-keyout", root / "transport-ca.key",
+        "-out", ca, capture_output=True)
+    run(openssl, "req", "-new", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=127.0.0.1",
+        "-keyout", leaf_key, "-out", request, capture_output=True)
+    run(openssl, "x509", "-req", "-sha256", "-days", "2", "-in", request, "-CA", ca,
+        "-CAkey", root / "transport-ca.key", "-CAcreateserial", "-extfile", extensions,
+        "-out", leaf, capture_output=True)
+    run(openssl, "verify", "-purpose", "sslserver", "-CAfile", ca, leaf, capture_output=True)
+    ca_der = run(openssl, "x509", "-in", ca, "-outform", "der", capture_output=True).stdout
+    ca_identity = hashlib.sha1(ca_der).hexdigest()
+    system_keychain = "/Library/Keychains/System.keychain"
+    run("/usr/bin/sudo", "-n", "/usr/bin/security", "add-trusted-cert", "-d", "-r", "trustRoot",
+        "-k", system_keychain, ca, capture_output=True)
+    served = []
+    try:
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
+        context.load_cert_chain(leaf, leaf_key)
+        def handler(*args, **kwargs):
+            return FixtureHandler(*args, directory=assets, served=served, **kwargs)
+        with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+            server.socket = context.wrap_socket(server.socket, server_side=True)
+            worker = threading.Thread(target=server.serve_forever, daemon=True)
+            worker.start()
+            origin = f"https://127.0.0.1:{server.server_port}"
+            check = assets / "transport-check"
+            check.write_text("fixture")
+            try:
+                if read("/usr/bin/curl", "--silent", "--show-error", "--fail", "--noproxy", "127.0.0.1",
+                        origin + "/transport-check") != "fixture":
+                    raise RuntimeError("guest HTTPS fixture failed normal TLS verification")
+                yield origin, served
+            finally:
+                server.shutdown()
+                worker.join(timeout=5)
+    finally:
+        run("/usr/bin/sudo", "-n", "/usr/bin/security", "delete-certificate", "-Z", ca_identity, "-t",
+            system_keychain, capture_output=True)
+
+
+def generate_update_key(private_file):
+    return read("node", "-e", """
+      const fs = require('node:fs'), c = require('node:crypto');
+      const {privateKey, publicKey} = c.generateKeyPairSync('ed25519');
+      fs.writeFileSync(process.argv[1], privateKey.export({format:'pem',type:'pkcs8'}),{mode:0o600,flag:'wx'});
+      process.stdout.write(publicKey.export({format:'der',type:'spki'}).subarray(-32).toString('base64'));
+      """, private_file)
+
+
+def build_packages(root, assets, origin, public_key):
+    environment = os.environ.copy()
+    environment.update({
+        "SELECTIVEREMOTE_RELEASE_MODE": "community",
+        "SELECTIVEREMOTE_COMMUNITY_UPDATE_PUBLIC_KEY": public_key,
+        "SELECTIVEREMOTE_COMMUNITY_UPDATE_FEED_URL": origin + "/manifest.json",
+        "SELECTIVEREMOTE_COMMUNITY_UPDATE_STORAGE_EPOCH": "1",
+    })
+    run("./scripts/build_app.sh", cwd=ROOT, env=environment)
+    first = ROOT / "dist/Selective Remote.app"
+    info = app_info(first)
+    version = info["CFBundleShortVersionString"]
+    build = info["CFBundleVersion"]
+    baseline = ROOT / f"dist/SelectiveRemote-{version}-arm64.dmg"
+    run("/usr/bin/codesign", "--verify", "--deep", "--strict", first)
+    major, minor, patch = map(int, version.split("."))
+    next_version = f"{major}.{minor}.{patch + 1}"
+    next_build = int(build) + 1
+    staged = root / "candidate"
+    staged.mkdir()
+    second = staged / first.name
+    run("/usr/bin/ditto", first, second)
+    info["CFBundleShortVersionString"] = next_version
+    info["CFBundleVersion"] = str(next_build)
+    if "SelectiveRemoteReleaseVersion" in info:
+        info["SelectiveRemoteReleaseVersion"] = next_version
+    (second / "Contents/Info.plist").write_bytes(plistlib.dumps(info))
+    run("/usr/bin/codesign", "--force", "--sign", "-", "--preserve-metadata=entitlements,flags,identifier", second)
+    run("/usr/bin/codesign", "--verify", "--deep", "--strict", second)
+    if hashlib.sha256((second / EXECUTABLE).read_bytes()).digest() == hashlib.sha256(
+        (first / EXECUTABLE).read_bytes()
+    ).digest():
+        raise RuntimeError("candidate did not receive a distinct ad-hoc signature")
+    candidate = assets / f"SelectiveRemote-{next_version}-arm64.dmg"
+    run("/usr/bin/hdiutil", "create", "-quiet", "-format", "UDZO", "-srcfolder", staged,
+        "-volname", "Selective Remote Community Fixture", candidate)
+    run("/usr/bin/hdiutil", "verify", candidate, stdout=subprocess.DEVNULL)
+    assessment = subprocess.run(["/usr/sbin/spctl", "--assess", "--type", "execute", second],
+                                capture_output=True, check=False, timeout=30)
+    emit(event="packages_verified", baseline_build=int(build), candidate_version=next_version,
+         candidate_build=next_build, signature="ad-hoc", storage_epoch=1,
+         stock_candidate_assessment_exit=assessment.returncode)
+    return baseline, candidate, int(build), next_version, next_build, assessment.returncode
+
+
+def signed_manifest(candidate, private_key, public_key, origin, version, build):
+    return read(
+        "node", ROOT / "scripts/sign_community_update.mjs", "--key", private_key,
+        "--expected-public-key", public_key, "--dmg", candidate, "--channel", "stable",
+        "--bundle-id", BUNDLE_ID, "--version", version, "--build", str(build),
+        "--minimum-macos", "15.0", "--storage-epoch", "1", "--download-url", origin + "/" + candidate.name,
+    )
+
+
+def catch_receipt(parent, app, target_build, observed, mode):
+    for trial in parent.glob(TRIAL_PREFIX + "*"):
+        observed.add("transaction")
+        for name in ("started", "ready", "accepted", "finalized", "settled"):
+            file = trial / name
+            if file.is_file():
+                observed.add(name)
+        if mode != "rollback" or "injected" in observed or (trial / "accepted").exists():
+            continue
+        try:
+            ticket = json.loads((trial / "ticket.json").read_text())
+            pid = int((trial / "started").read_text())
+            if int(ticket["build"]) == target_build and ticket["bundlePath"] == str(app):
+                if pid in exact_processes(app) and int(app_info(app)["CFBundleVersion"]) == target_build:
+                    os.kill(pid, signal.SIGTERM)
+                    observed.add("injected")
+                    emit(scenario=mode, event="candidate_interrupted_before_rollback", candidate_build=target_build)
+        except (FileNotFoundError, ProcessLookupError, ValueError):
+            continue
+
+
+def scenario(root, assets, served, baseline, manifest, previous_build, target_build, assessment, keychain, mode):
+    parent = root / mode
+    parent.mkdir()
+    app = parent / "Selective Remote.app"
+    manifest_path = assets / "manifest.json"
+    manifest_path.unlink(missing_ok=True)
+    with mounted(baseline, parent / "baseline-mount") as source:
+        run("/usr/bin/ditto", source, app)
+    seed_profile()
+    try:
+        run("/usr/bin/open", "-n", app)
+        wait_until(lambda: exact_processes(app), "baseline app did not launch")
+        old_profiles = json.loads(wait_until(
+            lambda: preferences().get(CURRENT_PROFILE_KEY), "baseline profile did not migrate"
+        ))
+        stop_app(app)
+        expected_vault = seed_vault(app, keychain) if mode == "keychain" else None
+        if expected_vault is not None and not vault_matches(expected_vault, keychain):
+            raise RuntimeError("synthetic Keychain fixture did not read back")
+        enable_updates()
+        manifest_path.write_text(manifest)
+        served_start = len(served)
+        run("/usr/bin/open", "-n", app)
+        old_process = next(iter(wait_until(lambda: exact_processes(app), "the previous app did not relaunch")))
+        observed = set()
+
+        def settled():
+            catch_receipt(parent, app, target_build, observed, mode)
+            try:
+                current_build = int(app_info(app)["CFBundleVersion"])
+            except FileNotFoundError:
+                return None
+            processes = exact_processes(app)
+            if current_build == target_build:
+                observed.add("replacement_installed")
+            if not processes or any(parent.glob(TRIAL_PREFIX + "*")):
+                return None
+            if current_build == target_build and "replacement_installed" in observed:
+                return "installed"
+            if current_build == previous_build and any(
+                "--selective-remote-community-update-restored" in command for command in processes.values()
+            ):
+                return "rolled_back"
+            return None
+
+        try:
+            outcome = wait_until(settled, "application did not settle into an installed or restored state", timeout=110)
+        except RuntimeError:
+            emit(scenario=mode, event="trial_timeout", trial_events=sorted(observed),
+                 package_requested=any(path.endswith(".dmg") and code == 200 for path, code in served[served_start:]),
+                 stock_candidate_assessment_exit=assessment)
+            raise
+        package_requested = any(path.endswith(".dmg") and code == 200 for path, code in served[served_start:])
+        previous_process_exited = old_process not in exact_processes(app)
+        receipt = {
+            "scenario": mode, "outcome": outcome, "package_requested": package_requested,
+            "trial_events": sorted(observed),
+            "profiles_preserved": json.loads(preferences().get(CURRENT_PROFILE_KEY, b"null")) == old_profiles,
+            "synthetic_vault_preserved": vault_matches(expected_vault, keychain) if expected_vault else None,
+            "cloud_session_exercised": False, "previous_process_exited": previous_process_exited,
+        }
+        if outcome == "rolled_back" and "started" not in observed and assessment != 0:
+            receipt["reason"] = "Stock Gatekeeper rejected its assessment and the candidate never reported startup."
+            receipt["next_evidence"] = "Verify a supported launch under enabled macOS policy before claiming upgrade success."
+        run("/usr/bin/codesign", "--verify", "--deep", "--strict", app)
+        emit(**receipt)
+        common_passed = package_requested and previous_process_exited and receipt["profiles_preserved"]
+        if mode == "rollback":
+            return outcome == "rolled_back" and "injected" in observed and common_passed
+        return outcome == "installed" and {"started", "ready"}.issubset(observed) and common_passed and (
+            expected_vault is None or receipt["synthetic_vault_preserved"]
+        )
+    finally:
+        stop_app(app)
+        for service in (VAULT_SERVICE, MIGRATION_SERVICE):
+            subprocess.run(
+                ["/usr/bin/security", "delete-generic-password", "-a", VAULT_ACCOUNT, "-s", service, keychain],
+                capture_output=True, check=False,
+            )
+        subprocess.run(["/usr/bin/defaults", "delete", BUNDLE_ID], capture_output=True, check=False)
+
+
+def main():
+    if os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted":
+        raise SystemExit("This harness runs only in a disposable GitHub-hosted runner.")
+    os.umask(0o077)
+    architecture = read("/usr/bin/uname", "-m")
+    if architecture != "arm64":
+        raise RuntimeError("expected the hosted arm64 macOS VM")
+    gatekeeper = subprocess.run(["/usr/sbin/spctl", "--status"], capture_output=True, text=True, check=False)
+    emit(event="runner_started", architecture=architecture, macos=read("/usr/bin/sw_vers", "-productVersion"),
+         stock_gatekeeper=(gatekeeper.stdout + gatekeeper.stderr).strip())
+    with tempfile.TemporaryDirectory(prefix="community-update-vm.", dir=os.environ["RUNNER_TEMP"]) as directory:
+        root = Path(directory)
+        assets = root / "assets"
+        assets.mkdir()
+        key = root / "update-test-private.pem"
+        public_key = generate_update_key(key)
+        with https_fixture(root, assets) as (origin, served), fixture_keychain(root) as keychain:
+            baseline, candidate, old_build, next_version, next_build, assessment = build_packages(
+                root, assets, origin, public_key
+            )
+            manifest = signed_manifest(candidate, key, public_key, origin, next_version, next_build)
+            checks = []
+            for mode in ("success", "rollback", "keychain"):
+                try:
+                    checks.append(scenario(
+                        root, assets, served, baseline, manifest, old_build, next_build, assessment, keychain, mode
+                    ))
+                except Exception as error:
+                    emit(scenario=mode, outcome="blocked", reason=public_error(error))
+                    checks.append(False)
+            if not all(checks):
+                raise SystemExit("Community updater acceptance did not pass on the stock macOS policy.")
+
+
+def public_error(error):
+    if isinstance(error, subprocess.CalledProcessError):
+        return f"{Path(error.cmd[0]).name} exited with status {error.returncode}"
+    if isinstance(error, subprocess.TimeoutExpired):
+        return f"{Path(error.cmd[0]).name} timed out"
+    if isinstance(error, RuntimeError):
+        return str(error)
+    return type(error).__name__
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as error:
+        if os.environ.get("GITHUB_ACTIONS") == "true" and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted":
+            emit(outcome="blocked", reason=public_error(error))
+        raise SystemExit(public_error(error)) from None

@@ -1,0 +1,42 @@
+name: Community Update VM
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/community-update-vm.yml'
+      - 'scripts/tests/community_update_vm.py'
+      - 'scripts/build_app.sh'
+      - 'scripts/sign_community_update.mjs'
+      - 'Sources/SelectiveRemote/*Update*.swift'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: community-update-vm-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  acceptance:
+    name: Community update acceptance on disposable macOS
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_16.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Install build dependencies
+        run: brew install freerdp sdl3
+      - name: Test signed update and rollback with normal macOS policy
+        run: python3 scripts/tests/community_update_vm.py
+      - name: Retain sanitized acceptance receipts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: community-update-vm-evidence-${{ github.run_id }}
+          path: ${{ runner.temp }}/community-update-report.jsonl
+          if-no-files-found: warn
+          retention-days: 7
