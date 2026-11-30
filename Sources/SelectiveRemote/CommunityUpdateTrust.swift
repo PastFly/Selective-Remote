@@ -15,7 +15,7 @@ struct CommunityUpdateTrust: Sendable {
     let prereleaseFeedURL: URL?
     let bundleIdentifier: String
     let storageEpoch: Int
-    private let publicKey: Curve25519.Signing.PublicKey
+    private let publicKey: Data
 
     private struct Envelope: Decodable {
         let payload: String
@@ -48,13 +48,13 @@ struct CommunityUpdateTrust: Sendable {
         storageEpoch: Int
     ) {
         guard publicKey.count == 32,
-              let key = try? Curve25519.Signing.PublicKey(rawRepresentation: publicKey),
+              (try? Curve25519.Signing.PublicKey(rawRepresentation: publicKey)) != nil,
               Self.isSecureURL(feedURL),
               prereleaseFeedURL.map(Self.isSecureURL) ?? true,
               !bundleIdentifier.isEmpty,
               storageEpoch > 0
         else { return nil }
-        self.publicKey = key
+        self.publicKey = publicKey
         self.feedURL = feedURL
         self.prereleaseFeedURL = prereleaseFeedURL
         self.bundleIdentifier = bundleIdentifier
@@ -87,14 +87,14 @@ struct CommunityUpdateTrust: Sendable {
     }
 
     func accepts(_ update: CommunitySignedUpdate) -> Bool {
-        update.verificationKey == publicKey.rawRepresentation
+        update.verificationKey == publicKey
             && update.bundleIdentifier == bundleIdentifier
             && update.storageEpoch == storageEpoch
     }
 
     func hasSameIdentity(as other: CommunityUpdateTrust) -> Bool {
         bundleIdentifier == other.bundleIdentifier && storageEpoch == other.storageEpoch
-            && publicKey.rawRepresentation == other.publicKey.rawRepresentation
+            && publicKey == other.publicKey
     }
 
     func verifiedUpdate(from data: Data, channel: UpdateChannel) throws -> CommunitySignedUpdate {
@@ -104,7 +104,8 @@ struct CommunityUpdateTrust: Sendable {
               let payloadBytes = Data(base64Encoded: envelope.payload),
               let signature = Data(base64Encoded: envelope.signature),
               signature.count == 64,
-              publicKey.isValidSignature(signature, for: payloadBytes),
+              let verifier = try? Curve25519.Signing.PublicKey(rawRepresentation: publicKey),
+              verifier.isValidSignature(signature, for: payloadBytes),
               let payload = try? decoder.decode(Payload.self, from: payloadBytes),
               payload.schemaVersion == 1,
               payload.purpose == "selective-remote-community-update",
@@ -137,7 +138,7 @@ struct CommunityUpdateTrust: Sendable {
             byteCount: payload.byteCount,
             storageEpoch: payload.storageEpoch,
             bundleIdentifier: bundleIdentifier,
-            verificationKey: publicKey.rawRepresentation
+            verificationKey: publicKey
         )
     }
 
