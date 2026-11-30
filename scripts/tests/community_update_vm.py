@@ -31,6 +31,7 @@ CLOUD_DEVICE_KEY = "SelectiveRemote.cloud.device-id.v1"
 CLOUD_REVISION_KEY = "SelectiveRemote.cloud.personal-vault-sync-revision.v1"
 CLOUD_SENTINEL = "TEST-ONLY-UPDATED-PERSONAL-VAULT"
 TRIAL_PREFIX = ".selective-remote-community-update."
+MANUAL_POLICY_EVENT = "macOS policy requires manual Community installation"
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -106,15 +107,6 @@ def stop_app(app):
         except ProcessLookupError:
             pass
     wait_until(lambda: not exact_processes(app), "fixture app did not exit")
-
-
-def seed_profile():
-    values = [{
-        "id": str(uuid.uuid4()), "friendlyName": "TEST-ONLY-COMMUNITY-UPDATE",
-        "host": "192.0.2.117", "username": "fixture",
-    }]
-    run("/usr/bin/defaults", "write", BUNDLE_ID, PROFILE_KEY, "-data", json.dumps(values).encode().hex())
-    run("/usr/bin/defaults", "write", BUNDLE_ID, "SelectiveRemote.update.autoCheck.v1", "-bool", "false")
 
 
 def enable_updates(download_directory):
@@ -364,7 +356,7 @@ def https_fixture(root, assets, cloud):
     ca_der = run(openssl, "x509", "-in", ca, "-outform", "der", capture_output=True).stdout
     ca_identity = hashlib.sha1(ca_der).hexdigest()
     system_keychain = "/Library/Keychains/System.keychain"
-    run("/usr/bin/sudo", "-n", "/usr/bin/security", "add-trusted-cert", "-d", "-r", "trustRoot",
+    run("/usr/bin/sudo", "-n", "/usr/bin/security", "add-trusted-cert", "-d", "-r", "trustRoot", "-p", "ssl",
         "-k", system_keychain, ca, capture_output=True)
     served = []
     try:
@@ -389,8 +381,11 @@ def https_fixture(root, assets, cloud):
                 server.shutdown()
                 worker.join(timeout=5)
     finally:
-        if not cleanup("remove_fixture_tls_trust", "/usr/bin/sudo", "-n", "/usr/bin/security",
-                       "delete-certificate", "-Z", ca_identity, "-t", system_keychain):
+        trust_removed = cleanup("remove_fixture_tls_trust", "/usr/bin/sudo", "-n", "/usr/bin/security",
+                                "remove-trusted-cert", "-d", ca)
+        certificate_removed = cleanup("remove_fixture_tls_certificate", "/usr/bin/sudo", "-n", "/usr/bin/security",
+                                      "delete-certificate", "-Z", ca_identity, system_keychain)
+        if not (trust_removed and certificate_removed):
             raise RuntimeError("fixture TLS trust cleanup did not complete")
 
 
@@ -459,182 +454,110 @@ def signed_manifest(candidate, private_key, public_key, origin, version, build, 
     )
 
 
-def catch_receipt(parent, app, target_build, observed, mode):
-    files = {
-        "candidate.app": "candidate_staged",
-        "ticket.json": "ticket_written",
-        "install.sh": "helper_written",
-        "previous.app": "backup_present",
-        "failed.app": "failed_candidate_present",
-    }
-    for trial in parent.glob(TRIAL_PREFIX + "*"):
-        observed.add("transaction")
-        observed.update(stage for name, stage in files.items() if (trial / name).exists())
-        for name in ("started", "ready", "accepted", "finalized", "settled"):
-            file = trial / name
-            if file.is_file():
-                observed.add(name)
-        if mode != "rollback" or "injected" in observed or (trial / "accepted").exists():
-            continue
-        try:
-            ticket = json.loads((trial / "ticket.json").read_text())
-            pid = int((trial / "started").read_text())
-            if int(ticket["build"]) == target_build and ticket["bundlePath"] == str(app):
-                if pid in exact_processes(app) and int(app_info(app)["CFBundleVersion"]) == target_build:
-                    os.kill(pid, signal.SIGTERM)
-                    observed.add("injected")
-                    emit(scenario=mode, event="candidate_interrupted_before_rollback", candidate_build=target_build)
-        except (FileNotFoundError, ProcessLookupError, ValueError):
-            continue
+def update_log_entries():
+    return run(
+        "/usr/bin/log", "show", "--last", "3m", "--predicate",
+        'subsystem == "local.selectiveremote" AND category == "CommunityUpdate"',
+        "--style", "compact", capture_output=True, text=True, timeout=20,
+    ).stdout.splitlines()
 
 
-def app_state(app, old_process):
-    try:
-        current_build = int(app_info(app)["CFBundleVersion"])
-    except FileNotFoundError:
-        current_build = None
-    processes = exact_processes(app)
-    return {
-        "destination_build": current_build,
-        "app_process_alive": bool(processes),
-        "previous_process_alive": old_process in processes,
-        "restored_process_seen": any(
-            "--selective-remote-community-update-restored" in command for command in processes.values()
-        ),
-    }
-
-
-def collect_update_logs(mode):
-    try:
-        entries = run(
-            "/usr/bin/log", "show", "--last", "3m", "--predicate",
-            'subsystem == "local.selectiveremote" AND category == "CommunityUpdate"',
-            "--style", "compact", capture_output=True, text=True, timeout=20,
-        ).stdout.splitlines()[-15:]
-        emit(scenario=mode, event="community_update_log", entries=entries)
-    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
-        emit(scenario=mode, event="community_update_log_unavailable", reason=public_error(error))
-
-
-def scenario(root, assets, served, baseline, manifest, previous_build, target_build, assessment, keychain,
-             mode, origin, cloud):
-    emit(scenario=mode, event="scenario_started")
-    parent = root / mode
+def verify_manual_fallback(root, assets, served, baseline, candidate, manifest, previous_build, target_build,
+                           keychain, origin, cloud):
+    parent = root / "manual-fallback"
     parent.mkdir()
     app = parent / "Selective Remote.app"
     manifest_path = assets / "manifest.json"
-    manifest_path.unlink(missing_ok=True)
+    download_directory = parent / "downloads"
+    downloaded_package = download_directory / candidate.name
+    expected_package = json.loads(base64.b64decode(json.loads(manifest)["payload"]))
+    assert expected_package["build"] == target_build
     with mounted(baseline, parent / "baseline-mount") as source:
         run("/usr/bin/ditto", source, app)
+    original_executable = hashlib.sha256((app / EXECUTABLE).read_bytes()).hexdigest()
+
     try:
-        if mode == "cloud":
-            cloud.seed(app, keychain, origin)
-        else:
-            seed_profile()
+        cloud.seed(app, keychain, origin)
         run("/usr/bin/open", "-n", app)
         wait_until(lambda: exact_processes(app), "baseline app did not launch")
         old_profiles = json.loads(wait_until(
             lambda: preferences().get(CURRENT_PROFILE_KEY), "baseline profile did not migrate"
         ))
-        if mode == "cloud":
-            wait_until(lambda: preferences().get(CLOUD_REVISION_KEY) == 1
-                       and cloud.evidence()["baseline_authenticated_read"],
-                       "baseline did not read the original Personal Vault over TLS", timeout=35)
-            emit(scenario=mode, event="baseline_cloud_access_verified", revision=1)
+        wait_until(lambda: preferences().get(CLOUD_REVISION_KEY) == 1
+                   and cloud.evidence()["baseline_authenticated_read"],
+                   "baseline did not read the original Personal Vault over TLS", timeout=35)
+        emit(scenario="manual_fallback", event="baseline_cloud_access_verified", revision=1)
         stop_app(app)
-        enable_updates(parent / "downloads")
+
+        enable_updates(download_directory)
         manifest_path.write_text(manifest)
         served_start = len(served)
         run("/usr/bin/open", "-n", app)
-        old_process = next(iter(wait_until(lambda: exact_processes(app), "the previous app did not relaunch")))
-        observed = set()
-        emit(scenario=mode, event="old_app_opened_for_upgrade", state=app_state(app, old_process))
+        previous_pid = next(iter(wait_until(
+            lambda: exact_processes(app), "the previous app did not relaunch"
+        )))
 
-        def settled():
-            before = observed.copy()
-            catch_receipt(parent, app, target_build, observed, mode)
-            state = app_state(app, old_process)
-            current_build = state["destination_build"]
-            if current_build == target_build and "replacement_installed" not in observed:
-                observed.add("replacement_installed")
-                if mode == "cloud":
-                    # The downloaded candidate is already in place. Never offer it again to a restored app.
-                    manifest_path.unlink(missing_ok=True)
-            if observed != before:
-                emit(scenario=mode, event="trial_progress", trial_events=sorted(observed), state=state)
-            if not state["app_process_alive"] or any(parent.glob(TRIAL_PREFIX + "*")):
-                return None
-            if current_build == target_build and "replacement_installed" in observed:
-                return "installed"
-            if current_build == previous_build and state["restored_process_seen"]:
-                return "rolled_back"
-            return None
+        def unchanged_app():
+            processes = exact_processes(app)
+            if set(processes) != {previous_pid} or int(app_info(app)["CFBundleVersion"]) != previous_build:
+                raise RuntimeError("the running app changed despite the expected pre-handoff refusal")
+            if "--selective-remote-community-update-restored" in processes[previous_pid]:
+                raise RuntimeError("a restored app is not evidence of a pre-handoff refusal")
+            for staging in parent.glob(TRIAL_PREFIX + "*"):
+                if any((staging / name).exists() for name in ("ticket.json", "install.sh", "previous.app")):
+                    raise RuntimeError("an automatic replacement trial began")
+            return True
 
-        try:
-            outcome = wait_until(settled, "application did not settle into an installed or restored state", timeout=110)
-        except RuntimeError:
-            emit(scenario=mode, event="trial_timeout", trial_events=sorted(observed),
-                 package_requested=any(path.endswith(".dmg") and code == 200 for path, code in served[served_start:]),
-                 stock_candidate_assessment_exit=assessment, state=app_state(app, old_process))
-            raise
-        package_requested = any(path.endswith(".dmg") and code == 200 for path, code in served[served_start:])
-        previous_process_exited = old_process not in exact_processes(app)
-        cloud_applied = False
-        cloud_applying_build = None
-        if mode == "cloud":
-            manifest_path.unlink(missing_ok=True)
-            cloud.advance()
-            expected_build = target_build if outcome == "installed" else previous_build
+        def check_download():
+            unchanged_app()
+            return downloaded_package.is_file() and not downloaded_package.is_symlink()
 
-            def applied_by_expected_app():
-                processes = exact_processes(app)
-                if old_process in processes or not processes:
-                    return False
-                if outcome == "rolled_back" and not any(
-                    "--selective-remote-community-update-restored" in command for command in processes.values()
-                ):
-                    return False
-                return int(app_info(app)["CFBundleVersion"]) == expected_build and cloud.applied()
+        wait_until(check_download, "the Community DMG was not downloaded", timeout=75)
 
-            try:
-                cloud_applied = wait_until(applied_by_expected_app, "expected app did not apply Personal Vault r2",
-                                          timeout=40)
-                cloud_applying_build = expected_build
-            except RuntimeError:
-                pass
-        current_profiles = json.loads(preferences().get(CURRENT_PROFILE_KEY, b"null"))
-        receipt = {
-            "scenario": mode, "outcome": outcome, "package_requested": package_requested,
-            "trial_events": sorted(observed),
-            "profiles_preserved": (all(profile in (current_profiles or []) for profile in old_profiles)
-                                   if mode == "cloud" else current_profiles == old_profiles),
-            "cloud_session_exercised": cloud_applied, "previous_process_exited": previous_process_exited,
-            "state": app_state(app, old_process),
-        }
-        if mode == "cloud":
-            receipt.update(cloud.evidence())
-            receipt["cloud_fixture"] = "authenticated-loopback-wire"
-            receipt["cloud_revision_applied"] = 2 if cloud_applied else None
-            receipt["cloud_applying_build"] = cloud_applying_build
-            receipt["cloud_applied_by"] = (
-                ("updated-build" if outcome == "installed" else "restored-old-build") if cloud_applied else None
+        def refusal_logged():
+            unchanged_app()
+            refusal = any(
+                f"[{previous_pid}:" in line and MANUAL_POLICY_EVENT in line for line in update_log_entries()
             )
-        if outcome == "rolled_back" and "started" not in observed and assessment != 0:
-            receipt["reason"] = "Stock Gatekeeper rejected its assessment and the candidate never reported startup."
-            receipt["next_evidence"] = "Verify a supported launch under enabled macOS policy before claiming upgrade success."
+            return refusal and expected_package["sha256"] in preferences().get(
+                "SelectiveRemote.update.manualCommunityUpdateDigests.v1", []
+            )
+
+        wait_until(refusal_logged, "macOS policy refusal was not reported by the running app", timeout=40)
+        manifest_path.unlink(missing_ok=True)
+        cloud.advance()
+        wait_until(lambda: unchanged_app() and cloud.applied(),
+                   "the unchanged app did not apply the encrypted Personal Vault r2", timeout=40)
+        unchanged_app()
+        if any(parent.glob(TRIAL_PREFIX + "*")):
+            raise RuntimeError("the staging directory was not removed after policy refusal")
+
+        actual_digest = hashlib.sha256(downloaded_package.read_bytes()).hexdigest()
+        downloaded_and_verified = (
+            downloaded_package.stat().st_size == expected_package["byteCount"]
+            and actual_digest == expected_package["sha256"]
+            and any(path == "/" + candidate.name and code == 200 for path, code in served[served_start:])
+        )
+        if not downloaded_and_verified:
+            raise RuntimeError("the retained DMG did not match the signed manifest")
+        if hashlib.sha256((app / EXECUTABLE).read_bytes()).hexdigest() != original_executable:
+            raise RuntimeError("the previous app executable changed")
         run("/usr/bin/codesign", "--verify", "--deep", "--strict", app)
-        emit(**receipt)
-        common_passed = package_requested and previous_process_exited and receipt["profiles_preserved"]
-        if mode == "rollback":
-            return outcome == "rolled_back" and "injected" in observed and common_passed
-        if mode == "cloud":
-            common_passed = common_passed and cloud_applied and receipt["updated_authenticated_read"] \
-                and receipt["authenticated_history_read"] and receipt["unexpected_cloud_mutations"] == 0
-        return outcome == "installed" and {"started", "ready"}.issubset(observed) and common_passed
+
+        current_profiles = json.loads(preferences().get(CURRENT_PROFILE_KEY, b"null"))
+        evidence = cloud.evidence()
+        if not (all(profile in (current_profiles or []) for profile in old_profiles)
+                and evidence["baseline_authenticated_read"] and evidence["updated_authenticated_read"]
+                and evidence["unexpected_cloud_mutations"] == 0):
+            raise RuntimeError("the previous app did not preserve and update the synthetic Vault")
+        emit(scenario="manual_fallback", outcome="manual_install_required", previous_build=previous_build,
+             candidate_build=target_build, policy_message_from_previous_pid=True, same_pid=True,
+             original_executable_preserved=True, verified_dmg_retained=downloaded_and_verified,
+             automatic_trial_started=False, cloud_revision_applied=2, cloud_applying_build=previous_build,
+             profiles_preserved=True, **evidence)
     finally:
         stop_app(app)
-        if mode == "cloud":
-            cloud.close()
+        cloud.close()
         cleanup("clear_fixture_preferences", "/usr/bin/defaults", "delete", BUNDLE_ID)
 
 
@@ -646,8 +569,11 @@ def main():
     if architecture != "arm64":
         raise RuntimeError("expected the hosted arm64 macOS VM")
     gatekeeper = subprocess.run(["/usr/sbin/spctl", "--status"], capture_output=True, text=True, check=False)
+    stock_policy = (gatekeeper.stdout + gatekeeper.stderr).strip()
     emit(event="runner_started", architecture=architecture, macos=read("/usr/bin/sw_vers", "-productVersion"),
-         stock_gatekeeper=(gatekeeper.stdout + gatekeeper.stderr).strip())
+         stock_gatekeeper=stock_policy)
+    if gatekeeper.returncode != 0 or stock_policy != "assessments enabled":
+        raise RuntimeError("the manual fallback requires enabled stock Gatekeeper assessments")
     with tempfile.TemporaryDirectory(prefix="community-update-vm.", dir=os.environ["RUNNER_TEMP"]) as directory:
         root = Path(directory)
         assets = root / "assets"
@@ -661,28 +587,23 @@ def main():
             baseline, candidate, old_build, next_version, next_build, minimum_macos, assessment = build_packages(
                 root, assets, origin, public_key
             )
+            if assessment != 3:
+                raise RuntimeError("the Community candidate did not reproduce stock Gatekeeper rejection")
             manifest = signed_manifest(candidate, key, public_key, origin, next_version, next_build, minimum_macos)
-            checks = []
-            for mode in ("cloud", "success", "rollback"):
-                case_keychain_directory = root / (mode + "-keychain")
-                case_keychain_directory.mkdir()
-                passed = False
+            case_keychain_directory = root / "manual-keychain"
+            case_keychain_directory.mkdir()
+            try:
+                with fixture_keychain(case_keychain_directory) as keychain:
+                    verify_manual_fallback(
+                        root, assets, served, baseline, candidate, manifest, old_build, next_build,
+                        keychain, origin, cloud
+                    )
+            except Exception:
                 try:
-                    # Build tests must not leave credentials in the Keychain
-                    # used by the production app in this acceptance case.
-                    with fixture_keychain(case_keychain_directory) as keychain:
-                        passed = scenario(
-                            root, assets, served, baseline, manifest, old_build, next_build, assessment, keychain,
-                            mode, origin, cloud
-                        )
-                except Exception as error:
-                    emit(scenario=mode, outcome="blocked", reason=public_error(error))
-                    passed = False
-                if not passed:
-                    collect_update_logs(mode)
-                checks.append(passed)
-            if not all(checks):
-                raise SystemExit("Community updater acceptance did not pass on the stock macOS policy.")
+                    emit(scenario="manual_fallback", event="community_update_log", entries=update_log_entries()[-15:])
+                except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+                    emit(scenario="manual_fallback", event="community_update_log_unavailable", reason=public_error(error))
+                raise
 
 
 def public_error(error):

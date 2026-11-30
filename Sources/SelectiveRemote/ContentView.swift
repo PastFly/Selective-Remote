@@ -368,21 +368,22 @@ struct ContentView: View {
         )) {
             if !model.updateCheckFailed, model.availableUpdateDownloadURL != nil,
                model.updateDownloadStage != .installing {
-                if model.availableUpdateManifest != nil {
-                    if !model.isUpdateInstallationQueued {
-                        Button(UpdateLocalization.text(ru: "Установить и перезапустить", en: "Install and Restart")) {
-                            model.requestAvailableUpdateInstallation()
-                        }
+                if model.canInstallAvailableUpdateAndRestart {
+                    Button(UpdateLocalization.text(ru: "Установить и перезапустить", en: "Install and Restart")) {
+                        model.requestAvailableUpdateInstallation()
                     }
-                    Button("Что нового") { model.openAvailableReleaseNotes() }
-                } else if model.downloadedUpdateDMGURL != nil {
+                } else if model.canOpenDownloadedCommunityUpdate {
                     Button(UpdateLocalization.text(ru: "Открыть DMG", en: "Open DMG")) {
                         model.openDownloadedCommunityUpdate()
                     }
-                } else if !model.isDownloadingUpdate {
+                } else if !model.isDownloadingUpdate, !model.isUpdateInstallationQueued,
+                          model.downloadedUpdateDMGURL == nil {
                     Button(UpdateLocalization.text(ru: "Скачать DMG", en: "Download DMG")) {
                         model.downloadAvailableUpdate()
                     }
+                }
+                if model.availableUpdateManifest != nil {
+                    Button("Что нового") { model.openAvailableReleaseNotes() }
                 }
             }
             if !model.updateCheckFailed, model.availableGitHubRelease != nil,
@@ -393,7 +394,8 @@ struct ContentView: View {
             }
             Button("OK", role: .cancel) { model.dismissUpdateMessage() }
         } message: {
-            Text([model.updateMessage, model.updateOperationDescription, model.updateInstallError]
+            Text([model.updateMessage, model.updateOperationDescription, model.updateInstallError,
+                  model.communityManualInstallationNotice]
                 .compactMap { $0 }.joined(separator: "\n\n"))
         }
         .alert(

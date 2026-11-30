@@ -130,6 +130,7 @@ enum UpdateInstallerError: LocalizedError, Sendable {
     case invalidPublisherIdentity
     case translocatedApplication
     case installationRequiresManualReplacement
+    case platformRequiresManualCommunityInstallation
     case installerLaunchFailed
     case communityStorageChanged
 
@@ -163,6 +164,11 @@ enum UpdateInstallerError: LocalizedError, Sendable {
             UpdateLocalization.text(ru: "Приложение запущено из App Translocation. Откройте установленную копию Selective Remote и повторите обновление.", en: "The app is running from App Translocation. Open the installed copy of Selective Remote and try again.")
         case .installationRequiresManualReplacement:
             UpdateLocalization.text(ru: "Текущая папка приложения недоступна для записи без повышения прав. DMG открыт в Finder — замените приложение вручную.", en: "The current application folder is not writable without elevated privileges. The DMG is open in Finder — replace the app manually.")
+        case .platformRequiresManualCommunityInstallation:
+            UpdateLocalization.text(
+                ru: "macOS требует ручной установки этой сборки. Рабочая версия продолжает работу.",
+                en: "macOS requires manual installation of this build. The current version is still running."
+            )
         case .installerLaunchFailed:
             UpdateLocalization.text(ru: "Не удалось запустить безопасный установщик обновления.", en: "The safe update installer could not be started.")
         case .communityStorageChanged:
@@ -401,12 +407,7 @@ enum UpdateInstaller {
             privateImageDirectory = directory
             image = directory.appendingPathComponent("verified.dmg")
             try files.copyItem(at: dmgURL, to: image)
-            let values = try image.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
-            guard values.isRegularFile == true, values.isSymbolicLink != true,
-                  let size = values.fileSize, Int64(size) == communityUpdate.byteCount,
-                  try sha256HexOfFile(image) == communityUpdate.sha256
-            else { throw UpdateInstallerError.checksumMismatch }
-            try markWebDownload(image, sourceURL: manifest.downloadURL)
+            try verifyCommunityImage(image, matching: communityUpdate)
         }
         let output = try runAndCapture(
             "/usr/bin/hdiutil",
@@ -595,6 +596,10 @@ enum UpdateInstaller {
         else { throw UpdateInstallerError.invalidApplicationSignature }
 
         logger.notice("Verified the copied Community candidate signature")
+        guard permitsAutomaticLaunch(of: candidate) else {
+            logger.notice("macOS policy requires manual Community installation")
+            throw UpdateInstallerError.platformRequiresManualCommunityInstallation
+        }
         let nonce = try CommunityUpdateLaunchTrial.writeTicket(
             to: working, destination: destination, manifest: update.manifest
         )
@@ -631,6 +636,32 @@ enum UpdateInstaller {
 
     static func revealDMG(_ dmgURL: URL) {
         NSWorkspace.shared.activateFileViewerSelecting([dmgURL])
+    }
+
+    static func verifyCommunityImage(_ image: URL, matching update: CommunitySignedUpdate) throws {
+        let values = try image.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+        guard values.isRegularFile == true, values.isSymbolicLink != true,
+              let size = values.fileSize, Int64(size) == update.byteCount,
+              try sha256HexOfFile(image) == update.sha256
+        else { throw UpdateInstallerError.checksumMismatch }
+        try markWebDownload(image, sourceURL: update.manifest.downloadURL)
+    }
+
+    private static func permitsAutomaticLaunch(of app: URL) -> Bool {
+        let assessment = Process()
+        let finished = DispatchSemaphore(value: 0)
+        assessment.executableURL = URL(fileURLWithPath: "/usr/sbin/spctl")
+        assessment.arguments = ["--assess", "--type", "execute", app.path]
+        assessment.standardOutput = FileHandle.nullDevice
+        assessment.standardError = FileHandle.nullDevice
+        assessment.terminationHandler = { _ in finished.signal() }
+        do { try assessment.run() }
+        catch { return false }
+        guard finished.wait(timeout: .now() + .seconds(10)) == .success else {
+            if assessment.isRunning { assessment.terminate() }
+            return false
+        }
+        return assessment.terminationReason == .exit && assessment.terminationStatus == 0
     }
 
     private static func markWebDownload(_ file: URL, sourceURL: URL) throws {

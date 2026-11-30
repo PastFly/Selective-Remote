@@ -30,7 +30,7 @@ jobs:
           persist-credentials: false
       - name: Install build dependencies
         run: brew install freerdp sdl3
-      - name: Test signed update and rollback with normal macOS policy
+      - name: Test manual fallback with normal macOS policy
         run: python3 scripts/tests/community_update_vm.py
       - name: Retain sanitized acceptance receipts
         if: always()

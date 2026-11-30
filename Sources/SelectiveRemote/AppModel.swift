@@ -390,6 +390,23 @@ final class AppModel: NSObject, ObservableObject {
     @Published private var availableInstallableUpdate: InstallableUpdate?
     var availableUpdateManifest: SelectiveRemoteUpdateManifest? { availableInstallableUpdate?.manifest }
     var availableCommunityUpdate: CommunitySignedUpdate? { availableInstallableUpdate?.communityUpdate }
+    var communityUpdateRequiresManualInstallation: Bool {
+        guard let digest = availableCommunityUpdate?.sha256 else { return false }
+        return manualCommunityUpdateDigests.contains(digest)
+    }
+    var communityManualInstallationNotice: String? {
+        guard communityUpdateRequiresManualInstallation else { return nil }
+        return UpdateInstallerError.platformRequiresManualCommunityInstallation.errorDescription
+    }
+    var canInstallAvailableUpdateAndRestart: Bool {
+        availableUpdateManifest != nil && !communityUpdateRequiresManualInstallation
+            && !isUpdateInstallationQueued && updateDownloadStage != .installing
+    }
+    var canOpenDownloadedCommunityUpdate: Bool {
+        guard downloadedUpdateDMGURL != nil, updateDownloadStage == .ready else { return false }
+        return communityUpdateRequiresManualInstallation
+            || (availableUpdateManifest == nil && availableGitHubRelease?.download != nil)
+    }
     @Published private(set) var availableGitHubRelease: GitHubUpdateRelease?
     @Published private(set) var incompatibleUpdate: SelectiveRemoteUpdateManifest?
     @Published private(set) var updateChannel = UserDefaults.standard.string(
@@ -556,6 +573,7 @@ final class AppModel: NSObject, ObservableObject {
         }
     }
     private let automaticInstallAttemptsKey = "SelectiveRemote.update.automaticInstallAttempts.v1"
+    private let manualCommunityUpdateDigestsKey = "SelectiveRemote.update.manualCommunityUpdateDigests.v1"
     private let lastLaunchedVersionKey = "SelectiveRemote.update.lastLaunchedVersion.v1"
     private let lastShownPostUpdateVersionKey = "SelectiveRemote.update.lastShownPostUpdateVersion.v1"
     private let lastPostUpgradeHealthCheckVersionKey = "SelectiveRemote.diagnostics.lastPostUpgradeCheckVersion.v1"
@@ -5261,7 +5279,8 @@ final class AppModel: NSObject, ObservableObject {
                 case .available, .communityAvailable:
                     guard let candidate else { break }
                     let manifest = candidate.manifest
-                    if hasAttemptedAutomaticInstallation(candidate), updateInstallError == nil {
+                    if hasAttemptedAutomaticInstallation(candidate), !communityUpdateRequiresManualInstallation,
+                       updateInstallError == nil {
                         updateInstallError = UpdateLocalization.text(
                             ru: "Автоматическая установка этой сборки уже запускалась. Можно повторить вручную.",
                             en: "Automatic installation of this build was already attempted. You can retry manually."
@@ -5350,7 +5369,7 @@ final class AppModel: NSObject, ObservableObject {
     }
 
     func requestAvailableUpdateInstallation() {
-        guard availableUpdateManifest != nil, updateDownloadStage != .installing else { return }
+        guard canInstallAvailableUpdateAndRestart else { return }
         updateInstallRequest = .user
         if downloadedUpdateDMGURL == nil, !isDownloadingUpdate {
             downloadAvailableUpdate()
@@ -5364,7 +5383,9 @@ final class AppModel: NSObject, ObservableObject {
         }
         switch availableInstallableUpdate {
         case .official: return supportsOfficialUpdateInstallation && automaticallyInstallUpdates
-        case .community: return supportsCommunityUpdateInstallation && automaticallyInstallCommunityUpdates
+        case .community:
+            return supportsCommunityUpdateInstallation && automaticallyInstallCommunityUpdates
+                && !communityUpdateRequiresManualInstallation
         case nil: return false
         }
     }
@@ -5386,6 +5407,10 @@ final class AppModel: NSObject, ObservableObject {
         UserDefaults.standard.stringArray(forKey: automaticInstallAttemptsKey) ?? []
     }
 
+    private var manualCommunityUpdateDigests: [String] {
+        UserDefaults.standard.stringArray(forKey: manualCommunityUpdateDigestsKey) ?? []
+    }
+
     private func hasAttemptedAutomaticInstallation(_ candidate: InstallableUpdate) -> Bool {
         automaticInstallAttempts.contains(automaticInstallAttemptID(candidate))
     }
@@ -5399,7 +5424,8 @@ final class AppModel: NSObject, ObservableObject {
         } else {
             cancelQueuedAutomaticInstallation()
         }
-        if automaticallyCheckForUpdates, automaticallyDownloadUpdates, !previouslyAttempted,
+        if automaticallyCheckForUpdates, automaticallyDownloadUpdates,
+           !previouslyAttempted || communityUpdateRequiresManualInstallation,
            availableUpdateDownloadURL != nil, downloadedUpdateDMGURL == nil,
            !isDownloadingUpdate, updateInstallError == nil {
             downloadAvailableUpdate()
@@ -5414,7 +5440,8 @@ final class AppModel: NSObject, ObservableObject {
     }
 
     private func finishQueuedUpdateInstallation() {
-        guard !isCheckingForUpdates, !isDownloadingUpdate, updateDownloadStage == .ready,
+        guard !isCheckingForUpdates, !isDownloadingUpdate, !communityUpdateRequiresManualInstallation,
+              updateDownloadStage == .ready,
               let request = updateInstallRequest else { return }
         if request == .automatic, !canInstallUpdateAutomatically {
             cancelQueuedAutomaticInstallation()
@@ -5586,15 +5613,28 @@ final class AppModel: NSObject, ObservableObject {
                 defaults.set(attemptsBeforeHandoff, forKey: automaticInstallAttemptsKey)
                 _ = defaults.synchronize()
             }
+            if let failure = error as? UpdateInstallerError,
+               case .platformRequiresManualCommunityInstallation = failure,
+               let digest = candidate.communityUpdate?.sha256 {
+                let recent = manualCommunityUpdateDigests.filter { $0 != digest } + [digest]
+                defaults.set(Array(recent.suffix(12)), forKey: manualCommunityUpdateDigestsKey)
+            } else {
+                updateInstallError = error.localizedDescription
+            }
             updateDownloadStage = .ready
-            updateInstallError = error.localizedDescription
         }
     }
 
     func openDownloadedCommunityUpdate() {
-        guard updateDownloadStage != .installing,
-              availableUpdateManifest == nil, availableGitHubRelease?.download != nil,
-              let downloadedUpdateDMGURL else { return }
+        guard canOpenDownloadedCommunityUpdate, let downloadedUpdateDMGURL else { return }
+        if let update = availableCommunityUpdate {
+            do { try UpdateInstaller.verifyCommunityImage(downloadedUpdateDMGURL, matching: update) }
+            catch {
+                clearDownloadState()
+                updateInstallError = error.localizedDescription
+                return
+            }
+        }
         if !NSWorkspace.shared.open(downloadedUpdateDMGURL) {
             updateInstallError = UpdateLocalization.text(
                 ru: "Не удалось открыть скачанный DMG.",
