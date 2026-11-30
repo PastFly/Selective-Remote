@@ -75,7 +75,7 @@ private struct UpdateSettingsView: View {
                     UpdateLocalization.text(ru: "Канал обновлений", en: "Update Channel"),
                     selection: Binding(
                         get: { model.updateChannel },
-                        set: model.selectUpdateChannel
+                        set: { model.selectUpdateChannel($0) }
                     )
                 ) {
                     Text(UpdateLocalization.text(ru: "Стабильный", en: "Stable"))

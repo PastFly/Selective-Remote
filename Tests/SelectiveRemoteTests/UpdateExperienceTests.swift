@@ -103,7 +103,7 @@ struct UpdateExperienceTests {
 
         #expect(view.contains(".tag(UpdateChannel.stable)"))
         #expect(view.contains(".tag(UpdateChannel.prerelease)"))
-        #expect(view.contains("set: model.selectUpdateChannel"))
+        #expect(view.contains("model.selectUpdateChannel($0)"))
         #expect(model.contains("func selectUpdateChannel(_ channel: UpdateChannel)"))
         #expect(model.contains("updateChannelGeneration = UUID()"))
         #expect(model.contains("updateRequestTask?.cancel()"))
