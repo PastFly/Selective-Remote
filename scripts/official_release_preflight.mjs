@@ -13,19 +13,43 @@ function required(value, message) {
   return value.trim();
 }
 
+const maximumVersionNumber = 9223372036854775807n;
+
+function releaseOrder(version) {
+  const match = /^(0|[1-9][0-9]{0,18})\.(0|[1-9][0-9]{0,18})\.(0|[1-9][0-9]{0,18})(?:-beta\.([1-9][0-9]{0,18}))?$/u.exec(version);
+  if (!match || match[0] !== version) return null;
+  const order = match.slice(1).filter((component) => component !== undefined).map(BigInt);
+  return order.some((number) => number > maximumVersionNumber) ? null : order;
+}
+
+export function resolveOfficialRelease(version, tag) {
+  const bundleOrder = releaseOrder(version);
+  if (bundleOrder?.length !== 3) {
+    throw new Error("bundle version must contain three numeric components");
+  }
+  const releaseVersion = tag.slice(1);
+  const order = tag.startsWith("v") ? releaseOrder(releaseVersion) : null;
+  if (!order || bundleOrder.some((number, index) => number !== order[index])) {
+    throw new Error(`tag ${tag} does not match version ${version}`);
+  }
+  return { releaseVersion, prerelease: order.length === 4, order };
+}
+
+export function officialUpdateFeedPaths(prerelease) {
+  const stem = prerelease ? "Resources/updates.prerelease" : "Resources/updates";
+  return { candidatePath: `${stem}.candidate.json`, publicPath: `${stem}.json` };
+}
+
 export function validateOfficialReleasePreflight(input) {
   const version = required(input.version, "release version is required");
   const build = Number(input.build);
   const tag = required(input.tag, "release tag is required");
   const sourceCommit = required(input.sourceCommit, "source commit is required");
   const tagCommit = required(input.tagCommit, "tag commit is required");
-  const expectedTag = `v${version}`;
+  const { releaseVersion, prerelease } = resolveOfficialRelease(version, tag);
 
   if (!Number.isSafeInteger(build) || build <= 0) {
     throw new Error("release build must be a positive integer");
-  }
-  if (tag !== expectedTag) {
-    throw new Error(`tag ${tag} does not match version ${version}`);
   }
   if (tagCommit !== sourceCommit) {
     throw new Error(`tag ${tag} does not identify the exact source commit`);
@@ -33,8 +57,11 @@ export function validateOfficialReleasePreflight(input) {
   if (input.manifestVersion !== version || Number(input.manifestBuild) !== build) {
     throw new Error("update manifest version/build does not match release metadata");
   }
+  if (input.manifestReleaseVersion !== (prerelease ? releaseVersion : undefined)) {
+    throw new Error("update manifest release version does not match release tag");
+  }
   const expectedDownload =
-    `${OFFICIAL_DOWNLOAD_PREFIX}${tag}/SelectiveRemote-${version}-arm64.dmg`;
+    `${OFFICIAL_DOWNLOAD_PREFIX}${tag}/SelectiveRemote-${releaseVersion}-arm64.dmg`;
   if (input.manifestDownloadURL !== expectedDownload) {
     throw new Error("update manifest download URL does not match release metadata");
   }
@@ -64,7 +91,7 @@ export function validateOfficialReleasePreflight(input) {
   required(credentials.apiKeyID, "notarization key ID is required");
   required(credentials.apiIssuerID, "notarization issuer ID is required");
 
-  return { version, build, tag, teamID, signingIdentity };
+  return { version, build, tag, releaseVersion, prerelease, teamID, signingIdentity };
 }
 
 function releaseAssignment(source, name) {
@@ -74,18 +101,20 @@ function releaseAssignment(source, name) {
 }
 
 export async function runOfficialReleasePreflight(rootURL, environment = process.env) {
-  const [buildScript, manifestText] = await Promise.all([
-    readFile(new URL("scripts/build_app.sh", rootURL), "utf8"),
-    readFile(new URL("Resources/updates.candidate.json", rootURL), "utf8"),
-  ]);
-  const manifest = JSON.parse(manifestText);
+  const buildScript = await readFile(new URL("scripts/build_app.sh", rootURL), "utf8");
+  const version = releaseAssignment(buildScript, "VERSION");
+  const tag = required(environment.TAG, "release tag is required");
+  const { prerelease } = resolveOfficialRelease(version, tag);
+  const { candidatePath } = officialUpdateFeedPaths(prerelease);
+  const manifest = JSON.parse(await readFile(new URL(candidatePath, rootURL), "utf8"));
   return validateOfficialReleasePreflight({
-    version: releaseAssignment(buildScript, "VERSION"),
+    version,
     build: Number(releaseAssignment(buildScript, "BUILD_NUMBER")),
-    tag: environment.TAG,
+    tag,
     tagCommit: environment.TAG_COMMIT,
     sourceCommit: environment.SOURCE_COMMIT,
     manifestVersion: manifest.version,
+    manifestReleaseVersion: manifest.releaseVersion,
     manifestBuild: manifest.build,
     manifestDownloadURL: manifest.downloadURL,
     manifestReleaseNotesURL: manifest.releaseNotesURL,

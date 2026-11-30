@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing version tag to publish
+        description: Existing stable tag (v0.32.12) or beta tag (v0.32.12-beta.1)
         required: true
         type: string
 
@@ -22,6 +22,7 @@ jobs:
     timeout-minutes: 60
     outputs:
       release_tag: ${{ steps.release.outputs.tag }}
+      prerelease: ${{ steps.release.outputs.prerelease }}
       published: ${{ steps.publish.outputs.published }}
     env:
       DEVELOPER_DIR: /Applications/Xcode_16.2.app/Contents/Developer
@@ -42,19 +43,27 @@ jobs:
           set -euo pipefail
           version="$(sed -nE 's/^VERSION="([^"]+)"/\1/p' scripts/build_app.sh)"
           tag="$REQUESTED_TAG"
+          prerelease=false
           if [[ "$tag" != "v${version}" ]]; then
-            echo "Tag $tag does not match VERSION=${version}." >&2
-            exit 1
+            beta_prefix="v${version}-beta."
+            if [[ "$tag" != "$beta_prefix"* || ! "${tag#"$beta_prefix"}" =~ ^[1-9][0-9]*$ ]]; then
+              echo "Tag $tag does not match VERSION=${version}." >&2
+              exit 1
+            fi
+            prerelease=true
           fi
-          tag_commit="$(git rev-list -n 1 "$tag")"
+          tag_commit="$(git rev-list -n 1 "refs/tags/$tag")"
           source_commit="$(git rev-parse HEAD)"
           if [[ "$tag_commit" != "$source_commit" ]]; then
             echo "Tag $tag points to $tag_commit instead of checked-out $source_commit." >&2
             exit 1
           fi
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          echo "tag_commit=$tag_commit" >> "$GITHUB_OUTPUT"
-          echo "source_commit=$source_commit" >> "$GITHUB_OUTPUT"
+          {
+            echo "tag=$tag"
+            echo "prerelease=$prerelease"
+            echo "tag_commit=$tag_commit"
+            echo "source_commit=$source_commit"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Select Swift 6 toolchain
         run: |
@@ -154,7 +163,7 @@ jobs:
   announce-telegram:
     name: Announce published Release in Telegram
     needs: release
-    if: needs.release.outputs.published == 'true'
+    if: needs.release.outputs.published == 'true' && needs.release.outputs.prerelease == 'false'
     uses: ./.github/workflows/telegram-release.yml
     with:
       tag: ${{ needs.release.outputs.release_tag }}

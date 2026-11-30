@@ -1,3 +1,8 @@
+## 0.32.12
+
+- Choose Stable or Pre-release in Update Settings. Community can automatically download the DMG from the chosen channel and verify its checksum. Open the downloaded DMG to install the update.
+- Personal Vault sync detects host configuration changes. Last connection times and display order no longer trigger false conflict warnings.
+
 ## 0.32.11
 
 - Cloud Settings and Sync Center now explain when the server has not confirmed support for protected Personal Vault writes. The message tells you that changes from this Mac are still waiting to be sent.

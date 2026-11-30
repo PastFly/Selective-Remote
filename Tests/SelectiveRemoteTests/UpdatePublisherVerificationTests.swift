@@ -103,6 +103,44 @@ struct UpdatePublisherVerificationTests {
         #expect(requirement.contains("1.2.840.113635.100.6.2.6"))
     }
 
+    @Test("Mounted DMG must match the advertised build and release channel")
+    func mountedReleaseMatchesSelectedUpdate() {
+        let stable = SelectiveRemoteUpdateManifest(
+            version: "0.32.13",
+            build: 178,
+            downloadURL: URL(string: "https://example.test/stable.dmg")!,
+            releaseNotesURL: nil,
+            releaseNotesHistoryURL: nil,
+            releaseNotesHistoryENURL: nil,
+            minimumMacOS: nil
+        )
+        let preview = SelectiveRemoteUpdateManifest(
+            version: "0.32.13",
+            build: 178,
+            downloadURL: URL(string: "https://example.test/preview.dmg")!,
+            releaseNotesURL: nil,
+            releaseNotesHistoryURL: nil,
+            releaseNotesHistoryENURL: nil,
+            minimumMacOS: nil,
+            releaseVersion: "0.32.13-beta.2"
+        )
+        var info = [
+            "CFBundleShortVersionString": "0.32.13",
+            "CFBundleVersion": "178",
+        ]
+        #expect(UpdateBundleRelease.matches(info, manifest: stable))
+        #expect(!UpdateBundleRelease.matches(info, manifest: preview))
+
+        info["SelectiveRemoteReleaseVersion"] = "0.32.13-beta.2"
+        #expect(UpdateBundleRelease.matches(info, manifest: preview))
+        #expect(!UpdateBundleRelease.matches(info, manifest: stable))
+        info["CFBundleVersion"] = "177"
+        #expect(!UpdateBundleRelease.matches(info, manifest: preview))
+        info["CFBundleVersion"] = "178"
+        info["CFBundleShortVersionString"] = "0.32.12"
+        #expect(!UpdateBundleRelease.matches(info, manifest: preview))
+    }
+
     @Test("Transactional installer verifies and opens the replacement before deleting its backup")
     func postCopyPublisherVerificationPrecedesBackupDeletion() throws {
         let script = UpdateInstallationScript.make()

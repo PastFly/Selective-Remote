@@ -1,5 +1,12 @@
 import Foundation
 
+enum UpdateChannel: String, CaseIterable, Codable, Sendable, Identifiable {
+    case stable
+    case prerelease
+
+    var id: String { rawValue }
+}
+
 struct SelectiveRemoteUpdateManifest: Codable, Equatable, Sendable {
     let version: String
     let build: Int
@@ -8,6 +15,29 @@ struct SelectiveRemoteUpdateManifest: Codable, Equatable, Sendable {
     let releaseNotesHistoryURL: URL?
     let releaseNotesHistoryENURL: URL?
     let minimumMacOS: String?
+    let releaseVersion: String?
+
+    var displayVersion: String { releaseVersion ?? version }
+
+    init(
+        version: String,
+        build: Int,
+        downloadURL: URL,
+        releaseNotesURL: URL?,
+        releaseNotesHistoryURL: URL?,
+        releaseNotesHistoryENURL: URL?,
+        minimumMacOS: String?,
+        releaseVersion: String? = nil
+    ) {
+        self.version = version
+        self.build = build
+        self.downloadURL = downloadURL
+        self.releaseNotesURL = releaseNotesURL
+        self.releaseNotesHistoryURL = releaseNotesHistoryURL
+        self.releaseNotesHistoryENURL = releaseNotesHistoryENURL
+        self.minimumMacOS = minimumMacOS
+        self.releaseVersion = releaseVersion
+    }
 }
 
 struct GitHubUpdateRelease: Equatable, Sendable {
@@ -52,9 +82,68 @@ enum UpdateService {
     typealias LoadResponse = @Sendable (URLRequest) async throws -> (Data, URLResponse)
 
     private static let githubRepository = "PastFly/Selective-Remote"
+    private static let githubReleasePageSize = 20
     private static let githubLatestReleaseURL = URL(
         string: "https://api.github.com/repos/\(githubRepository)/releases/latest"
     )!
+    private static let githubReleaseListURL = URL(
+        string: "https://api.github.com/repos/\(githubRepository)/releases?per_page=\(githubReleasePageSize)"
+    )!
+
+    private struct ReleaseVersion: Comparable {
+        let number: [Int]
+        let beta: Int?
+
+        var channel: UpdateChannel { beta == nil ? .stable : .prerelease }
+
+        init?(_ value: String) {
+            let parts = value.components(separatedBy: "-beta.")
+            let components = parts[0].split(separator: ".", omittingEmptySubsequences: false)
+            guard parts.count <= 2, components.count == 3 else { return nil }
+            let number = components.compactMap(Self.canonicalNumber)
+            guard number.count == 3 else { return nil }
+
+            if parts.count == 2 {
+                guard let beta = Self.canonicalNumber(parts[1][...]), beta > 0 else { return nil }
+                self.beta = beta
+            } else {
+                self.beta = nil
+            }
+            self.number = number
+        }
+
+        private static func canonicalNumber(_ value: Substring) -> Int? {
+            guard !value.isEmpty, value.utf8.allSatisfy({ (48...57).contains($0) }),
+                  value.count == 1 || value.first != "0"
+            else { return nil }
+            return Int(value)
+        }
+
+        static func < (lhs: Self, rhs: Self) -> Bool {
+            if lhs.number != rhs.number { return lhs.number.lexicographicallyPrecedes(rhs.number) }
+            switch (lhs.beta, rhs.beta) {
+            case let (.some(lhsBeta), .some(rhsBeta)): return lhsBeta < rhsBeta
+            case (.some, nil): return true
+            default: return false
+            }
+        }
+    }
+
+    private struct OfficialUpdate {
+        let manifest: SelectiveRemoteUpdateManifest
+        let version: ReleaseVersion
+        let supported: Bool
+
+        func isPreferred(over other: Self) -> Bool {
+            if supported != other.supported { return supported }
+            return version > other.version
+        }
+    }
+
+    private struct CommunityUpdate {
+        let release: GitHubUpdateRelease
+        let version: ReleaseVersion
+    }
 
     private struct GitHubReleaseResponse: Decodable {
         struct Asset: Decodable {
@@ -74,136 +163,233 @@ enum UpdateService {
         }
     }
 
+    private struct GitHubListedRelease: Decodable {
+        let release: GitHubReleaseResponse?
+
+        init(from decoder: Decoder) {
+            release = try? GitHubReleaseResponse(from: decoder)
+        }
+    }
+
     static func check(
         feedURL: URL?,
+        prereleaseFeedURL: URL? = nil,
+        channel: UpdateChannel = .stable,
         allowsInAppInstallation: Bool,
         currentVersion: String,
         currentBuild: Int,
+        currentReleaseVersion: String? = nil,
         currentMacOS: OperatingSystemVersion = ProcessInfo.processInfo.operatingSystemVersion,
         load: LoadResponse = { try await URLSession.shared.data(for: $0) }
     ) async throws -> UpdateCheckResult {
-        var officialResult: Result<UpdateCheckResult, Error> = .success(.upToDate)
+        try Task.checkCancellation()
+        guard let installedNumber = ReleaseVersion(currentVersion), installedNumber.channel == .stable
+        else { throw UpdateServiceError.invalidResponse }
+        let installed = currentReleaseVersion.flatMap(ReleaseVersion.init).flatMap {
+            $0.number == installedNumber.number ? $0 : nil
+        } ?? installedNumber
+
+        var officialResult: Result<OfficialUpdate?, Error> = .success(nil)
         if allowsInAppInstallation {
-            do {
-                guard let feedURL else { throw UpdateServiceError.feedNotConfigured }
-                let result = try await checkOfficialFeed(
-                    feedURL: feedURL,
-                    currentVersion: currentVersion,
-                    currentBuild: currentBuild,
-                    currentMacOS: currentMacOS,
-                    load: load
-                )
-                if case .available = result { return result }
-                officialResult = .success(result)
-            } catch is CancellationError {
-                throw CancellationError()
-            } catch {
-                try Task.checkCancellation()
-                officialResult = .failure(error)
+            officialResult = try await checkOfficialFeeds(
+                feedURL: feedURL,
+                prereleaseFeedURL: prereleaseFeedURL,
+                channel: channel,
+                installed: installed,
+                currentBuild: currentBuild,
+                currentMacOS: currentMacOS,
+                load: load
+            )
+            if case let .success(.some(update)) = officialResult, update.supported {
+                return .available(update.manifest)
             }
         }
 
-        let githubRelease: GitHubUpdateRelease?
+        let community: CommunityUpdate?
         do {
-            githubRelease = try await latestGitHubRelease(after: currentVersion, load: load)
+            community = try await checkCommunity(channel: channel, installed: installed, load: load)
         } catch is CancellationError {
             throw CancellationError()
         } catch {
             try Task.checkCancellation()
-            guard allowsInAppInstallation, case let .success(result) = officialResult else { throw error }
-            return result
+            guard allowsInAppInstallation, case let .success(official) = officialResult else { throw error }
+            return official.map { .incompatible($0.manifest) } ?? .upToDate
         }
-        if let release = githubRelease {
-            if case let .success(.incompatible(manifest)) = officialResult,
-               compareVersions(release.version, manifest.version) != .orderedDescending {
-                return .incompatible(manifest)
+        if let community {
+            if case let .success(.some(official)) = officialResult, community.version <= official.version {
+                return .incompatible(official.manifest)
             }
-            return .githubRelease(release)
+            return .githubRelease(community.release)
         }
-        return try officialResult.get()
+        return try officialResult.get().map { .incompatible($0.manifest) } ?? .upToDate
+    }
+
+    private static func checkOfficialFeeds(
+        feedURL: URL?,
+        prereleaseFeedURL: URL?,
+        channel: UpdateChannel,
+        installed: ReleaseVersion,
+        currentBuild: Int,
+        currentMacOS: OperatingSystemVersion,
+        load: LoadResponse
+    ) async throws -> Result<OfficialUpdate?, Error> {
+        var feeds: [(URL, UpdateChannel)] = []
+        if let feedURL { feeds.append((feedURL, .stable)) }
+        if channel == .prerelease, let prereleaseFeedURL { feeds.append((prereleaseFeedURL, .prerelease)) }
+        var latest: OfficialUpdate?
+        var loadedAnyFeed = false
+        var firstError: Error?
+        for (url, feedChannel) in feeds {
+            do {
+                let update = try await checkOfficialFeed(
+                    feedURL: url,
+                    channel: feedChannel,
+                    installed: installed,
+                    currentBuild: currentBuild,
+                    currentMacOS: currentMacOS,
+                    load: load
+                )
+                loadedAnyFeed = true
+                if let update, latest.map(update.isPreferred(over:)) ?? true { latest = update }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                try Task.checkCancellation()
+                if firstError == nil { firstError = error }
+            }
+        }
+        return loadedAnyFeed ? .success(latest) : .failure(firstError ?? UpdateServiceError.feedNotConfigured)
     }
 
     private static func checkOfficialFeed(
         feedURL: URL,
-        currentVersion: String,
+        channel: UpdateChannel,
+        installed: ReleaseVersion,
         currentBuild: Int,
         currentMacOS: OperatingSystemVersion,
         load: LoadResponse
-    ) async throws -> UpdateCheckResult {
+    ) async throws -> OfficialUpdate? {
         var request = URLRequest(url: feedURL)
         request.cachePolicy = .reloadIgnoringLocalCacheData
         request.timeoutInterval = 15
         let (data, response) = try await load(request)
-        guard let http = response as? HTTPURLResponse,
-              (200..<300).contains(http.statusCode)
+        try Task.checkCancellation()
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode)
         else { throw UpdateServiceError.invalidResponse }
 
         let manifest = try JSONDecoder().decode(SelectiveRemoteUpdateManifest.self, from: data)
-        if isNewer(
-            candidateVersion: manifest.version,
-            candidateBuild: manifest.build,
-            currentVersion: currentVersion,
-            currentBuild: currentBuild
-        ) {
-            guard isMacOSSupported(
-                minimumVersion: manifest.minimumMacOS,
-                currentVersion: currentMacOS
-            ) else {
-                return .incompatible(manifest)
-            }
-            return .available(manifest)
+        guard let number = ReleaseVersion(manifest.version), number.channel == .stable,
+              let version = ReleaseVersion(manifest.displayVersion), version.number == number.number,
+              manifest.build >= 0
+        else { throw UpdateServiceError.invalidResponse }
+        guard version.channel == channel else { return nil }
+
+        if number.number == installed.number {
+            guard manifest.build > currentBuild, version >= installed else { return nil }
+        } else {
+            guard version > installed else { return nil }
         }
-        return .upToDate
+        return OfficialUpdate(
+            manifest: manifest, version: version,
+            supported: isMacOSSupported(minimumVersion: manifest.minimumMacOS, currentVersion: currentMacOS)
+        )
     }
 
-    private static func latestGitHubRelease(
-        after currentVersion: String,
+    private static func checkCommunity(
+        channel: UpdateChannel,
+        installed: ReleaseVersion,
         load: LoadResponse
-    ) async throws -> GitHubUpdateRelease? {
-        var request = URLRequest(url: githubLatestReleaseURL, timeoutInterval: 15)
+    ) async throws -> CommunityUpdate? {
+        let stable = try await communityResult {
+            guard let data = try await githubData(at: githubLatestReleaseURL, load: load) else { return nil }
+            let release = try JSONDecoder().decode(GitHubReleaseResponse.self, from: data)
+            return communityUpdate(release, channel: .stable, installed: installed)
+        }
+        guard channel == .prerelease else { return try stable.get() }
+        let beta = try await communityResult {
+            guard let data = try await githubData(at: githubReleaseListURL, load: load) else { return nil }
+            let releases = try JSONDecoder().decode([GitHubListedRelease].self, from: data)
+            return releases.prefix(githubReleasePageSize).compactMap { item in
+                item.release.flatMap { communityUpdate($0, channel: .prerelease, installed: installed) }
+            }.max { $0.version < $1.version }
+        }
+        let candidates = [try? stable.get(), try? beta.get()].compactMap { $0 }
+        if let latest = candidates.max(by: { $0.version < $1.version }) { return latest }
+        _ = try stable.get()
+        _ = try beta.get()
+        return nil
+    }
+
+    private static func communityResult(
+        _ check: () async throws -> CommunityUpdate?
+    ) async throws -> Result<CommunityUpdate?, Error> {
+        do {
+            let result = try await check()
+            return .success(result)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            try Task.checkCancellation()
+            return .failure(error)
+        }
+    }
+
+    private static func githubData(at url: URL, load: LoadResponse) async throws -> Data? {
+        var request = URLRequest(url: url, timeoutInterval: 15)
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         let (data, response) = try await load(request)
-        guard let http = response as? HTTPURLResponse else {
-            throw UpdateServiceError.invalidResponse
-        }
+        try Task.checkCancellation()
+        guard let http = response as? HTTPURLResponse else { throw UpdateServiceError.invalidResponse }
         if http.statusCode == 404 { return nil }
-        guard (200..<300).contains(http.statusCode) else {
-            throw UpdateServiceError.invalidResponse
-        }
+        guard (200..<300).contains(http.statusCode) else { throw UpdateServiceError.invalidResponse }
+        return data
+    }
 
-        let release = try JSONDecoder().decode(GitHubReleaseResponse.self, from: data)
+    private static func communityUpdate(
+        _ release: GitHubReleaseResponse,
+        channel: UpdateChannel,
+        installed: ReleaseVersion
+    ) -> CommunityUpdate? {
         let tag = release.tagName
-        guard !release.draft, !release.prerelease,
-              tag.range(of: #"^v[0-9]+\.[0-9]+\.[0-9]+$"#, options: .regularExpression) != nil
+        let versionText = String(tag.dropFirst())
+        guard !release.draft, release.prerelease == (channel == .prerelease), tag.first == "v",
+              let version = ReleaseVersion(versionText), version.channel == channel, version > installed
         else { return nil }
-        let version = String(tag.dropFirst())
-        let assetName = "SelectiveRemote-\(version)-arm64.dmg"
-        guard version.split(separator: ".").allSatisfy({ Int($0) != nil }),
-              compareVersions(version, currentVersion) == .orderedDescending,
-              let asset = release.assets.first(where: { $0.name == assetName && $0.state == "uploaded" }),
+        let assetName = "SelectiveRemote-\(versionText)-arm64.dmg"
+        guard let asset = release.assets.first(where: { $0.name == assetName && $0.state == "uploaded" }),
               let pageURL = URL(string: "https://github.com/\(githubRepository)/releases/tag/\(tag)")
         else { return nil }
 
         let download: GitHubUpdateRelease.Download?
-        if let digest = asset.digest,
+        if let digest = asset.digest, digest.utf8.count == 71,
            digest.range(of: #"^sha256:[0-9a-fA-F]{64}$"#, options: .regularExpression) != nil,
-           digest.utf8.count == 71,
            let url = URL(string: "https://github.com/\(githubRepository)/releases/download/\(tag)/\(assetName)") {
             download = .init(url: url, sha256: String(digest.dropFirst(7)).lowercased())
         } else {
             download = nil
         }
+        guard channel == .stable || download != nil else { return nil }
         // Only the configured publisher feed can produce an installable manifest.
-        return GitHubUpdateRelease(version: version, pageURL: pageURL, download: download)
+        return CommunityUpdate(
+            release: GitHubUpdateRelease(version: versionText, pageURL: pageURL, download: download),
+            version: version
+        )
     }
 
-    static func configuredFeedURL(bundle: Bundle = .main) throws -> URL {
-        guard let raw = bundle.object(forInfoDictionaryKey: "SelectiveRemoteUpdateFeedURL") as? String,
-              !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              let url = URL(string: raw),
-              url.scheme?.lowercased() == "https"
+    static func configuredFeedURL(channel: UpdateChannel = .stable, bundle: Bundle = .main) throws -> URL {
+        let key = channel == .stable ? "SelectiveRemoteUpdateFeedURL" : "SelectiveRemotePrereleaseUpdateFeedURL"
+        guard let raw = bundle.object(forInfoDictionaryKey: key) as? String,
+              let url = URL(string: raw.trimmingCharacters(in: .whitespacesAndNewlines)),
+              url.scheme?.lowercased() == "https", url.host?.isEmpty == false,
+              url.user == nil, url.password == nil
         else { throw UpdateServiceError.feedNotConfigured }
         return url
+    }
+
+    static func configuredReleaseVersion(bundle: Bundle = .main) -> String? {
+        guard let value = bundle.object(forInfoDictionaryKey: "SelectiveRemoteReleaseVersion") as? String,
+              ReleaseVersion(value) != nil else { return nil }
+        return value
     }
 
     static func isNewer(

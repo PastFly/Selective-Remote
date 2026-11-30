@@ -372,8 +372,11 @@ final class AppModel: NSObject, ObservableObject {
     @Published private(set) var availableUpdateManifest: SelectiveRemoteUpdateManifest?
     @Published private(set) var availableGitHubRelease: GitHubUpdateRelease?
     @Published private(set) var incompatibleUpdate: SelectiveRemoteUpdateManifest?
+    @Published private(set) var updateChannel = UserDefaults.standard.string(
+        forKey: "SelectiveRemote.update.channel.v1"
+    ).flatMap(UpdateChannel.init(rawValue:)) ?? .stable
     var availableUpdateVersion: String? {
-        availableUpdateManifest?.version ?? availableGitHubRelease?.version
+        availableUpdateManifest?.displayVersion ?? availableGitHubRelease?.version
     }
 
     var availableUpdateDownloadURL: URL? {
@@ -382,7 +385,7 @@ final class AppModel: NSObject, ObservableObject {
     @Published private(set) var isDownloadingUpdate = false
     @Published private(set) var updateDownloadProgress = 0.0
     @Published private(set) var updateDownloadStage: UpdateDownloadStage = .idle
-    private enum UpdateInstallRequest { case user, launch }
+    private enum UpdateInstallRequest { case user, automatic }
     @Published private var updateInstallRequest: UpdateInstallRequest?
     var isUpdateInstallationQueued: Bool { updateInstallRequest != nil }
     var updateOperationDescription: String? {
@@ -411,27 +414,29 @@ final class AppModel: NSObject, ObservableObject {
                 automaticallyCheckForUpdates,
                 forKey: "SelectiveRemote.update.autoCheck.v1"
             )
+            applyAutomaticUpdateSettings()
         }
     }
     @Published var automaticallyDownloadUpdates = (
         UserDefaults.standard.object(forKey: "SelectiveRemote.update.autoDownload.v1") as? Bool
-    ) ?? ((try? UpdatePublisherIdentity.official(from: .main)) == nil) {
+    ) ?? true {
         didSet {
             UserDefaults.standard.set(
                 automaticallyDownloadUpdates,
                 forKey: "SelectiveRemote.update.autoDownload.v1"
             )
-            downloadUpdateAutomaticallyIfNeeded()
+            applyAutomaticUpdateSettings()
         }
     }
-    @Published var automaticallyInstallUpdatesOnLaunch = UserDefaults.standard.bool(
-        forKey: "SelectiveRemote.update.autoInstallOnLaunch.v1"
-    ) {
+    @Published var automaticallyInstallUpdates = (
+        UserDefaults.standard.object(forKey: "SelectiveRemote.update.autoInstallOnLaunch.v1") as? Bool
+    ) ?? ((try? UpdatePublisherIdentity.official(from: .main)) != nil) {
         didSet {
             UserDefaults.standard.set(
-                automaticallyInstallUpdatesOnLaunch,
+                automaticallyInstallUpdates,
                 forKey: "SelectiveRemote.update.autoInstallOnLaunch.v1"
             )
+            applyAutomaticUpdateSettings()
         }
     }
     var supportsAutomaticUpdateInstallation: Bool {
@@ -505,7 +510,13 @@ final class AppModel: NSObject, ObservableObject {
     private let sortModeKey = "SelectiveRemote.profileSortMode.v1"
     private let profileCollectionDisplayModeKey =
         "SelectiveRemote.profileCollectionDisplayMode.v1"
-    private let lastSuccessfulUpdateCheckKey = "SelectiveRemote.lastSuccessfulUpdateCheck.v1"
+    private var lastSuccessfulUpdateCheckKey: String {
+        switch updateChannel {
+        case .stable: "SelectiveRemote.lastSuccessfulUpdateCheck.v1"
+        case .prerelease: "SelectiveRemote.lastSuccessfulPrereleaseUpdateCheck.v1"
+        }
+    }
+    private let automaticInstallAttemptsKey = "SelectiveRemote.update.automaticInstallAttempts.v1"
     private let lastLaunchedVersionKey = "SelectiveRemote.update.lastLaunchedVersion.v1"
     private let lastShownPostUpdateVersionKey = "SelectiveRemote.update.lastShownPostUpdateVersion.v1"
     private let lastPostUpgradeHealthCheckVersionKey = "SelectiveRemote.diagnostics.lastPostUpgradeCheckVersion.v1"
@@ -559,6 +570,10 @@ final class AppModel: NSObject, ObservableObject {
     private var profileSaveTask: Task<Void, Never>?
     private var displayRefreshTask: Task<Void, Never>?
     private var updateCheckTask: Task<Void, Never>?
+    private var updateRequestTask: Task<Void, Never>?
+    private var updateDownloadTask: Task<Void, Never>?
+    private var updateInstallRetryTask: Task<Void, Never>?
+    private var updateChannelGeneration = UUID()
     private var sleepInterruptedProfileIDs: Set<UUID> = []
     private var sleepInterruptedTerminalTabIDs: Set<UUID> = []
     private var sleepInterruptedTunnelIDs: Set<UUID> = []
@@ -605,14 +620,7 @@ final class AppModel: NSObject, ObservableObject {
         }
 
         super.init()
-        let lastUpdateCheckTimestamp = UserDefaults.standard.double(
-            forKey: lastSuccessfulUpdateCheckKey
-        )
-        if lastUpdateCheckTimestamp > 0 {
-            lastSuccessfulUpdateCheckDate = Date(
-                timeIntervalSince1970: lastUpdateCheckTimestamp
-            )
-        }
+        lastSuccessfulUpdateCheckDate = storedUpdateCheckDate
         passwordStoredProfileIDs = Set(
             UserDefaults.standard.stringArray(forKey: storedPasswordProfilesKey) ?? []
         )
@@ -5112,34 +5120,73 @@ final class AppModel: NSObject, ObservableObject {
         checkForUpdates(announcesUpToDate: false)
     }
 
+    func selectUpdateChannel(_ channel: UpdateChannel) {
+        guard channel != updateChannel, updateDownloadStage != .installing else { return }
+        updateChannelGeneration = UUID()
+        updateRequestTask?.cancel()
+        updateRequestTask = nil
+        updateDownloadTask?.cancel()
+        updateDownloadTask = nil
+        isCheckingForUpdates = false
+        isDownloadingUpdate = false
+        clearDownloadState()
+        availableUpdateManifest = nil
+        availableGitHubRelease = nil
+        incompatibleUpdate = nil
+        updateCheckFailed = false
+        updateMessage = nil
+        updateChannel = channel
+        UserDefaults.standard.set(channel.rawValue, forKey: "SelectiveRemote.update.channel.v1")
+        lastSuccessfulUpdateCheckDate = storedUpdateCheckDate
+        if automaticallyCheckForUpdates { checkForUpdates(announcesUpToDate: false) }
+    }
+
+    private var storedUpdateCheckDate: Date? {
+        let timestamp = UserDefaults.standard.double(forKey: lastSuccessfulUpdateCheckKey)
+        return timestamp > 0 ? Date(timeIntervalSince1970: timestamp) : nil
+    }
+
     private func checkForUpdatesAutomatically() {
         guard automaticallyCheckForUpdates else { return }
-        let lastCheck = UserDefaults.standard.double(forKey: lastSuccessfulUpdateCheckKey)
-        let interval: TimeInterval = 5 * 60 * 60
-        guard Date().timeIntervalSince1970 - lastCheck >= interval else { return }
+        if let lastCheck = lastSuccessfulUpdateCheckDate,
+           Date().timeIntervalSince(lastCheck) < 5 * 60 * 60 { return }
         checkForUpdates(announcesUpToDate: false)
     }
 
     private func checkForUpdates(announcesUpToDate: Bool, offersUpdateOnLaunch: Bool = false) {
         guard !isUpdateOperationInProgress else { return }
+        let channel = updateChannel
+        let generation = updateChannelGeneration
         isCheckingForUpdates = true
         if announcesUpToDate {
             updateMessage = nil
         }
-        Task { @MainActor [weak self] in
+        updateRequestTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            defer { self.isCheckingForUpdates = false }
+            defer {
+                if self.updateChannelGeneration == generation {
+                    self.updateRequestTask = nil
+                    self.isCheckingForUpdates = false
+                    self.finishQueuedUpdateInstallation()
+                }
+            }
             do {
                 let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
                     ?? "0.0.0"
                 let build = Int(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0") ?? 0
+                let releaseVersion = UpdateService.configuredReleaseVersion()
                 let result = try await UpdateService.check(
-                    feedURL: try? UpdateService.configuredFeedURL(),
+                    feedURL: try? UpdateService.configuredFeedURL(channel: .stable),
+                    prereleaseFeedURL: channel == .prerelease
+                        ? try? UpdateService.configuredFeedURL(channel: .prerelease) : nil,
+                    channel: channel,
                     allowsInAppInstallation: supportsAutomaticUpdateInstallation,
                     currentVersion: version,
-                    currentBuild: build
+                    currentBuild: build,
+                    currentReleaseVersion: releaseVersion
                 )
-                guard !isDownloadingUpdate, updateDownloadStage != .installing else { return }
+                guard self.updateChannelGeneration == generation, !Task.isCancelled,
+                      !isDownloadingUpdate, updateDownloadStage != .installing else { return }
                 updateCheckFailed = false
                 let successfulCheckDate = Date()
                 lastSuccessfulUpdateCheckDate = successfulCheckDate
@@ -5164,17 +5211,22 @@ final class AppModel: NSObject, ObservableObject {
                 switch result {
                 case .upToDate:
                     if announcesUpToDate {
-                        updateMessage = UpdateLocalization.text(ru: "Установлена актуальная версия \(AppBrand.name) \(version).", en: "The current version \(AppBrand.name) \(version) is installed.")
+                        let installedVersion = releaseVersion ?? version
+                        updateMessage = UpdateLocalization.text(ru: "Установлена актуальная версия \(AppBrand.name) \(installedVersion).", en: "The current version \(AppBrand.name) \(installedVersion) is installed.")
                     }
                 case let .available(manifest):
-                    if offersUpdateOnLaunch && canInstallUpdateAutomatically {
-                        updateInstallRequest = .launch
-                    } else {
+                    if hasAttemptedAutomaticInstallation(manifest), updateInstallError == nil {
+                        updateInstallError = UpdateLocalization.text(
+                            ru: "Автоматическая установка этой сборки уже запускалась. Можно повторить вручную.",
+                            en: "Automatic installation of this build was already attempted. You can retry manually."
+                        )
+                    }
+                    if !canInstallUpdateAutomatically || updateInstallError != nil {
                         announceAvailableUpdate(
-                            manifest.version,
+                            manifest.displayVersion,
                             message: UpdateLocalization.text(
-                                ru: "Доступна новая версия \(AppBrand.name) \(manifest.version).",
-                                en: "Version \(manifest.version) of \(AppBrand.name) is available."
+                                ru: "Доступна новая версия \(AppBrand.name) \(manifest.displayVersion).",
+                                en: "Version \(manifest.displayVersion) of \(AppBrand.name) is available."
                             ),
                             manualCheck: announcesUpToDate,
                             offersUpdateOnLaunch: offersUpdateOnLaunch
@@ -5186,8 +5238,8 @@ final class AppModel: NSObject, ObservableObject {
                         ?? UpdateLocalization.text(ru: "более новая версия macOS", en: "a newer version of macOS")
                     if announcesUpToDate {
                         updateMessage = UpdateLocalization.text(
-                            ru: "Доступна \(AppBrand.name) \(manifest.version), но для неё требуется macOS \(minimum) или новее.",
-                            en: "\(AppBrand.name) \(manifest.version) is available, but it requires macOS \(minimum) or later."
+                            ru: "Доступна \(AppBrand.name) \(manifest.displayVersion), но для неё требуется macOS \(minimum) или новее.",
+                            en: "\(AppBrand.name) \(manifest.displayVersion) is available, but it requires macOS \(minimum) or later."
                         )
                     }
                 case let .githubRelease(release):
@@ -5201,8 +5253,12 @@ final class AppModel: NSObject, ObservableObject {
                         offersUpdateOnLaunch: offersUpdateOnLaunch
                     )
                 }
-                downloadUpdateAutomaticallyIfNeeded()
+                applyAutomaticUpdateSettings()
+            } catch is CancellationError {
+                return
             } catch {
+                guard self.updateChannelGeneration == generation, !Task.isCancelled else { return }
+                cancelQueuedAutomaticInstallation()
                 updateCheckFailed = true
                 if announcesUpToDate {
                     updateMessage = UpdateLocalization.text(ru: "Не удалось проверить обновления: \(error.localizedDescription)", en: "Unable to check for updates: \(error.localizedDescription)")
@@ -5233,6 +5289,7 @@ final class AppModel: NSObject, ObservableObject {
     }
 
     private func clearDownloadState() {
+        cancelQueuedAutomaticInstallation()
         updateInstallRequest = nil
         downloadedUpdateDMGURL = nil
         downloadedUpdateUsesCustomDestination = false
@@ -5248,27 +5305,87 @@ final class AppModel: NSObject, ObservableObject {
 
     func requestAvailableUpdateInstallation() {
         guard availableUpdateManifest != nil, updateDownloadStage != .installing else { return }
-        if downloadedUpdateDMGURL != nil {
-            installDownloadedUpdateAndRestart()
-        } else {
-            updateInstallRequest = .user
-            if !isDownloadingUpdate { downloadAvailableUpdate() }
+        updateInstallRequest = .user
+        if downloadedUpdateDMGURL == nil, !isDownloadingUpdate {
+            downloadAvailableUpdate()
         }
+        finishQueuedUpdateInstallation()
     }
 
     private var canInstallUpdateAutomatically: Bool {
-        automaticallyCheckForUpdates && automaticallyDownloadUpdates
-            && automaticallyInstallUpdatesOnLaunch
-            && !isSessionRunning && runningSSHTunnelCount == 0
-            && runningSSHTerminalCount == 0 && runningLocalTerminalCount == 0
-            && sftpWorkspace.activeTransferCount == 0 && NSApp?.modalWindow == nil
+        supportsAutomaticUpdateInstallation && automaticallyCheckForUpdates
+            && automaticallyDownloadUpdates && automaticallyInstallUpdates
     }
 
-    private func downloadUpdateAutomaticallyIfNeeded() {
-        guard automaticallyDownloadUpdates,
-              availableUpdateDownloadURL != nil,
-              downloadedUpdateDMGURL == nil, !isDownloadingUpdate else { return }
-        downloadAvailableUpdate()
+    private var isIdleForAutomaticUpdate: Bool {
+        !isSessionRunning && runningSSHTunnelCount == 0
+            && runningSSHTerminalCount == 0 && runningLocalTerminalCount == 0
+            && sftpWorkspace.activeTransferCount == 0 && NSApp?.modalWindow == nil
+            && NSApp?.windows.contains { $0.attachedSheet != nil } != true
+    }
+
+    private func automaticInstallAttemptID(_ manifest: SelectiveRemoteUpdateManifest) -> String {
+        "\(manifest.displayVersion):\(manifest.build)"
+    }
+
+    private var automaticInstallAttempts: [String] {
+        UserDefaults.standard.stringArray(forKey: automaticInstallAttemptsKey) ?? []
+    }
+
+    private func hasAttemptedAutomaticInstallation(_ manifest: SelectiveRemoteUpdateManifest) -> Bool {
+        automaticInstallAttempts.contains(automaticInstallAttemptID(manifest))
+    }
+
+    private func applyAutomaticUpdateSettings() {
+        guard updateDownloadStage != .installing else { return }
+        let previouslyAttempted = availableUpdateManifest.map(hasAttemptedAutomaticInstallation) ?? false
+        if canInstallUpdateAutomatically, availableUpdateManifest != nil,
+           !previouslyAttempted, updateInstallError == nil {
+            if updateInstallRequest == nil { updateInstallRequest = .automatic }
+        } else {
+            cancelQueuedAutomaticInstallation()
+        }
+        if automaticallyCheckForUpdates, automaticallyDownloadUpdates, !previouslyAttempted,
+           availableUpdateDownloadURL != nil, downloadedUpdateDMGURL == nil,
+           !isDownloadingUpdate, updateInstallError == nil {
+            downloadAvailableUpdate()
+        }
+        finishQueuedUpdateInstallation()
+    }
+
+    private func cancelQueuedAutomaticInstallation() {
+        if updateInstallRequest == .automatic { updateInstallRequest = nil }
+        updateInstallRetryTask?.cancel()
+        updateInstallRetryTask = nil
+    }
+
+    private func finishQueuedUpdateInstallation() {
+        guard !isCheckingForUpdates, !isDownloadingUpdate, updateDownloadStage == .ready,
+              let request = updateInstallRequest else { return }
+        if request == .automatic {
+            guard canInstallUpdateAutomatically else {
+                cancelQueuedAutomaticInstallation()
+                return
+            }
+            guard isIdleForAutomaticUpdate else {
+                if updateInstallRetryTask == nil {
+                    updateInstallRetryTask = Task { @MainActor [weak self] in
+                        do {
+                            try await Task.sleep(for: .seconds(5))
+                        } catch {
+                            return
+                        }
+                        guard let self, !Task.isCancelled else { return }
+                        self.updateInstallRetryTask = nil
+                        self.finishQueuedUpdateInstallation()
+                    }
+                }
+                return
+            }
+        }
+        cancelQueuedAutomaticInstallation()
+        updateInstallRequest = nil
+        installDownloadedUpdateAndRestart(automatically: request == .automatic)
     }
 
     func downloadAvailableUpdate() {
@@ -5329,49 +5446,69 @@ final class AppModel: NSObject, ObservableObject {
         guard let sourceURL = availableUpdateDownloadURL,
               !isDownloadingUpdate, updateDownloadStage != .installing else { return }
         let publishedSHA256 = availableGitHubRelease?.download?.sha256
+        let generation = updateChannelGeneration
         isDownloadingUpdate = true
         updateDownloadProgress = 0
         updateDownloadStage = .downloading
         updateInstallError = nil
-        Task { @MainActor [weak self] in
+        updateDownloadTask = Task { @MainActor [weak self] in
             guard let self else { return }
             defer {
-                self.isDownloadingUpdate = false
-                let request = self.updateInstallRequest
-                self.updateInstallRequest = nil
-                if self.updateDownloadStage == .ready,
-                   request == .user || (request == .launch && self.canInstallUpdateAutomatically) {
-                    self.installDownloadedUpdateAndRestart()
+                if self.updateChannelGeneration == generation {
+                    self.updateDownloadTask = nil
+                    self.isDownloadingUpdate = false
+                    self.finishQueuedUpdateInstallation()
                 }
             }
             do {
-                self.downloadedUpdateDMGURL = try await UpdateInstaller.downloadAndValidateDMG(
+                let downloadedURL = try await UpdateInstaller.downloadAndValidateDMG(
                     from: sourceURL,
                     destinationURL: destinationURL,
                     publishedSHA256: publishedSHA256,
                     progress: { [weak self] value in
-                        self?.updateDownloadProgress = value
+                        guard let self, self.updateChannelGeneration == generation else { return }
+                        self.updateDownloadProgress = value
                     },
                     stage: { [weak self] stage in
-                        self?.updateDownloadStage = stage
+                        guard let self, self.updateChannelGeneration == generation else { return }
+                        self.updateDownloadStage = stage
                     }
                 )
+                guard self.updateChannelGeneration == generation, !Task.isCancelled else { return }
+                self.downloadedUpdateDMGURL = downloadedURL
                 self.downloadedUpdateUsesCustomDestination = userSelectedDestination
                 self.updateDownloadStage = .ready
+            } catch is CancellationError {
+                return
             } catch {
+                guard self.updateChannelGeneration == generation, !Task.isCancelled else { return }
+                self.cancelQueuedAutomaticInstallation()
+                self.updateInstallRequest = nil
                 self.updateDownloadStage = .idle
                 self.updateInstallError = error.localizedDescription
             }
         }
     }
 
-    func installDownloadedUpdateAndRestart() {
-        guard availableUpdateManifest != nil, !isDownloadingUpdate,
+    private func installDownloadedUpdateAndRestart(automatically: Bool) {
+        guard let manifest = availableUpdateManifest, !isDownloadingUpdate,
               updateDownloadStage != .installing, let downloadedUpdateDMGURL else { return }
         updateInstallError = nil
         updateDownloadStage = .installing
+        let defaults = UserDefaults.standard
+        var attemptsBeforeHandoff: [String]?
         do {
-            let mounted = try UpdateInstaller.mountValidatedDMG(downloadedUpdateDMGURL)
+            let mounted = try UpdateInstaller.mountValidatedDMG(downloadedUpdateDMGURL, expected: manifest)
+            if automatically {
+                let attempt = automaticInstallAttemptID(manifest)
+                let previousAttempts = automaticInstallAttempts.filter { $0 != attempt }
+                attemptsBeforeHandoff = previousAttempts
+                defaults.set(Array((previousAttempts + [attempt]).suffix(12)), forKey: automaticInstallAttemptsKey)
+                guard defaults.synchronize() else {
+                    try? NSWorkspace.shared.unmountAndEjectDevice(at: mounted.mountURL)
+                    throw UpdateInstallerError.installerLaunchFailed
+                }
+            }
             try UpdateInstaller.installAndRestart(
                 mounted,
                 retention: downloadedUpdateUsesCustomDestination
@@ -5379,6 +5516,10 @@ final class AppModel: NSObject, ObservableObject {
                     : .removeAfterInstallation
             )
         } catch {
+            if let attemptsBeforeHandoff {
+                defaults.set(attemptsBeforeHandoff, forKey: automaticInstallAttemptsKey)
+                _ = defaults.synchronize()
+            }
             updateDownloadStage = .ready
             updateInstallError = error.localizedDescription
         }
@@ -5497,6 +5638,7 @@ final class AppModel: NSObject, ObservableObject {
     }
 
     private func notifyUpdateIfNeeded(version: String) {
+        let generation = updateChannelGeneration
         let defaults = UserDefaults.standard
         let lastVersion = defaults.string(forKey: lastNotifiedUpdateVersionKey)
         let lastTimestamp = defaults.double(forKey: lastNotifiedUpdateDateKey)
@@ -5519,9 +5661,10 @@ final class AppModel: NSObject, ObservableObject {
                 var allowed = authorizationStatus == UNAuthorizationStatus.authorized.rawValue
                     || authorizationStatus == UNAuthorizationStatus.provisional.rawValue
                 if authorizationStatus == UNAuthorizationStatus.notDetermined.rawValue {
+                    guard self.updateChannelGeneration == generation else { return }
                     allowed = try await center.requestAuthorization(options: [.alert, .sound])
                 }
-                guard allowed else { return }
+                guard allowed, self.updateChannelGeneration == generation else { return }
                 let content = UNMutableNotificationContent()
                 content.title = AppBrand.name
                 content.body = UpdateLocalization.text(ru: "Доступно обновление \(version)", en: "Update \(version) is available")
@@ -5532,6 +5675,7 @@ final class AppModel: NSObject, ObservableObject {
                     trigger: nil
                 )
                 try await center.add(request)
+                guard self.updateChannelGeneration == generation else { return }
                 UserDefaults.standard.set(version, forKey: self.lastNotifiedUpdateVersionKey)
                 UserDefaults.standard.set(now.timeIntervalSince1970, forKey: self.lastNotifiedUpdateDateKey)
             } catch {
@@ -6918,8 +7062,15 @@ final class AppModel: NSObject, ObservableObject {
     }
 
     @objc private func applicationWillTerminate() {
+        updateChannelGeneration = UUID()
         updateCheckTask?.cancel()
         updateCheckTask = nil
+        updateRequestTask?.cancel()
+        updateRequestTask = nil
+        updateDownloadTask?.cancel()
+        updateDownloadTask = nil
+        updateInstallRetryTask?.cancel()
+        updateInstallRetryTask = nil
         profileSaveTask?.cancel()
         profileSaveTask = nil
         saveProfiles()
