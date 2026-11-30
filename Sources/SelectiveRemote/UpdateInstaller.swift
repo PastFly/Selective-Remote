@@ -2,6 +2,7 @@ import AppKit
 import CoreServices
 import CryptoKit
 import Foundation
+import OSLog
 
 enum UpdateLocalization {
     static var usesEnglish: Bool {
@@ -583,17 +584,24 @@ enum UpdateInstaller {
                                   attributes: [.posixPermissions: 0o700])
         var handedOff = false
         defer { if !handedOff { try? files.removeItem(at: working) } }
+        let logger = CommunityUpdateLaunchTrial.logger
+        logger.notice("Preparing Community update in a private directory")
         let candidate = working.appendingPathComponent("candidate.app", isDirectory: true)
         _ = try runAndCapture("/usr/bin/ditto", arguments: [mounted.appURL.path, candidate.path])
+        logger.notice("Copied the signed Community candidate")
         try markWebDownload(candidate, sourceURL: update.manifest.downloadURL)
+        logger.notice("Recorded the candidate download quarantine")
         guard try UpdatePublisherVerifier.communityRequirement(at: candidate) == mounted.publisherRequirement
         else { throw UpdateInstallerError.invalidApplicationSignature }
 
+        logger.notice("Verified the copied Community candidate signature")
         let nonce = try CommunityUpdateLaunchTrial.writeTicket(
             to: working, destination: destination, manifest: update.manifest
         )
+        logger.notice("Wrote the local storage trial ticket")
         let previousRequirement = try UpdatePublisherVerifier.communityRequirement(at: destination)
         try detach(mounted.mountURL)
+        logger.notice("Verified the original application and detached the Community image")
         if let directory = mounted.privateImageDirectory { try? files.removeItem(at: directory) }
         releasedImage = true
         let script = working.appendingPathComponent("install.sh")
@@ -617,6 +625,7 @@ enum UpdateInstaller {
         do { try process.run() }
         catch { throw UpdateInstallerError.installerLaunchFailed }
         handedOff = true
+        logger.notice("Started the Community installer and requested application termination")
         NSApp.terminate(nil)
     }
 

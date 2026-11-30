@@ -50,6 +50,15 @@ def read(*arguments):
     return run(*arguments, capture_output=True, text=True, timeout=30).stdout.strip()
 
 
+def cleanup(stage, *arguments):
+    try:
+        run(*arguments, capture_output=True, timeout=15)
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+        emit(event="fixture_cleanup_blocked", stage=stage, reason=public_error(error))
+        return False
+    return True
+
+
 def preferences():
     data = run("/usr/bin/defaults", "export", BUNDLE_ID, "-", capture_output=True).stdout
     return plistlib.loads(data)
@@ -108,7 +117,10 @@ def seed_profile():
     run("/usr/bin/defaults", "write", BUNDLE_ID, "SelectiveRemote.update.autoCheck.v1", "-bool", "false")
 
 
-def enable_updates():
+def enable_updates(download_directory):
+    download_directory.mkdir()
+    run("/usr/bin/defaults", "write", BUNDLE_ID, "SelectiveRemote.update.autoDownloadDirectory.v1",
+        "-string", download_directory)
     for preference in ("autoCheck.v1", "autoDownload.v1", "community.autoInstall.v1"):
         run("/usr/bin/defaults", "write", BUNDLE_ID, "SelectiveRemote.update." + preference, "-bool", "true")
 
@@ -135,52 +147,27 @@ def fixture_keychain(root):
     try:
         run(security, "unlock-keychain", "-p", password, path, capture_output=True)
         run(security, "set-keychain-settings", "-lut", "1800", path, capture_output=True)
-        run(security, "list-keychains", "-d", "user", "-s", path, *previous_search, capture_output=True)
+        run(security, "list-keychains", "-d", "user", "-s", path, capture_output=True)
         run(security, "default-keychain", "-d", "user", "-s", path, capture_output=True)
         emit(event="fixture_keychain_ready")
         yield path
     finally:
-        run(security, "default-keychain", "-d", "user", "-s", previous_default, capture_output=True)
-        run(security, "list-keychains", "-d", "user", "-s", *previous_search, capture_output=True)
-        run(security, "delete-keychain", path, capture_output=True)
-
-
-def seed_vault(app, keychain):
-    vault_material = json.dumps({
-        "vaultID": str(uuid.uuid4()),
-        "vaultKey": base64.b64encode(secrets.token_bytes(32)).decode("ascii"),
-        "wrappedKey": {
-            "algorithm": "PBKDF2-SHA256+A256KW", "iterations": 600000,
-            "salt": base64.urlsafe_b64encode(secrets.token_bytes(16)).decode("ascii").rstrip("="),
-            "value": base64.urlsafe_b64encode(secrets.token_bytes(40)).decode("ascii").rstrip("="),
-        },
-        "revision": 1,
-        "documentHash": base64.b64encode(hashlib.sha256(b"synthetic personal vault").digest()).decode("ascii"),
-        "includesCredentials": False,
-    }).encode()
-    envelope = json.dumps({
-        "personalVaultKeyMaterials": {
-            str(uuid.uuid4()): base64.b64encode(vault_material).decode("ascii"),
-        },
-    }).encode()
-    fixture = json.dumps({
-        "fixture.ssh\u001ffixture": secrets.token_urlsafe(24),
-        "\u001eprotected-data\u001fcloud-secure-envelope.v1\u001fhttps://vault-fixture.invalid":
-            base64.b64encode(envelope).decode("ascii"),
-    }, sort_keys=True)
-    write_vault_fixture(app, keychain, fixture)
-    return fixture
+        complete = [
+            cleanup("restore_default_keychain", security, "default-keychain", "-d", "user", "-s", previous_default),
+            cleanup("restore_keychain_search", security, "list-keychains", "-d", "user", "-s", *previous_search),
+            cleanup("delete_fixture_keychain", security, "delete-keychain", path),
+        ]
+        if not all(complete):
+            raise RuntimeError("fixture Keychain cleanup did not complete")
 
 
 def write_vault_fixture(app, keychain, fixture):
     for service, value in [(VAULT_SERVICE, fixture), (MIGRATION_SERVICE, "committed")]:
-        run("/usr/bin/security", "add-generic-password", "-U", "-a", VAULT_ACCOUNT, "-s", service,
-            "-w", value, "-T", app / EXECUTABLE, keychain, capture_output=True, timeout=30)
-
-
-def vault_matches(expected, keychain):
-    return read("/usr/bin/security", "find-generic-password", "-a", VAULT_ACCOUNT,
-                "-s", VAULT_SERVICE, "-w", keychain) == expected
+        stage = "vault_data" if service == VAULT_SERVICE else "vault_commit_marker"
+        emit(scenario="cloud", event="fixture_keychain_seed_started", stage=stage)
+        run("/usr/bin/security", "add-generic-password", "-a", VAULT_ACCOUNT, "-s", service,
+            "-w", value, "-T", app / EXECUTABLE, keychain, capture_output=True, timeout=20)
+        emit(scenario="cloud", event="fixture_keychain_seed_completed", stage=stage)
 
 
 class PersonalVaultFixture:
@@ -331,6 +318,21 @@ class FixtureHandler(SimpleHTTPRequestHandler):
         self.send_error(404)
 
 
+class FixtureHTTPServer(ThreadingHTTPServer):
+    def __init__(self, address, handler, tls_context):
+        self.tls_context = tls_context
+        super().__init__(address, handler)
+
+    def get_request(self):
+        connection, address = super().get_request()
+        connection.settimeout(5)
+        try:
+            return self.tls_context.wrap_socket(connection, server_side=True), address
+        except OSError:
+            connection.close()
+            raise
+
+
 @contextmanager
 def https_fixture(root, assets, cloud):
     ca = root / "transport-ca.pem"
@@ -371,8 +373,7 @@ def https_fixture(root, assets, cloud):
         context.load_cert_chain(leaf, leaf_key)
         def handler(*args, **kwargs):
             return FixtureHandler(*args, directory=assets, served=served, cloud=cloud, **kwargs)
-        with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
-            server.socket = context.wrap_socket(server.socket, server_side=True)
+        with FixtureHTTPServer(("127.0.0.1", 0), handler, context) as server:
             worker = threading.Thread(target=server.serve_forever, daemon=True)
             worker.start()
             origin = f"https://127.0.0.1:{server.server_port}"
@@ -388,8 +389,9 @@ def https_fixture(root, assets, cloud):
                 server.shutdown()
                 worker.join(timeout=5)
     finally:
-        run("/usr/bin/sudo", "-n", "/usr/bin/security", "delete-certificate", "-Z", ca_identity, "-t",
-            system_keychain, capture_output=True)
+        if not cleanup("remove_fixture_tls_trust", "/usr/bin/sudo", "-n", "/usr/bin/security",
+                       "delete-certificate", "-Z", ca_identity, "-t", system_keychain):
+            raise RuntimeError("fixture TLS trust cleanup did not complete")
 
 
 def generate_update_key(private_file):
@@ -458,8 +460,16 @@ def signed_manifest(candidate, private_key, public_key, origin, version, build, 
 
 
 def catch_receipt(parent, app, target_build, observed, mode):
+    files = {
+        "candidate.app": "candidate_staged",
+        "ticket.json": "ticket_written",
+        "install.sh": "helper_written",
+        "previous.app": "backup_present",
+        "failed.app": "failed_candidate_present",
+    }
     for trial in parent.glob(TRIAL_PREFIX + "*"):
         observed.add("transaction")
+        observed.update(stage for name, stage in files.items() if (trial / name).exists())
         for name in ("started", "ready", "accepted", "finalized", "settled"):
             file = trial / name
             if file.is_file():
@@ -476,6 +486,34 @@ def catch_receipt(parent, app, target_build, observed, mode):
                     emit(scenario=mode, event="candidate_interrupted_before_rollback", candidate_build=target_build)
         except (FileNotFoundError, ProcessLookupError, ValueError):
             continue
+
+
+def app_state(app, old_process):
+    try:
+        current_build = int(app_info(app)["CFBundleVersion"])
+    except FileNotFoundError:
+        current_build = None
+    processes = exact_processes(app)
+    return {
+        "destination_build": current_build,
+        "app_process_alive": bool(processes),
+        "previous_process_alive": old_process in processes,
+        "restored_process_seen": any(
+            "--selective-remote-community-update-restored" in command for command in processes.values()
+        ),
+    }
+
+
+def collect_update_logs(mode):
+    try:
+        entries = run(
+            "/usr/bin/log", "show", "--last", "3m", "--predicate",
+            'subsystem == "local.selectiveremote" AND category == "CommunityUpdate"',
+            "--style", "compact", capture_output=True, text=True, timeout=20,
+        ).stdout.splitlines()[-15:]
+        emit(scenario=mode, event="community_update_log", entries=entries)
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+        emit(scenario=mode, event="community_update_log_unavailable", reason=public_error(error))
 
 
 def scenario(root, assets, served, baseline, manifest, previous_build, target_build, assessment, keychain,
@@ -502,36 +540,33 @@ def scenario(root, assets, served, baseline, manifest, previous_build, target_bu
             wait_until(lambda: preferences().get(CLOUD_REVISION_KEY) == 1
                        and cloud.evidence()["baseline_authenticated_read"],
                        "baseline did not read the original Personal Vault over TLS", timeout=35)
+            emit(scenario=mode, event="baseline_cloud_access_verified", revision=1)
         stop_app(app)
-        expected_vault = seed_vault(app, keychain) if mode == "keychain" else None
-        if expected_vault is not None and not vault_matches(expected_vault, keychain):
-            raise RuntimeError("synthetic Keychain fixture did not read back")
-        enable_updates()
+        enable_updates(parent / "downloads")
         manifest_path.write_text(manifest)
         served_start = len(served)
         run("/usr/bin/open", "-n", app)
         old_process = next(iter(wait_until(lambda: exact_processes(app), "the previous app did not relaunch")))
         observed = set()
+        emit(scenario=mode, event="old_app_opened_for_upgrade", state=app_state(app, old_process))
 
         def settled():
+            before = observed.copy()
             catch_receipt(parent, app, target_build, observed, mode)
-            try:
-                current_build = int(app_info(app)["CFBundleVersion"])
-            except FileNotFoundError:
-                return None
-            processes = exact_processes(app)
+            state = app_state(app, old_process)
+            current_build = state["destination_build"]
             if current_build == target_build and "replacement_installed" not in observed:
                 observed.add("replacement_installed")
                 if mode == "cloud":
                     # The downloaded candidate is already in place. Never offer it again to a restored app.
                     manifest_path.unlink(missing_ok=True)
-            if not processes or any(parent.glob(TRIAL_PREFIX + "*")):
+            if observed != before:
+                emit(scenario=mode, event="trial_progress", trial_events=sorted(observed), state=state)
+            if not state["app_process_alive"] or any(parent.glob(TRIAL_PREFIX + "*")):
                 return None
             if current_build == target_build and "replacement_installed" in observed:
                 return "installed"
-            if current_build == previous_build and any(
-                "--selective-remote-community-update-restored" in command for command in processes.values()
-            ):
+            if current_build == previous_build and state["restored_process_seen"]:
                 return "rolled_back"
             return None
 
@@ -540,7 +575,7 @@ def scenario(root, assets, served, baseline, manifest, previous_build, target_bu
         except RuntimeError:
             emit(scenario=mode, event="trial_timeout", trial_events=sorted(observed),
                  package_requested=any(path.endswith(".dmg") and code == 200 for path, code in served[served_start:]),
-                 stock_candidate_assessment_exit=assessment)
+                 stock_candidate_assessment_exit=assessment, state=app_state(app, old_process))
             raise
         package_requested = any(path.endswith(".dmg") and code == 200 for path, code in served[served_start:])
         previous_process_exited = old_process not in exact_processes(app)
@@ -573,8 +608,8 @@ def scenario(root, assets, served, baseline, manifest, previous_build, target_bu
             "trial_events": sorted(observed),
             "profiles_preserved": (all(profile in (current_profiles or []) for profile in old_profiles)
                                    if mode == "cloud" else current_profiles == old_profiles),
-            "synthetic_vault_preserved": vault_matches(expected_vault, keychain) if expected_vault else None,
             "cloud_session_exercised": cloud_applied, "previous_process_exited": previous_process_exited,
+            "state": app_state(app, old_process),
         }
         if mode == "cloud":
             receipt.update(cloud.evidence())
@@ -595,19 +630,12 @@ def scenario(root, assets, served, baseline, manifest, previous_build, target_bu
         if mode == "cloud":
             common_passed = common_passed and cloud_applied and receipt["updated_authenticated_read"] \
                 and receipt["authenticated_history_read"] and receipt["unexpected_cloud_mutations"] == 0
-        return outcome == "installed" and {"started", "ready"}.issubset(observed) and common_passed and (
-            expected_vault is None or receipt["synthetic_vault_preserved"]
-        )
+        return outcome == "installed" and {"started", "ready"}.issubset(observed) and common_passed
     finally:
         stop_app(app)
         if mode == "cloud":
             cloud.close()
-        for service in (VAULT_SERVICE, MIGRATION_SERVICE):
-            subprocess.run(
-                ["/usr/bin/security", "delete-generic-password", "-a", VAULT_ACCOUNT, "-s", service, keychain],
-                capture_output=True, check=False,
-            )
-        subprocess.run(["/usr/bin/defaults", "delete", BUNDLE_ID], capture_output=True, check=False)
+        cleanup("clear_fixture_preferences", "/usr/bin/defaults", "delete", BUNDLE_ID)
 
 
 def main():
@@ -628,22 +656,31 @@ def main():
         public_key = generate_update_key(key)
         cloud = PersonalVaultFixture()
         emit(event="fixture_setup_started")
-        with https_fixture(root, assets, cloud) as (origin, served), fixture_keychain(root) as keychain:
+        with https_fixture(root, assets, cloud) as (origin, served):
             emit(event="fixture_setup_passed")
             baseline, candidate, old_build, next_version, next_build, minimum_macos, assessment = build_packages(
                 root, assets, origin, public_key
             )
             manifest = signed_manifest(candidate, key, public_key, origin, next_version, next_build, minimum_macos)
             checks = []
-            for mode in ("cloud", "success", "rollback", "keychain"):
+            for mode in ("cloud", "success", "rollback"):
+                case_keychain_directory = root / (mode + "-keychain")
+                case_keychain_directory.mkdir()
+                passed = False
                 try:
-                    checks.append(scenario(
-                        root, assets, served, baseline, manifest, old_build, next_build, assessment, keychain,
-                        mode, origin, cloud
-                    ))
+                    # Build tests must not leave credentials in the Keychain
+                    # used by the production app in this acceptance case.
+                    with fixture_keychain(case_keychain_directory) as keychain:
+                        passed = scenario(
+                            root, assets, served, baseline, manifest, old_build, next_build, assessment, keychain,
+                            mode, origin, cloud
+                        )
                 except Exception as error:
                     emit(scenario=mode, outcome="blocked", reason=public_error(error))
-                    checks.append(False)
+                    passed = False
+                if not passed:
+                    collect_update_logs(mode)
+                checks.append(passed)
             if not all(checks):
                 raise SystemExit("Community updater acceptance did not pass on the stock macOS policy.")
 

@@ -1,3 +1,4 @@
+import OSLog
 import AppKit
 import Darwin
 import SwiftUI
@@ -197,7 +198,13 @@ struct SelectiveRemoteApp: App {
             return lease
         }
         catch {
-            if CommunityUpdateLaunchTrial.wasRequested { Darwin.exit(EXIT_FAILURE) }
+            if CommunityUpdateLaunchTrial.wasRequested {
+                let failure = error as NSError
+                CommunityUpdateLaunchTrial.logger.error(
+                    "Community startup trial failed. Domain \(failure.domain, privacy: .public), code \(failure.code, privacy: .public)"
+                )
+                Darwin.exit(EXIT_FAILURE)
+            }
             let alert = NSAlert()
             alert.messageText = UpdateLocalization.text(ru: "Не удалось открыть хранилище", en: "Unable to open storage")
             alert.informativeText = UpdateLocalization.text(

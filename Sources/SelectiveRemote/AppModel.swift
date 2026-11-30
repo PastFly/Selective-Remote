@@ -1,3 +1,4 @@
+import OSLog
 import AppKit
 import AVFoundation
 import Combine
@@ -5575,6 +5576,12 @@ final class AppModel: NSObject, ObservableObject {
                     : .removeAfterInstallation
             )
         } catch {
+            if candidate.communityUpdate != nil {
+                let failure = error as NSError
+                CommunityUpdateLaunchTrial.logger.error(
+                    "Community installation failed. Domain \(failure.domain, privacy: .public), code \(failure.code, privacy: .public)"
+                )
+            }
             if let attemptsBeforeHandoff {
                 defaults.set(attemptsBeforeHandoff, forKey: automaticInstallAttemptsKey)
                 _ = defaults.synchronize()

@@ -1,11 +1,13 @@
 import CryptoKit
 import Darwin
 import Foundation
+import OSLog
 import Security
 import SwiftUI
 
 @MainActor
 enum CommunityUpdateLaunchTrial {
+    static let logger = Logger(subsystem: "local.selectiveremote", category: "CommunityUpdate")
     static let directoryPrefix = ".selective-remote-community-update."
     static let argument = "--selective-remote-community-update-trial"
     static let restoredArgument = "--selective-remote-community-update-restored"
@@ -69,11 +71,13 @@ enum CommunityUpdateLaunchTrial {
               info?["CFBundleVersion"] as? String == String(ticket.build)
         else { throw UpdateInstallerError.bundleReleaseMismatch }
         try writeReceipt("started", in: directory)
+        logger.notice("Candidate started its storage trial")
         try validateLocalStorage()
         guard try keychainFingerprints(salt: ticket.nonce) == ticket.keychainFingerprints else {
             throw UpdateInstallerError.communityStorageChanged
         }
         active = (directory, ticket)
+        logger.notice("Candidate verified the existing local storage")
     }
 
     static func requireNoPendingReplacement() throws {
