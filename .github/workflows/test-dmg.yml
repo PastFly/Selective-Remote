@@ -1,8 +1,6 @@
-name: Test DMG
+name: Community 0.32.13 bootstrap
 
 on:
-  pull_request:
-    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -14,16 +12,31 @@ concurrency:
 
 jobs:
   build:
-    name: Build ARM64 test DMG
+    name: Package verified macOS 15 ARM64 bootstrap
     runs-on: macos-15
     timeout-minutes: 45
     env:
       DEVELOPER_DIR: /Applications/Xcode_16.2.app/Contents/Developer
       SELECTIVEREMOTE_UPDATE_FEED_URL: https://raw.githubusercontent.com/PastFly/Selective-Remote/main/Resources/updates.json
       SELECTIVEREMOTE_RELEASE_MODE: community
+      SELECTIVEREMOTE_RELEASE_VERSION: 0.32.13
+      SELECTIVEREMOTE_COMMUNITY_UPDATE_PUBLIC_KEY: "9VQsFoounkFhP/xnBXDCtxtzwyRNR7LP7GrdXkybsKQ="
+      SELECTIVEREMOTE_COMMUNITY_UPDATE_FEED_URL: https://raw.githubusercontent.com/PastFly/Selective-Remote/community-updates/stable.json
+      SELECTIVEREMOTE_COMMUNITY_PRERELEASE_UPDATE_FEED_URL: https://raw.githubusercontent.com/PastFly/Selective-Remote/community-updates/prerelease.json
+      SELECTIVEREMOTE_COMMUNITY_UPDATE_STORAGE_EPOCH: "1"
     steps:
       - name: Checkout
         uses: actions/checkout@v6
+        with:
+          ref: db9a569c7cf2d5cde6c5de359b888a60608924c6
+          persist-credentials: false
+
+      - name: Verify the approved source tree and host
+        run: |
+          test "$(git rev-parse HEAD)" = db9a569c7cf2d5cde6c5de359b888a60608924c6
+          test "$(git rev-parse 'HEAD^{tree}')" = d5e824abd3431cfc934f76dfb7a7147484b36fc0
+          test "$(uname -m)" = arm64
+          test "$(sw_vers -productVersion | cut -d. -f1)" = 15
 
       - name: Select Swift 6 toolchain
         run: |
@@ -40,12 +53,33 @@ jobs:
       - name: Test packaged managed Jump Host transport
         run: python3 Tests/SSHPasswordE2E/run_managed_transport.py "dist/Selective Remote.app/Contents/Helpers/SelectiveRemoteSSHProxy"
 
-      - name: Upload test DMG
+      - name: Verify package metadata and record provenance
+        run: |
+          app='dist/Selective Remote.app'
+          plist="$app/Contents/Info.plist"
+          /usr/bin/codesign --verify --deep --strict "$app"
+          test "$(/usr/bin/plutil -extract CFBundleIdentifier raw "$plist")" = local.selectiveremote
+          test "$(/usr/bin/plutil -extract CFBundleShortVersionString raw "$plist")" = 0.32.13
+          test "$(/usr/bin/plutil -extract CFBundleVersion raw "$plist")" = 176
+          test "$(/usr/bin/plutil -extract LSMinimumSystemVersion raw "$plist")" = 15.0
+          test "$(/usr/bin/plutil -extract SelectiveRemoteCommunityUpdatePublicKey raw "$plist")" = "$SELECTIVEREMOTE_COMMUNITY_UPDATE_PUBLIC_KEY"
+          test "$(/usr/bin/plutil -extract SelectiveRemoteCommunityUpdateFeedURL raw "$plist")" = "$SELECTIVEREMOTE_COMMUNITY_UPDATE_FEED_URL"
+          test "$(/usr/bin/plutil -extract SelectiveRemoteCommunityPrereleaseUpdateFeedURL raw "$plist")" = "$SELECTIVEREMOTE_COMMUNITY_PRERELEASE_UPDATE_FEED_URL"
+          test "$(/usr/bin/plutil -extract SelectiveRemoteCommunityUpdateStorageEpoch raw -expect integer "$plist")" = "$SELECTIVEREMOTE_COMMUNITY_UPDATE_STORAGE_EPOCH"
+          test "$(/usr/bin/lipo -archs "$app/Contents/MacOS/SelectiveRemote")" = arm64
+          git show -s --format='source_commit=%H%nsource_tree=%T' > dist/bootstrap-provenance.txt
+          sw_vers >> dist/bootstrap-provenance.txt
+          xcodebuild -version >> dist/bootstrap-provenance.txt
+          cd dist
+          /usr/bin/shasum -a 256 -c SelectiveRemote-0.32.13-arm64.dmg.sha256
+
+      - name: Upload bootstrap DMG
         uses: actions/upload-artifact@v4
         with:
-          name: SelectiveRemote-test-${{ github.event.pull_request.number || github.run_number }}-arm64
+          name: SelectiveRemote-community-bootstrap-0.32.13-arm64
           path: |
-            dist/*.dmg
-            dist/*.dmg.sha256
+            dist/SelectiveRemote-0.32.13-arm64.dmg
+            dist/SelectiveRemote-0.32.13-arm64.dmg.sha256
+            dist/bootstrap-provenance.txt
           if-no-files-found: error
           retention-days: 7
