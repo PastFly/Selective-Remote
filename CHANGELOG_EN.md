@@ -1,3 +1,8 @@
+## 0.32.13
+
+- Community verifies the Ed25519 signature of update manifests on Stable and Pre-release. It checks the disk image size and SHA-256 during download and verifies the image again before opening it.
+- To install the update, select **Open DMG** and finish installation in Finder.
+
 ## 0.32.12
 
 - Choose Stable or Pre-release in Update Settings. Community can automatically download the DMG from the chosen channel and verify its checksum. Open the downloaded DMG to install the update.

@@ -4,11 +4,11 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-VERSION="0.32.12"
+VERSION="0.32.13"
 # CFBundleVersion is an internal monotonically increasing identifier required
 # by macOS and the update comparator. It is deliberately not shown as part of
 # the public application version.
-BUILD_NUMBER="175"
+BUILD_NUMBER="176"
 is_canonical_version_number() {
     local number="$1" LC_ALL=C
     [[ "$number" =~ ^(0|[1-9][0-9]{0,18})$ && ( ${#number} -lt 19 || "$number" < "9223372036854775808" ) ]]
@@ -66,6 +66,60 @@ PRERELEASE_UPDATE_FEED_URL="${SELECTIVEREMOTE_PRERELEASE_UPDATE_FEED_URL:-https:
 NOTARY_PROFILE="${SELECTIVEREMOTE_NOTARY_PROFILE:-}"
 RELEASE_MODE="${SELECTIVEREMOTE_RELEASE_MODE:-}"
 EXPECTED_TEAM_ID="${SELECTIVEREMOTE_EXPECTED_TEAM_ID:-}"
+COMMUNITY_UPDATE_PUBLIC_KEY="${SELECTIVEREMOTE_COMMUNITY_UPDATE_PUBLIC_KEY:-}"
+COMMUNITY_UPDATE_FEED_URL="${SELECTIVEREMOTE_COMMUNITY_UPDATE_FEED_URL:-}"
+COMMUNITY_PRERELEASE_UPDATE_FEED_URL="${SELECTIVEREMOTE_COMMUNITY_PRERELEASE_UPDATE_FEED_URL:-}"
+COMMUNITY_UPDATE_STORAGE_EPOCH="${SELECTIVEREMOTE_COMMUNITY_UPDATE_STORAGE_EPOCH:-}"
+
+if [[ -n "${SELECTIVEREMOTE_COMMUNITY_UPDATE_PUBLIC_KEY+x}${SELECTIVEREMOTE_COMMUNITY_UPDATE_FEED_URL+x}${SELECTIVEREMOTE_COMMUNITY_PRERELEASE_UPDATE_FEED_URL+x}${SELECTIVEREMOTE_COMMUNITY_UPDATE_STORAGE_EPOCH+x}" ]]; then
+    if [[ "$RELEASE_MODE" != "community" ]]; then
+        echo "Ошибка: настройки подписанных обновлений Community допустимы только в режиме community." >&2
+        exit 1
+    fi
+    if [[ -z "$COMMUNITY_UPDATE_PUBLIC_KEY" || -z "$COMMUNITY_UPDATE_FEED_URL" ]] ||
+        [[ -n "${SELECTIVEREMOTE_COMMUNITY_PRERELEASE_UPDATE_FEED_URL+x}" && -z "$COMMUNITY_PRERELEASE_UPDATE_FEED_URL" ]] ||
+        [[ "$COMMUNITY_UPDATE_STORAGE_EPOCH" == "0" ]] ||
+        ! is_canonical_version_number "$COMMUNITY_UPDATE_STORAGE_EPOCH"; then
+        echo "Ошибка: задайте публичный ключ Ed25519 (Base64, 32 байта), стабильный HTTPS-канал Community и положительный storage epoch." >&2
+        exit 1
+    fi
+    if ! command -v node >/dev/null 2>&1; then
+        echo "Ошибка: для проверки HTTPS-каналов подписанных обновлений Community нужен Node.js." >&2
+        exit 1
+    fi
+    if ! node --input-type=module - "$COMMUNITY_UPDATE_PUBLIC_KEY" "$COMMUNITY_UPDATE_FEED_URL" "$COMMUNITY_PRERELEASE_UPDATE_FEED_URL" "$COMMUNITY_UPDATE_STORAGE_EPOCH" <<'COMMUNITY_FEEDS'
+const [publicKey, stable, preview, storageEpoch] = process.argv.slice(2);
+const rawKey = Buffer.from(publicKey, "base64");
+if (rawKey.length !== 32 || rawKey.toString("base64") !== publicKey) {
+  console.error("Ошибка: публичный ключ Ed25519 должен содержать 32 байта в каноническом Base64.");
+  process.exit(1);
+}
+if (!Number.isSafeInteger(Number(storageEpoch))) {
+  console.error("Ошибка: storage epoch выходит за допустимый диапазон целых чисел манифеста.");
+  process.exit(1);
+}
+const urls = [];
+try {
+  for (const value of [stable, preview].filter(Boolean)) {
+    const parts = /^https:\/\/([^/?#]+)(?:[/?].*)?$/i.exec(value);
+    if (!parts || /[\s\\#\x00-\x1f\x7f]/.test(value) || parts[1].includes("@")) throw new Error();
+    const url = new URL(value);
+    if (!url.hostname || url.port === "0") throw new Error();
+    urls.push(url.href);
+  }
+} catch {
+  console.error("Ошибка: адреса каналов Community должны быть абсолютными HTTPS URL без учётных данных или фрагментов.");
+  process.exit(1);
+}
+if (urls.length === 2 && urls[0] === urls[1]) {
+  console.error("Ошибка: для Stable и Pre-release нужны разные адреса манифестов Community.");
+  process.exit(1);
+}
+COMMUNITY_FEEDS
+    then
+        exit 1
+    fi
+fi
 
 DMG_MOUNTED=false
 DMG_MOUNT=""
@@ -764,6 +818,14 @@ if [[ "$PRERELEASE_UPDATE_FEED_URL" != https://* ]]; then
     exit 1
 fi
 /usr/libexec/PlistBuddy -c "Add :SelectiveRemotePrereleaseUpdateFeedURL string $PRERELEASE_UPDATE_FEED_URL" "$APP/Contents/Info.plist"
+if [[ -n "$COMMUNITY_UPDATE_PUBLIC_KEY" ]]; then
+    /usr/bin/plutil -insert SelectiveRemoteCommunityUpdatePublicKey -string "$COMMUNITY_UPDATE_PUBLIC_KEY" "$APP/Contents/Info.plist"
+    /usr/bin/plutil -insert SelectiveRemoteCommunityUpdateFeedURL -string "$COMMUNITY_UPDATE_FEED_URL" "$APP/Contents/Info.plist"
+    /usr/bin/plutil -insert SelectiveRemoteCommunityUpdateStorageEpoch -integer "$COMMUNITY_UPDATE_STORAGE_EPOCH" "$APP/Contents/Info.plist"
+    if [[ -n "$COMMUNITY_PRERELEASE_UPDATE_FEED_URL" ]]; then
+        /usr/bin/plutil -insert SelectiveRemoteCommunityPrereleaseUpdateFeedURL -string "$COMMUNITY_PRERELEASE_UPDATE_FEED_URL" "$APP/Contents/Info.plist"
+    fi
+fi
 
 require_nonempty_plist_string() {
     local plist="$1"

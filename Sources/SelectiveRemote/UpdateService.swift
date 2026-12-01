@@ -55,11 +55,13 @@ enum UpdateCheckResult: Equatable, Sendable {
     case upToDate
     case available(SelectiveRemoteUpdateManifest)
     case incompatible(SelectiveRemoteUpdateManifest)
+    case communityAvailable(CommunitySignedUpdate)
     case githubRelease(GitHubUpdateRelease)
 }
 
 enum UpdateServiceError: LocalizedError, Sendable {
     case feedNotConfigured
+    case invalidCommunityConfiguration
     case invalidResponse
 
     var errorDescription: String? {
@@ -68,6 +70,11 @@ enum UpdateServiceError: LocalizedError, Sendable {
             UpdateLocalization.text(
                 ru: "Канал обновлений ещё не настроен. При сборке задайте SELECTIVEREMOTE_UPDATE_FEED_URL.",
                 en: "The update channel is not configured yet. Set SELECTIVEREMOTE_UPDATE_FEED_URL when building the app."
+            )
+        case .invalidCommunityConfiguration:
+            UpdateLocalization.text(
+                ru: "Настройки подписанных обновлений Community некорректны.",
+                en: "Signed Community updates are configured incorrectly."
             )
         case .invalidResponse:
             UpdateLocalization.text(
@@ -180,6 +187,7 @@ enum UpdateService {
         currentBuild: Int,
         currentReleaseVersion: String? = nil,
         currentMacOS: OperatingSystemVersion = ProcessInfo.processInfo.operatingSystemVersion,
+        communityConfiguration: CommunityUpdateConfiguration = .unconfigured,
         load: LoadResponse = { try await URLSession.shared.data(for: $0) }
     ) async throws -> UpdateCheckResult {
         try Task.checkCancellation()
@@ -188,6 +196,22 @@ enum UpdateService {
         let installed = currentReleaseVersion.flatMap(ReleaseVersion.init).flatMap {
             $0.number == installedNumber.number ? $0 : nil
         } ?? installedNumber
+
+        switch communityConfiguration {
+        case let .configured(trust):
+            return try await checkSignedCommunityFeeds(
+                trust: trust,
+                channel: channel,
+                installed: installed,
+                currentBuild: currentBuild,
+                currentMacOS: currentMacOS,
+                load: load
+            )
+        case .invalid:
+            throw UpdateServiceError.invalidCommunityConfiguration
+        case .unconfigured:
+            break
+        }
 
         var officialResult: Result<OfficialUpdate?, Error> = .success(nil)
         if allowsInAppInstallation {
@@ -222,6 +246,51 @@ enum UpdateService {
             return .githubRelease(community.release)
         }
         return try officialResult.get().map { .incompatible($0.manifest) } ?? .upToDate
+    }
+
+    private static func checkSignedCommunityFeeds(
+        trust: CommunityUpdateTrust,
+        channel: UpdateChannel,
+        installed: ReleaseVersion,
+        currentBuild: Int,
+        currentMacOS: OperatingSystemVersion,
+        load: LoadResponse
+    ) async throws -> UpdateCheckResult {
+        var feeds = [(trust.feedURL, UpdateChannel.stable)]
+        if channel == .prerelease, let prereleaseFeedURL = trust.prereleaseFeedURL {
+            feeds.append((prereleaseFeedURL, .prerelease))
+        }
+
+        var latest: (update: CommunitySignedUpdate, version: ReleaseVersion, supported: Bool)?
+        for (url, feedChannel) in feeds {
+            let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+            let (data, response) = try await load(request)
+            try Task.checkCancellation()
+            guard let http = response as? HTTPURLResponse,
+                  let responseURL = http.url,
+                  CommunityUpdateTrust.isSecureURL(responseURL)
+            else { throw UpdateServiceError.invalidResponse }
+            if feedChannel == .prerelease, http.statusCode == 404 { continue }
+            guard (200..<300).contains(http.statusCode) else { throw UpdateServiceError.invalidResponse }
+
+            let update = try trust.verifiedUpdate(from: data, channel: feedChannel)
+            let manifest = update.manifest
+            guard let number = ReleaseVersion(manifest.version), number.channel == .stable,
+                  let version = ReleaseVersion(manifest.displayVersion), version.number == number.number,
+                  version.channel == feedChannel
+            else { throw UpdateServiceError.invalidResponse }
+            guard version >= installed, manifest.build > currentBuild else { continue }
+
+            let supported = isMacOSSupported(minimumVersion: manifest.minimumMacOS, currentVersion: currentMacOS)
+            let isPreferred = latest.map {
+                supported == $0.supported ? version > $0.version : supported
+            } ?? true
+            if isPreferred {
+                latest = (update, version, supported)
+            }
+        }
+        guard let latest else { return .upToDate }
+        return latest.supported ? .communityAvailable(latest.update) : .incompatible(latest.update.manifest)
     }
 
     private static func checkOfficialFeeds(

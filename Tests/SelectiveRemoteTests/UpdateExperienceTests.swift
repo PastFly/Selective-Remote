@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Testing
 @testable import SelectiveRemote
@@ -122,6 +123,66 @@ struct UpdateExperienceTests {
         #expect(model.contains("runningLocalTerminalCount == 0"))
         #expect(model.contains("sftpWorkspace.activeTransferCount == 0 && NSApp?.modalWindow == nil"))
         #expect(model.contains("mountValidatedDMG(downloadedUpdateDMGURL, expected: manifest)"))
+        #expect(model.contains("guard let manifest = availableOfficialUpdate"))
+        #expect(view.contains("model.canInstallAvailableUpdateAndRestart"))
+        #expect(view.contains("model.canOpenDownloadedCommunityUpdate"))
         #expect(view.contains("when there are no active sessions or transfers"))
+    }
+
+    @Test("Opening a signed Community image rechecks its bytes and refuses links")
+    @MainActor
+    func communityImageRechecksTheDownloadedFile() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let image = directory.appendingPathComponent("update.dmg")
+        let link = directory.appendingPathComponent("link.dmg")
+        let data = Data("verified Community test fixture".utf8)
+        let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        let key = Curve25519.Signing.PrivateKey()
+        let feedURL = try #require(URL(string: "https://updates.example.test/stable.json"))
+        let trust = try #require(CommunityUpdateTrust(
+            publicKey: key.publicKey.rawRepresentation,
+            feedURL: feedURL,
+            bundleIdentifier: "local.selectiveremote",
+            storageEpoch: 1
+        ))
+        let payload = try JSONSerialization.data(withJSONObject: [
+            "schemaVersion": 1,
+            "purpose": "selective-remote-community-update",
+            "bundleIdentifier": "local.selectiveremote",
+            "channel": "stable",
+            "version": "0.32.13",
+            "build": 176,
+            "minimumMacOS": "13.0",
+            "downloadURL": "https://updates.example.test/update.dmg",
+            "sha256": digest,
+            "byteCount": data.count,
+            "storageEpoch": 1
+        ])
+        let envelope = try JSONSerialization.data(withJSONObject: [
+            "payload": payload.base64EncodedString(),
+            "signature": key.signature(for: payload).base64EncodedString()
+        ])
+        let update = try trust.verifiedUpdate(from: envelope, channel: .stable)
+
+        try data.write(to: image)
+        try await UpdateInstaller.verifyCommunityImage(image, matching: update)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: image)
+        await #expect(throws: UpdateInstallerError.self) {
+            try await UpdateInstaller.verifyCommunityImage(link, matching: update)
+        }
+
+        var tampered = data
+        tampered[0] ^= 1
+        try tampered.write(to: image)
+        await #expect(throws: UpdateInstallerError.self) {
+            try await UpdateInstaller.verifyCommunityImage(image, matching: update)
+        }
+
+        try data.dropLast().write(to: image)
+        await #expect(throws: UpdateInstallerError.self) {
+            try await UpdateInstaller.verifyCommunityImage(image, matching: update)
+        }
     }
 }

@@ -177,14 +177,16 @@ struct MountedSelectiveRemoteUpdate: Sendable {
 private final class UpdateDownloadOperation: @unchecked Sendable {
     private let sourceURL: URL
     private let destinationURL: URL
+    private let expectedByteCount: Int64?
     private let lock = NSLock()
     private var task: URLSessionDownloadTask?
     private var finished = false
     private var cancelled = false
 
-    init(sourceURL: URL, destinationURL: URL) {
+    init(sourceURL: URL, destinationURL: URL, expectedByteCount: Int64?) {
         self.sourceURL = sourceURL
         self.destinationURL = destinationURL
+        self.expectedByteCount = expectedByteCount
     }
 
     var fractionCompleted: Double {
@@ -198,6 +200,17 @@ private final class UpdateDownloadOperation: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return finished
+    }
+
+    func cancelIfOversized() {
+        guard let expectedByteCount else { return }
+        lock.lock()
+        let downloadTask = task
+        lock.unlock()
+        if let downloadTask, downloadTask.countOfBytesReceived > expectedByteCount
+            || downloadTask.countOfBytesExpectedToReceive > expectedByteCount {
+            downloadTask.cancel()
+        }
     }
 
     func start() async throws -> URL {
@@ -222,6 +235,11 @@ private final class UpdateDownloadOperation: @unchecked Sendable {
                     continuation.resume(throwing: UpdateInstallerError.invalidHTTPResponse)
                     return
                 }
+                if expectedByteCount != nil,
+                   http.url.map(CommunityUpdateTrust.isSecureURL) != true {
+                    continuation.resume(throwing: UpdateInstallerError.invalidHTTPResponse)
+                    return
+                }
                 do {
                     let fileManager = FileManager.default
                     try fileManager.createDirectory(
@@ -231,7 +249,8 @@ private final class UpdateDownloadOperation: @unchecked Sendable {
                     try fileManager.moveItem(at: temporaryURL, to: destinationURL)
                     let values = try destinationURL.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
                     guard values.isRegularFile == true,
-                          (values.fileSize ?? 0) > 1_048_576,
+                          let fileSize = values.fileSize, fileSize > 1_048_576,
+                          expectedByteCount.map({ Int64(fileSize) == $0 }) ?? true,
                           destinationURL.pathExtension.lowercased() == "dmg" else {
                         throw UpdateInstallerError.invalidDownload
                     }
@@ -274,6 +293,7 @@ enum UpdateInstaller {
         from sourceURL: URL,
         destinationURL requestedDestinationURL: URL? = nil,
         publishedSHA256: String? = nil,
+        publishedByteCount: Int64? = nil,
         progress: @escaping @MainActor (Double) -> Void,
         stage: @escaping @MainActor (UpdateDownloadStage) -> Void
     ) async throws -> URL {
@@ -296,7 +316,8 @@ enum UpdateInstaller {
         if let publishedSHA256,
            let attributes = try? destinationURL.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
            attributes.isRegularFile == true, attributes.isSymbolicLink != true,
-           (attributes.fileSize ?? 0) > 1_048_576 {
+           let fileSize = attributes.fileSize, fileSize > 1_048_576,
+           publishedByteCount.map({ Int64(fileSize) == $0 }) ?? true {
             stage(.verifying)
             let cachedChecksum = try await sha256Hex(of: destinationURL)
             try Task.checkCancellation()
@@ -313,11 +334,16 @@ enum UpdateInstaller {
         try files.createDirectory(at: stagingDirectory, withIntermediateDirectories: true)
         defer { try? files.removeItem(at: stagingDirectory) }
         let stagedDMG = stagingDirectory.appendingPathComponent(destinationURL.lastPathComponent)
-        let operation = UpdateDownloadOperation(sourceURL: sourceURL, destinationURL: stagedDMG)
+        let operation = UpdateDownloadOperation(
+            sourceURL: sourceURL,
+            destinationURL: stagedDMG,
+            expectedByteCount: publishedByteCount
+        )
         stage(.downloading)
 
         let progressTask = Task { @MainActor in
             while !Task.isCancelled && !operation.isFinished {
+                operation.cancelIfOversized()
                 progress(min(max(operation.fractionCompleted, 0), 0.98))
                 try? await Task.sleep(for: .milliseconds(150))
             }
@@ -476,6 +502,18 @@ enum UpdateInstaller {
 
     static func revealDMG(_ dmgURL: URL) {
         NSWorkspace.shared.activateFileViewerSelecting([dmgURL])
+    }
+
+    static func verifyCommunityImage(_ image: URL, matching update: CommunitySignedUpdate) async throws {
+        let values = try image.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+        guard image.pathExtension.lowercased() == "dmg",
+              values.isRegularFile == true, values.isSymbolicLink != true,
+              let size = values.fileSize, Int64(size) == update.byteCount,
+              try await sha256Hex(of: image) == update.sha256 else {
+            throw UpdateInstallerError.checksumMismatch
+        }
+        try Task.checkCancellation()
+        try markWebDownload(image, sourceURL: update.manifest.downloadURL)
     }
 
     private static func markWebDownload(_ file: URL, sourceURL: URL) throws {
