@@ -7,7 +7,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2] / 'docs'
 PAGES = [ROOT / 'index.html', ROOT / 'ru' / 'index.html']
-SECTIONS = ['product', 'workspace', 'tools', 'cloud', 'teams', 'security', 'guides', 'about']
+SECTIONS = ['product', 'displays', 'workspace', 'tools', 'cloud', 'teams', 'security', 'guides', 'about']
 RELEASE = 'https://github.com/PastFly/Selective-Remote/releases/latest'
 
 class Tags(HTMLParser):
@@ -28,6 +28,7 @@ class SiteTests(unittest.TestCase):
                 self.assertEqual(html.get('lang'),lang)
                 ids=[a.get('id') for t,a in tags if a.get('id')]
                 self.assertEqual([i for i in ids if i in SECTIONS],SECTIONS)
+                self.assertGreaterEqual(sum(t == 'a' and a.get('href') == '#displays' for t, a in tags), 2)
                 self.assertTrue(any(t=='a' and a.get('href')==other and a.get('hreflang') for t,a in tags))
                 self.assertTrue(any(t=='a' and 'brand' in a.get('class','').split() and a.get('href')==('/Selective-Remote/ru/' if lang=='ru' else '/Selective-Remote/') for t,a in tags))
                 self.assertTrue(any(t=='a' and a.get('href')=='#main' for t,a in tags))
@@ -78,9 +79,12 @@ class SiteTests(unittest.TestCase):
 
     def test_real_capture_assets_are_present_and_distinct(self):
         digests = []
-        for locale in ('en', 'ru'):
-            for name in ('hosts', 'terminal', 'sftp', 'snippets'):
-                path = ROOT / 'images' / f'demo-032-{locale}-{name}.webp'
+        for page in PAGES:
+            captures = [a['src'] for t, a in self.parsed(page).tags
+                        if t == 'img' and Path(a['src']).name.startswith('demo-')]
+            self.assertEqual(len(captures), 6)
+            for name in captures:
+                path = page.parent / name
                 data = path.read_bytes()
                 self.assertGreater(len(data), 20_000, f'{path}: capture is unexpectedly small')
                 self.assertEqual(data[:4], b'RIFF', f'{path}: invalid WebP signature')

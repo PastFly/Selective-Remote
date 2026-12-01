@@ -1,6 +1,12 @@
 # Product capture provenance
 
-The original eight scene images are window-only captures from an isolated copy of the Selective Remote 0.32.0 (163) candidate on macOS. The public download remains v0.31.0. All four views were captured separately in the app's Russian and English modes.
+The `demo-03213-*` assets use the public Selective Remote Community 0.32.13 (176) DMG in an isolated macOS VM. The Hosts views show four synthetic profiles under Demo: Atlas, Boreal, Cedar, and Delta. Their hostnames end in `.example` and the username is `demo`. The app was signed out of Cloud and no connections were opened.
+
+Russian and English screenshots were captured independently. The RDP detail shows two selected extended virtual displays detected by macOS, with a primary display and two surfaces in the Windows layout. The workspace images crop out the VM window chrome. The hero images are downscaled from the workspace captures. The RDP images are crops of the actual settings screen. No interface text was added or redrawn.
+
+## Earlier captures
+
+The original eight scene images are window-only captures from an isolated copy of the Selective Remote 0.32.0 (163) candidate on macOS. All four views were captured separately in the app's Russian and English modes.
 
 The capture profile contains four synthetic hosts with reserved `.example` names and the test username `demo`. The SFTP source contains only test files under a temporary demo directory. No real Personal Vault or Team Vault data, credentials, corporate addresses, or production connections were used.
 
