@@ -1,5 +1,5 @@
 (() => {
-  const sections = new Set(['product', 'workspace', 'tools', 'cloud', 'teams', 'security', 'guides', 'about']);
+  const sections = new Set(['product', 'workspace', 'displays', 'tools', 'cloud', 'teams', 'security', 'guides', 'about']);
   document.querySelectorAll('a[hreflang]').forEach(link => {
     const base = link.getAttribute('href');
     link.addEventListener('click', () => {
