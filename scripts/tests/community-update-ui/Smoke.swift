@@ -61,6 +61,17 @@ final class OpenDMGSmoke: XCTestCase {
         let updatesLabel = NSPredicate(format: "label IN %@", ["Updates", "Обновления"])
         let openDMG = app.buttons.matching(openLabel).firstMatch
         if !openDMG.exists {
+            let indicatorLabel = NSPredicate(format: "label IN %@", [
+                "Update \(candidateVersion)", "Обновление \(candidateVersion)",
+                "Update \(candidateVersion) is available", "Доступно обновление \(candidateVersion)"
+            ])
+            let indicator = app.buttons.matching(indicatorLabel).firstMatch
+            if indicator.waitForExistence(timeout: 4), indicator.isHittable {
+                indicator.click()
+                _ = openDMG.waitForExistence(timeout: 3)
+            }
+        }
+        if !openDMG.exists {
             app.typeKey(",", modifierFlags: .command)
             let controls = app.descendants(matching: .any).matching(updatesLabel)
             let settingsDeadline = Date().addingTimeInterval(6)
@@ -75,11 +86,13 @@ final class OpenDMGSmoke: XCTestCase {
                 Thread.sleep(forTimeInterval: 0.25)
             }
         }
-        let updateWindow = app.windows.matching(updatesLabel).firstMatch
-        let scroll = updateWindow.scrollViews.firstMatch
-        if scroll.exists, scroll.isHittable {
-            for _ in 0..<4 where !openDMG.isHittable {
-                scroll.scroll(byDeltaX: 0, deltaY: -280)
+        if !openDMG.isHittable {
+            let updateWindow = app.windows.matching(updatesLabel).firstMatch
+            let scroll = (updateWindow.exists ? updateWindow : app.windows.firstMatch).scrollViews.firstMatch
+            if scroll.exists, scroll.isHittable {
+                for _ in 0..<4 where !openDMG.isHittable {
+                    scroll.scroll(byDeltaX: 0, deltaY: -280)
+                }
             }
         }
         XCTAssertTrue(openDMG.waitForExistence(timeout: 8), "Open DMG control was not on the active update surface")

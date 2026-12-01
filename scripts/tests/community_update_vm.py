@@ -117,6 +117,7 @@ def enable_updates(download_directory):
         "-string", download_directory)
     for preference in ("autoCheck.v1", "autoDownload.v1", "community.autoInstall.v1"):
         run("/usr/bin/defaults", "write", BUNDLE_ID, "SelectiveRemote.update." + preference, "-bool", "true")
+    run("/usr/bin/defaults", "write", BUNDLE_ID, "SelectiveRemote.settings.selected-tab.v1", "-string", "updates")
 
 
 @contextmanager
@@ -487,11 +488,11 @@ def mounted_download(package):
     return None
 
 
-def press_open_dmg(parent, app, package, previous_build):
+def press_open_dmg(parent, app, package, previous_build, candidate_version):
     gui = parent / "gui"
     shutil.copytree(ROOT / "scripts/tests/community-update-ui", gui)
     try:
-        result = subprocess.run([gui / "run.sh", "test", app, package, str(previous_build)],
+        result = subprocess.run([gui / "run.sh", "test", app, package, str(previous_build), candidate_version],
                                 capture_output=True, timeout=240, check=False)
         if result.returncode == 0:
             volume = wait_until(lambda: mounted_download(package),
@@ -664,7 +665,7 @@ def verify_manual_fallback(root, assets, served, baseline, candidate, manifest, 
              original_executable_preserved=True, verified_dmg_retained=downloaded_and_verified,
              automatic_trial_started=False, cloud_revision_applied=2, cloud_applying_build=previous_build,
              profiles_preserved=True, **evidence)
-        volume = press_open_dmg(parent, app, downloaded_package, previous_build)
+        volume = press_open_dmg(parent, app, downloaded_package, previous_build, expected_package["version"])
         verify_stock_replacement(helper, app, downloaded_package, expected_package["downloadURL"],
                                  target_build, volume, cloud)
     finally:
