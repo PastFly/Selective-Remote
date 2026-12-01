@@ -1,0 +1,23 @@
+// !$*UTF8*$!
+{
+ archiveVersion = 1;
+ classes = {};
+ objectVersion = 56;
+ objects = {
+  100000000000000000000001 = { isa = PBXProject; attributes = { LastUpgradeCheck = 1620; }; buildConfigurationList = 100000000000000000000002; compatibilityVersion = "Xcode 14.0"; developmentRegion = en; hasScannedForEncodings = 0; knownRegions = (en, Base); mainGroup = 100000000000000000000003; productRefGroup = 100000000000000000000004; projectDirPath = ""; projectRoot = ""; targets = (100000000000000000000005); };
+  100000000000000000000002 = { isa = XCConfigurationList; buildConfigurations = (100000000000000000000006); defaultConfigurationIsVisible = 0; defaultConfigurationName = Debug; };
+  100000000000000000000003 = { isa = PBXGroup; children = (100000000000000000000007, 100000000000000000000008, 100000000000000000000004); sourceTree = "<group>"; };
+  100000000000000000000004 = { isa = PBXGroup; children = (100000000000000000000009); name = Products; sourceTree = "<group>"; };
+  100000000000000000000005 = { isa = PBXNativeTarget; buildConfigurationList = 10000000000000000000000A; buildPhases = (10000000000000000000000B); buildRules = (); dependencies = (); name = SmokeUITests; productName = SmokeUITests; productReference = 100000000000000000000009; productType = "com.apple.product-type.bundle.ui-testing"; };
+  100000000000000000000006 = { isa = XCBuildConfiguration; name = Debug; buildSettings = { MACOSX_DEPLOYMENT_TARGET = 15.0; SDKROOT = macosx; SWIFT_VERSION = 5.0; }; };
+  100000000000000000000007 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Smoke.swift"; sourceTree = "<group>"; };
+  100000000000000000000008 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Inputs.swift"; sourceTree = "<group>"; };
+  100000000000000000000009 = { isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = SmokeUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+  10000000000000000000000A = { isa = XCConfigurationList; buildConfigurations = (10000000000000000000000C); defaultConfigurationIsVisible = 0; defaultConfigurationName = Debug; };
+  10000000000000000000000B = { isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (10000000000000000000000D, 10000000000000000000000E); runOnlyForDeploymentPostprocessing = 0; };
+  10000000000000000000000C = { isa = XCBuildConfiguration; name = Debug; buildSettings = { CODE_SIGN_IDENTITY = "-"; CODE_SIGN_STYLE = Manual; GENERATE_INFOPLIST_FILE = YES; PRODUCT_BUNDLE_IDENTIFIER = org.pastfly.disposable.open-dmg-uitests; PRODUCT_NAME = "$(TARGET_NAME)"; }; };
+  10000000000000000000000D = { isa = PBXBuildFile; fileRef = 100000000000000000000007; };
+  10000000000000000000000E = { isa = PBXBuildFile; fileRef = 100000000000000000000008; };
+ };
+ rootObject = 100000000000000000000001;
+}

@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import plistlib
 import secrets
+import shutil
 import signal
 import ssl
 import subprocess
@@ -30,6 +31,7 @@ CLOUD_ENDPOINT_KEY = "SelectiveRemote.cloud.endpoint.v1"
 CLOUD_DEVICE_KEY = "SelectiveRemote.cloud.device-id.v1"
 CLOUD_REVISION_KEY = "SelectiveRemote.cloud.personal-vault-sync-revision.v1"
 CLOUD_SENTINEL = "TEST-ONLY-UPDATED-PERSONAL-VAULT"
+REPLACEMENT_SENTINEL = "TEST-ONLY-REPLACEMENT-PERSONAL-VAULT"
 TRIAL_PREFIX = ".selective-remote-community-update."
 MANUAL_POLICY_EVENT = "macOS policy requires manual Community installation"
 ROOT = Path(__file__).resolve().parents[2]
@@ -173,7 +175,7 @@ class PersonalVaultFixture:
         self.data = json.loads(run("node", "--input-type=module", "-e", """
           import {createHash, randomUUID} from "node:crypto";
           import {pathToFileURL} from "node:url";
-          const [modulePath, recordID, title] = process.argv.slice(1);
+          const [modulePath, recordID, title, replacementTitle] = process.argv.slice(1);
           const {generateVaultKey, wrapVaultKey, encryptVaultPayload} = await import(pathToFileURL(modulePath));
           const vaultKey = await generateVaultKey();
           const wrappedKey = await wrapVaultKey(vaultKey, randomUUID() + randomUUID());
@@ -181,10 +183,13 @@ class PersonalVaultFixture:
           const id = randomUUID();
           const updatedAt = new Date().toISOString();
           const initial = {records: [], schemaVersion: 1, tombstones: []};
-          const changed = {...initial, records: [{
-            id: recordID, type: "host", version: {[randomUUID()]: 1}, modifiedAt: updatedAt,
-            data: {address, title, connectionType: "ssh"}
-          }]};
+          const actor = randomUUID();
+          function versioned(title, version) {
+            return {...initial, records: [{
+              id: recordID, type: "host", version: {[actor]: version}, modifiedAt: updatedAt,
+              data: {address, title, connectionType: "ssh"}
+            }]};
+          }
           async function frame(payload, revision) {
             const {baseRevision, ...wire} = await encryptVaultPayload({
               vaultKey, payload, baseRevision: revision - 1, wrappedKey
@@ -197,13 +202,14 @@ class PersonalVaultFixture:
             documentHash: createHash("sha256").update(JSON.stringify(initial)).digest("base64")
           };
           process.stdout.write(JSON.stringify({
-            material, baseline: await frame(initial, 1), updated: await frame(changed, 2)
+            material, baseline: await frame(initial, 1), updated: await frame(versioned(title, 1), 2),
+            replacement: await frame(versioned(replacementTitle, 2), 3)
           }));
-        """, ROOT / "cloud/public/vault-crypto.js", self.record_id, CLOUD_SENTINEL,
+        """, ROOT / "cloud/public/vault-crypto.js", self.record_id, CLOUD_SENTINEL, REPLACEMENT_SENTINEL,
             capture_output=True, timeout=30).stdout)
         self.active = False
         self.current_revision = 1
-        self.reads = {1: 0, 2: 0}
+        self.reads = {1: 0, 2: 0, 3: 0}
         self.history_reads = 0
         self.unexpected_mutations = 0
 
@@ -228,7 +234,7 @@ class PersonalVaultFixture:
 
     def advance(self):
         with self.lock:
-            self.current_revision = 2
+            self.current_revision += 1
 
     def close(self):
         with self.lock:
@@ -239,6 +245,7 @@ class PersonalVaultFixture:
             return {
                 "baseline_authenticated_read": self.reads[1] > 0,
                 "updated_authenticated_read": self.reads[2] > 0,
+                "replacement_authenticated_read": self.reads[3] > 0,
                 "authenticated_history_read": self.history_reads > 0,
                 "unexpected_cloud_mutations": self.unexpected_mutations,
             }
@@ -253,21 +260,25 @@ class PersonalVaultFixture:
                 return 405, {}
             if path == "/v1/meta":
                 return 200, {"apiVersion": 1, "vaultSchemaVersion": 1, "registrationEnabled": False}
-            if path not in {"/v1/vault", "/v1/vault/revisions/1"}:
+            history = {
+                "/v1/vault/revisions/1": "baseline",
+                "/v1/vault/revisions/2": "updated",
+            }
+            if path != "/v1/vault" and path not in history:
                 return 404, {}
             if not secrets.compare_digest(authorization or "", "Bearer " + self.token):
                 return 401, {}
-            if path == "/v1/vault/revisions/1":
+            if path in history:
                 self.history_reads += 1
-                return 200, self.data["baseline"]
+                return 200, self.data[history[path]]
             self.reads[self.current_revision] += 1
-            return 200, self.data["baseline" if self.current_revision == 1 else "updated"]
+            return 200, self.data[("baseline", "updated", "replacement")[self.current_revision - 1]]
 
-    def applied(self):
+    def applied(self, revision=2, title=CLOUD_SENTINEL):
         values = preferences()
         profiles = json.loads(values.get(CURRENT_PROFILE_KEY, b"[]"))
-        return values.get(CLOUD_REVISION_KEY) == 2 and any(
-            profile.get("id", "").lower() == self.record_id and profile.get("friendlyName") == CLOUD_SENTINEL
+        return values.get(CLOUD_REVISION_KEY) == revision and any(
+            profile.get("id", "").lower() == self.record_id and profile.get("friendlyName") == title
             for profile in profiles
         )
 
@@ -466,8 +477,102 @@ def update_log_entries():
     ).stdout.splitlines()
 
 
+def mounted_download(package):
+    output = run("/usr/bin/hdiutil", "info", "-plist", capture_output=True, timeout=15).stdout
+    for image in plistlib.loads(output).get("images", []):
+        image_path = image.get("image-path")
+        if image_path and Path(image_path).resolve() == package.resolve():
+            return next((Path(entity["mount-point"]) for entity in image.get("system-entities", [])
+                         if "mount-point" in entity), None)
+    return None
+
+
+def press_open_dmg(parent, app, package, previous_build):
+    gui = parent / "gui"
+    shutil.copytree(ROOT / "scripts/tests/community-update-ui", gui)
+    try:
+        result = subprocess.run([gui / "run.sh", "test", app, package, str(previous_build)],
+                                capture_output=True, timeout=240, check=False)
+        if result.returncode == 0:
+            volume = wait_until(lambda: mounted_download(package),
+                                "Open DMG did not mount the downloaded image", timeout=20)
+            emit(event="manual_open_dmg", outcome="opened_by_app_button")
+            return volume
+        blocker = {
+            67: "desktop_accessibility_not_authorized",
+            68: "open_dmg_control_unavailable",
+            69: "xcuitest_could_not_attach_to_running_app",
+            70: "gui_action_not_verified",
+            71: "xcuitest_build_failed",
+        }.get(result.returncode, "xcuitest_probe_failed")
+    except (subprocess.TimeoutExpired, RuntimeError) as error:
+        blocker = public_error(error)
+    emit(event="manual_open_dmg", outcome="unverified", reason=blocker)
+    return mounted_download(package)
+
+
+def verify_stock_replacement(helper, app, package, download_url, target_build, volume, cloud):
+    parent = app.parent
+    replacement = parent / "replacement" / app.name
+    replacement.parent.mkdir()
+    if volume is None:
+        with mounted(package, parent / "replacement-mount") as source:
+            run("/usr/bin/ditto", source, replacement)
+    else:
+        try:
+            run("/usr/bin/ditto", volume / app.name, replacement)
+        finally:
+            run("/usr/bin/hdiutil", "detach", volume, stdout=subprocess.DEVNULL, timeout=30)
+    if int(app_info(replacement)["CFBundleVersion"]) != target_build:
+        raise RuntimeError("copied replacement build does not match the verified DMG")
+    run(helper, replacement, download_url, capture_output=True, timeout=15)
+    run("/usr/bin/xattr", "-p", "com.apple.quarantine", replacement, stdout=subprocess.DEVNULL)
+    run("/usr/bin/codesign", "--verify", "--deep", "--strict", replacement)
+
+    stop_app(app)
+    backup = parent / "previous-build"
+    app.rename(backup)
+    try:
+        replacement.rename(app)
+        policy = subprocess.run(["/usr/sbin/spctl", "--assess", "--type", "execute", app],
+                                capture_output=True, check=False, timeout=30)
+        cloud.advance()
+        try:
+            launch = subprocess.run(["/usr/bin/open", "-n", app], capture_output=True, check=False, timeout=20)
+            launch_status = launch.returncode
+        except subprocess.TimeoutExpired:
+            launch_status = None
+        try:
+            wait_until(lambda: exact_processes(app), "replacement did not start at the installed path",
+                       timeout=15)
+        except RuntimeError:
+            emit(event="stock_replacement_launch", outcome="installed_path_launch_not_observed",
+                 build=target_build, launchservices_exit=launch_status, gatekeeper_assessment_exit=policy.returncode,
+                 keychain_exercised=False)
+            return
+        emit(event="stock_replacement_launch", outcome="started", build=target_build,
+             launchservices_exit=launch_status, gatekeeper_assessment_exit=policy.returncode)
+        try:
+            wait_until(lambda: exact_processes(app) and cloud.applied(3, REPLACEMENT_SENTINEL),
+                       "replacement did not apply Personal Vault r3", timeout=40)
+        except RuntimeError:
+            emit(event="replacement_keychain_vault", outcome="unverified", build=target_build,
+                 authenticated_read=cloud.evidence()["replacement_authenticated_read"])
+            return
+        evidence = cloud.evidence()
+        if not evidence["replacement_authenticated_read"] or evidence["unexpected_cloud_mutations"]:
+            raise RuntimeError("replacement did not preserve the synthetic Vault session")
+        emit(event="replacement_keychain_vault", outcome="existing_session_read_and_applied",
+             build=target_build, revision=3, authenticated_read=True)
+    finally:
+        stop_app(app)
+        if app.exists():
+            app.rename(replacement)
+        backup.rename(app)
+
+
 def verify_manual_fallback(root, assets, served, baseline, candidate, manifest, previous_build, target_build,
-                           keychain, origin, cloud):
+                           keychain, origin, cloud, helper):
     parent = root / "manual-fallback"
     parent.mkdir()
     app = parent / "Selective Remote.app"
@@ -559,6 +664,9 @@ def verify_manual_fallback(root, assets, served, baseline, candidate, manifest, 
              original_executable_preserved=True, verified_dmg_retained=downloaded_and_verified,
              automatic_trial_started=False, cloud_revision_applied=2, cloud_applying_build=previous_build,
              profiles_preserved=True, **evidence)
+        volume = press_open_dmg(parent, app, downloaded_package, previous_build)
+        verify_stock_replacement(helper, app, downloaded_package, expected_package["downloadURL"],
+                                 target_build, volume, cloud)
     finally:
         stop_app(app)
         cloud.close()
@@ -585,6 +693,8 @@ def main():
         key = root / "update-test-private.pem"
         public_key = generate_update_key(key)
         cloud = PersonalVaultFixture()
+        helper = root / "community-update-quarantine"
+        run("xcrun", "swiftc", ROOT / "scripts/tests/community_update_quarantine.swift", "-o", helper)
         emit(event="fixture_setup_started")
         with https_fixture(root, assets, cloud) as (origin, served):
             emit(event="fixture_setup_passed")
@@ -600,7 +710,7 @@ def main():
                 with fixture_keychain(case_keychain_directory) as keychain:
                     verify_manual_fallback(
                         root, assets, served, baseline, candidate, manifest, old_build, next_build,
-                        keychain, origin, cloud
+                        keychain, origin, cloud, helper
                     )
             except Exception:
                 try:

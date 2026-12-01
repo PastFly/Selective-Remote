@@ -5,6 +5,8 @@ on:
     paths:
       - '.github/workflows/community-update-vm.yml'
       - 'scripts/tests/community_update_vm.py'
+      - 'scripts/tests/community-update-ui/**'
+      - 'scripts/tests/community_update_quarantine.swift'
       - 'scripts/build_app.sh'
       - 'scripts/sign_community_update.mjs'
       - 'Sources/SelectiveRemote/*Update*.swift'
@@ -30,7 +32,7 @@ jobs:
           persist-credentials: false
       - name: Install build dependencies
         run: brew install freerdp sdl3
-      - name: Test manual fallback with normal macOS policy
+      - name: Check manual fallback and stock candidate launch
         run: python3 scripts/tests/community_update_vm.py
       - name: Retain sanitized acceptance receipts
         if: always()
