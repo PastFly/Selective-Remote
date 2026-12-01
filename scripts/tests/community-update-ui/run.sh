@@ -2,8 +2,8 @@
 set -euo pipefail
 umask 077
 cd "$(dirname "$0")"
-if [[ $# != 5 ]]; then
-    echo "Usage: run.sh build-for-testing|test /absolute/App.app /absolute/candidate.dmg build candidate_version" >&2
+if [[ $# != 6 ]]; then
+    echo "Usage: run.sh build-for-testing|test /absolute/App.app /absolute/candidate.dmg build candidate_version language" >&2
     exit 64
 fi
 action=$1
@@ -12,16 +12,17 @@ if [[ "$action" == test && "${RUNNER_ENVIRONMENT:-}" != github-hosted ]]; then
     echo "The GUI test requires a disposable hosted VM" >&2
     exit 66
 fi
-python3 - "$2" "$3" "$4" "$5" <<'PY'
+python3 - "$2" "$3" "$4" "$5" "$6" <<'PY'
 import json
 import re
 import sys
 from pathlib import Path
-app, dmg, build, version = sys.argv[1:]
+app, dmg, build, version, language = sys.argv[1:]
 if not (Path(app).is_absolute() and app.endswith(".app")
         and Path(dmg).is_absolute() and dmg.endswith(".dmg")
         and re.fullmatch(r"[0-9]+", build)
         and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-beta\.[1-9][0-9]*)?", version)
+        and language in {"russian", "english"}
         and all(value.isprintable() for value in (app, dmg))):
     raise SystemExit("invalid fixture inputs")
 lines = [
@@ -29,6 +30,7 @@ lines = [
     "let expectedDMGPath = " + json.dumps(dmg, ensure_ascii=False),
     "let expectedBuild = " + json.dumps(build, ensure_ascii=False),
     "let candidateVersion = " + json.dumps(version, ensure_ascii=False),
+    "let expectedOpenDMGLabel = " + json.dumps("Открыть DMG" if language == "russian" else "Open DMG", ensure_ascii=False),
 ]
 Path("Inputs.swift").write_text("\n".join(lines) + "\n")
 PY

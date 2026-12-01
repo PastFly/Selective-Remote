@@ -476,10 +476,10 @@ def mounted_download(package):
     return None
 
 
-def press_open_dmg(parent, app, package, previous_build, candidate_version):
+def press_open_dmg(parent, app, package, previous_build, candidate_version, language):
     gui = parent / "gui"
     shutil.copytree(ROOT / "scripts/tests/community-update-ui", gui)
-    result = subprocess.run([gui / "run.sh", "test", app, package, str(previous_build), candidate_version],
+    result = subprocess.run([gui / "run.sh", "test", app, package, str(previous_build), candidate_version, language],
                             capture_output=True, timeout=240, check=False)
     if result.returncode == 0:
         wait_until(lambda: mounted_download(package), "Open DMG did not mount the downloaded image", timeout=20)
@@ -523,6 +523,10 @@ def verify_channel(root, assets, served, baseline, candidates, previous_build, k
         stop_app(app)
 
         enable_updates(download_directory, channel)
+        language, theme = ("russian", "dark") if channel == "stable" else ("english", "light")
+        for key, value in (("SelectiveRemote.applicationLanguage.v1", language),
+                           ("SelectiveRemote.appearance.theme.v1", theme)):
+            run("/usr/bin/defaults", "write", BUNDLE_ID, key, "-string", value)
         # Suppress the already-seen notice to exercise the update control itself.
         run("/usr/bin/defaults", "write", BUNDLE_ID, "SelectiveRemote.update.lastSeenVersion.v1",
             "-string", candidate_version)
@@ -555,10 +559,11 @@ def verify_channel(root, assets, served, baseline, candidates, previous_build, k
              version=candidate_version, build=manifest["build"], verified_dmg_retained=True,
              quarantine_preserved=True)
 
-        press_open_dmg(parent, app, downloaded_package, previous_build, candidate_version)
+        press_open_dmg(parent, app, downloaded_package, previous_build, candidate_version, language)
         unchanged_app()
         emit(event="manual_open_dmg", channel=channel, outcome="opened_by_app_button",
-             version=candidate_version, same_pid=True, in_app_install_offered=False)
+             version=candidate_version, language=language, configured_theme=theme,
+             same_pid=True, in_app_install_offered=False)
 
         cloud.publish_update()
         wait_until(lambda: unchanged_app() and cloud.applied(),

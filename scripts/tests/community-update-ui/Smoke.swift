@@ -57,7 +57,7 @@ final class OpenDMGSmoke: XCTestCase {
         app.activate()
         XCTAssertTrue(runningAt(appURL, identifier: identifier).first?.processIdentifier == processID, "activation changed the fixture process")
 
-        let openLabel = NSPredicate(format: "label IN %@", ["Open DMG", "Открыть DMG"])
+        let openLabel = NSPredicate(format: "label == %@", expectedOpenDMGLabel)
         let updatesLabel = NSPredicate(format: "label IN %@", ["Updates", "Обновления"])
         let openDMG = app.buttons.matching(openLabel).firstMatch
         if !openDMG.exists {
