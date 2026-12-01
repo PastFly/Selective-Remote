@@ -5130,6 +5130,8 @@ export async function initializeCloudAccount({
   const form = documentValue.querySelector("#cloud-login-form");
   const registrationForm = documentValue.querySelector("#cloud-registration-form");
   const recoveryFormAccount = documentValue.querySelector("#cloud-recovery-form");
+  const loginPanel = documentValue.querySelector("#cloud-login-panel");
+  const registrationPanel = documentValue.querySelector("#cloud-registration-panel");
   const loginTab = documentValue.querySelector("#cloud-login-tab");
   const registrationTab = documentValue.querySelector("#cloud-register-tab");
   const tabs = documentValue.querySelector(".auth-tabs");
@@ -5461,12 +5463,17 @@ export async function initializeCloudAccount({
   let startupCompatibilityMessage = null;
   function setAuthMode(mode) {
     const registrationAvailable = metadata?.registrationEnabled === true || Boolean(initialTeamInvitationToken);
+    const registrationSelected = mode === "registration";
+    loginPanel.hidden = registrationSelected;
+    registrationPanel.hidden = !registrationSelected;
     form.hidden = mode !== "login";
-    registrationForm.hidden = mode !== "registration";
+    registrationForm.hidden = !registrationSelected;
     recoveryFormAccount.hidden = mode !== "recovery";
     registrationSuccess.hidden = true;
-    loginTab.setAttribute("aria-selected", String(mode === "login"));
-    registrationTab.setAttribute("aria-selected", String(mode === "registration"));
+    loginTab.setAttribute("aria-selected", String(!registrationSelected));
+    registrationTab.setAttribute("aria-selected", String(registrationSelected));
+    loginTab.tabIndex = registrationSelected ? -1 : 0;
+    registrationTab.tabIndex = registrationSelected ? 0 : -1;
     for (const control of registrationForm.querySelectorAll("input, button")) {
       control.disabled = mode === "registration" && !registrationAvailable;
     }
@@ -5556,9 +5563,31 @@ export async function initializeCloudAccount({
 
   loginTab.addEventListener("click", () => setAuthMode("login"));
   registrationTab.addEventListener("click", () => setAuthMode("registration"));
-  showRecovery.addEventListener("click", () => setAuthMode("recovery"));
-  hideRecovery.addEventListener("click", () => setAuthMode("login"));
-  registrationDone.addEventListener("click", () => setAuthMode("login"));
+  tabs.addEventListener("keydown", (event) => {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    if (event.target !== loginTab && event.target !== registrationTab) return;
+    let nextTab;
+    switch (event.key) {
+    case "Home": nextTab = loginTab; break;
+    case "End": nextTab = registrationTab; break;
+    case "ArrowLeft":
+    case "ArrowRight": nextTab = event.target === loginTab ? registrationTab : loginTab; break;
+    default: return;
+    }
+    event.preventDefault();
+    nextTab.click();
+    nextTab.focus();
+  });
+  showRecovery.addEventListener("click", () => {
+    setAuthMode("recovery");
+    recoveryFormAccount.elements.email.focus();
+  });
+  function focusLoginForm() {
+    setAuthMode("login");
+    form.elements.email.focus();
+  }
+  hideRecovery.addEventListener("click", focusLoginForm);
+  registrationDone.addEventListener("click", focusLoginForm);
 
   registrationForm.addEventListener("submit", async (event) => {
     event.preventDefault();

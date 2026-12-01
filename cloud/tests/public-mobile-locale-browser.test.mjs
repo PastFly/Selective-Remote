@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {readFile} from 'node:fs/promises';
+import {mkdir, readFile} from 'node:fs/promises';
 import {pathToFileURL} from 'node:url';
+import {basename, extname, join} from 'node:path';
 
 test('mobile public menu switches RU/EN in both themes without losing the page',
  {skip:!process.env.PLAYWRIGHT_MODULE||!process.env.CHROMIUM_PATH,timeout:30000},async()=>{
@@ -34,3 +35,133 @@ test('mobile public menu switches RU/EN in both themes without losing the page',
    }finally{await desktop.close();}
   }finally{await browser.close();}
  });
+
+
+test("public account actions fit the header and support keyboard navigation and recovery", {
+  skip: !process.env.PLAYWRIGHT_MODULE || !process.env.CHROMIUM_PATH,
+  timeout: 45000,
+}, async () => {
+  const { chromium } = await import(pathToFileURL(process.env.PLAYWRIGHT_MODULE));
+  const origin = "https://cloud-account-fixture.invalid";
+  const types = { ".html": "text/html", ".css": "text/css", ".js": "text/javascript" };
+  const screenshotDir = process.env.SR_UX_SCREENSHOTS_DIR;
+  if (screenshotDir) await mkdir(screenshotDir, { recursive: true });
+  const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_PATH, args: ["--no-sandbox"] });
+  try {
+    for (const [width, theme, locale] of [
+      [320, "light", "ru"], [560, "graphite", "en"], [561, "light", "ru"], [768, "graphite", "ru"],
+      [880, "light", "en"], [881, "graphite", "en"], [1440, "light", "en"],
+    ]) {
+      const page = await browser.newPage({ viewport: { width, height: 900 } });
+      const errors = [];
+      const recoveryRequests = [];
+      page.on("pageerror", error => errors.push(error.message));
+      try {
+        await page.route("**/*", async route => {
+          const url = new URL(route.request().url());
+          if (url.origin !== origin) return route.abort();
+          if (url.pathname === "/v1/auth/request-password-reset") {
+            recoveryRequests.push({ method: route.request().method(), body: route.request().postDataJSON() });
+            return route.fulfill({ status: 202, json: { accepted: true } });
+          }
+          if (url.pathname === "/v1/me") return route.fulfill({ status: 401, json: {} });
+          const file = url.pathname === "/" ? "index.html" : basename(url.pathname);
+          const type = types[extname(file)];
+          if (!type) return route.fulfill({ status: 404 });
+          let body = await readFile(new URL(`../public/${file}`, import.meta.url), "utf8");
+          if (file === "index.html") body = body.replace(/\s*<script type="module" src="\/app\.js[^"]*"><\/script>/u, "");
+          if (file === "app.js") body = body.slice(0, body.lastIndexOf('\nif (typeof document !== "undefined") {'));
+          await route.fulfill({ contentType: type, body });
+        });
+        await page.goto(origin);
+        await page.evaluate(async ({ locale, theme }) => {
+          document.documentElement.classList.remove("app-booting");
+          document.documentElement.dataset.theme = theme;
+          window.SelectiveRemoteI18n.setLocale(locale);
+          const { initializeCloudAccount, initializeLocalVault, initializePortalNavigation } = await import("/app.js");
+          const vaultUI = await initializeLocalVault();
+          const account = await initializeCloudAccount({ vaultUI, metadata: { registrationEnabled: true } });
+          const nav = initializePortalNavigation({ vaultUI, showAuthMode: account.showAuth });
+          nav.sessionChanged(account.client.session());
+        }, { locale, theme });
+
+        const signIn = page.locator('#public-actions [data-open-auth="login"]');
+        const signUp = page.locator('#public-actions [data-open-auth="registration"]');
+        for (const action of [signIn, signUp]) {
+          assert.equal(await action.isVisible(), true, `both account actions must be visible at ${width}px`);
+          const box = await action.boundingBox();
+          assert.ok(box.x >= 0 && box.x + box.width <= width, `account action must fit at ${width}px`);
+          const height = await action.evaluate(element => element.offsetHeight);
+          assert.ok(height >= 44, `account action touch target is ${height}px at ${width}px`);
+        }
+        if (width > 560 && width <= 880) {
+          const navBox = await page.locator(".site-nav").boundingBox();
+          assert.ok((await signIn.boundingBox()).y < navBox.y, `account actions must sit above section links at ${width}px`);
+        }
+        assert.match(await signIn.innerText(), locale === "en" ? /Sign in/iu : /Войти/u);
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), true);
+
+        if (screenshotDir && width === 768) {
+          await page.locator("#site-brand").screenshot({ path: join(screenshotDir, "public-header-768-ru-graphite.png") });
+        }
+        await signIn.click();
+        assert.equal(new URL(page.url()).pathname, "/login");
+        const login = page.locator("#cloud-login-tab");
+        const register = page.locator("#cloud-register-tab");
+        const active = element => element.evaluate(node => node === document.activeElement);
+        const loginForm = page.locator("#cloud-login-form");
+        const registrationForm = page.locator("#cloud-registration-form");
+        const recoveryForm = page.locator("#cloud-recovery-form");
+        assert.equal(await login.getAttribute("aria-selected"), "true");
+        assert.equal(await active(loginForm.locator("#cloud-email")), true);
+        await page.keyboard.press("Shift+Tab");
+        assert.equal(await active(login), true, "only the selected tab must be in the tab order");
+        await page.keyboard.press("ArrowRight");
+        assert.equal(await active(register), true);
+        assert.equal(await register.getAttribute("aria-selected"), "true");
+        assert.equal(await register.evaluate(node => getComputedStyle(node).outlineStyle), "solid");
+        if (screenshotDir && width === 320) {
+          await page.locator("#cloud-account").screenshot({ path: join(screenshotDir, "public-account-320-ru-light.png") });
+        }
+        assert.equal(await login.getAttribute("tabindex"), "-1");
+        assert.equal(await loginForm.isHidden(), true);
+        assert.equal(await registrationForm.isVisible(), true);
+        assert.equal(await registrationForm.locator('button[type="submit"]').isEnabled(), true);
+        await page.keyboard.press("Tab");
+        assert.equal(await active(registrationForm.locator("#cloud-registration-name")), true);
+        await page.keyboard.press("Shift+Tab");
+        await page.keyboard.press("ArrowRight");
+        assert.equal(await active(login), true, "ArrowRight wraps to the first tab");
+        await page.keyboard.press("ArrowLeft");
+        assert.equal(await active(register), true, "ArrowLeft wraps to the last tab");
+        await page.keyboard.press("Home");
+        assert.equal(await active(login), true);
+        await page.keyboard.press("End");
+        assert.equal(await active(register), true);
+        for (const tab of [login, register]) {
+          const panel = page.locator(`#${await tab.getAttribute("aria-controls")}`);
+          assert.equal(await panel.getAttribute("role"), "tabpanel");
+          assert.equal(await panel.getAttribute("aria-labelledby"), await tab.getAttribute("id"));
+        }
+        await page.keyboard.press("ArrowLeft");
+        await page.locator("#cloud-show-recovery").click();
+        assert.equal(await login.getAttribute("aria-selected"), "true");
+        assert.equal(await recoveryForm.isVisible(), true);
+        const recoveryEmail = recoveryForm.locator("#cloud-recovery-email");
+        assert.equal(await active(recoveryEmail), true);
+        await recoveryEmail.fill("test-only-codex@example.test");
+        await recoveryForm.locator('button[type="submit"]').click();
+        await page.locator("#cloud-account-message.success").waitFor();
+        assert.deepEqual(recoveryRequests, [{ method: "POST", body: { email: "test-only-codex@example.test" } }]);
+        await page.locator("#cloud-hide-recovery").click();
+        assert.equal(await active(loginForm.locator("#cloud-email")), true);
+        assert.equal(await recoveryForm.isHidden(), true);
+        await page.locator("#cloud-auth-back").click();
+        await signUp.click();
+        assert.equal(await register.getAttribute("aria-selected"), "true");
+        assert.equal(await active(registrationForm.locator("#cloud-registration-name")), true);
+        assert.deepEqual(errors, []);
+      } finally { await page.close(); }
+    }
+  } finally { await browser.close(); }
+});

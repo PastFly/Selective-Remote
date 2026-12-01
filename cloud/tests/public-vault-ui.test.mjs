@@ -549,7 +549,7 @@ test("startup on a legacy server explains the upgrade and leaves the Vault close
   const { runInNewContext } = await import("node:vm");
   Object.assign(fixture.context, { metadata: { registrationEnabled: false }, initialTeamInvitationToken: null,
     form: {}, registrationForm: { querySelectorAll: () => [] }, recoveryFormAccount: {}, registrationSuccess: {},
-    loginTab: { setAttribute() {} }, registrationTab: { setAttribute() {} } });
+    loginPanel: {}, registrationPanel: {}, loginTab: { setAttribute() {} }, registrationTab: { setAttribute() {} } });
   const start = fixture.source.indexOf("  function setAuthMode(mode)");
   const end = fixture.source.indexOf("\n  function hideConflicts", start);
   assert.ok(start >= 0 && end > start);
