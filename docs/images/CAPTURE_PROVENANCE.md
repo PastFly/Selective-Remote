@@ -1,8 +1,10 @@
 # Product capture provenance
 
-The `demo-03213-*` assets use the public Selective Remote Community 0.32.13 (176) DMG in an isolated macOS VM. The Hosts views show four synthetic profiles under Demo: Atlas, Boreal, Cedar, and Delta. Their hostnames end in `.example` and the username is `demo`. The app was signed out of Cloud and no connections were opened.
+The `demo-03213-*` assets use the public Selective Remote Community 0.32.13 (176) DMG in an isolated macOS VM. The Hosts views show four synthetic profiles under Demo: Atlas, Boreal, Cedar, and Delta. Their hostnames end in `.example` and the username is `demo`. Captures used the local app without a Cloud session or remote connections.
 
 Russian and English screenshots were captured independently. The RDP detail shows two selected extended virtual displays detected by macOS, with a primary display and two surfaces in the Windows layout. The workspace images crop out the VM window chrome. The hero images are downscaled from the workspace captures. The RDP images are crops of the actual settings screen. No interface text was added or redrawn.
+
+The Terminal view shows the output of a local demo script with the Snippets inspector open. Both SFTP panes show synthetic files in the local Release Kit folder and its `releases` subfolder. The Snippets library shows three demo commands in Release Lab and the Local Terminal target. The guest account `qarelease` and all file names belong to the test fixture. These six images crop the VM title bar and the lower part of the window. The captures retain the actual labels displayed by the application.
 
 ## Earlier captures
 
