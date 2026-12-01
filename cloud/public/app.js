@@ -1264,7 +1264,7 @@ export async function initializeLocalVault({
     secret.required = type.value === "credential" || type.value === "snippet";
     hostFields.hidden = !visibility.hostFields;
     secretRow.hidden = !visibility.secret;
-    hostPort.disabled = !["ssh", "telnet"].includes(hostProtocol.value);
+    hostPort.disabled = !visibility.hostFields || !["ssh", "telnet"].includes(hostProtocol.value);
     if (hostProtocol.value === "rdp") hostPort.value = "3389";
     if (hostProtocol.value === "serial") hostPort.value = "1";
   }

@@ -144,6 +144,21 @@ test("workspace navigation keeps the selected scope and record creation visible"
         await editor.locator("#local-record-save").click();
         await editor.waitFor({ state: "hidden" });
         await personal.getByText("TEST-ONLY-CODEX-UX", { exact: true }).first().waitFor();
+
+        await personal.locator('#personal-vault-filters [data-record-filter="all"]').click();
+        await create.click();
+        await type.selectOption("host");
+        const port = editor.locator("#local-host-port");
+        await port.fill("65536");
+        assert.equal(await port.evaluate(node => node.validity.rangeOverflow), true);
+        await type.selectOption("snippet");
+        await title.fill("TEST-ONLY-CODEX-SWITCHED-SNIPPET");
+        await editor.locator("#local-record-secret").fill("printf '%s' test-only");
+        assert.equal(await editor.locator("form").evaluate(form => form.checkValidity()), true,
+          "a hidden invalid Host port must not block a valid Snippet");
+        await editor.locator("#local-record-save").click();
+        await editor.waitFor({ state: "hidden" });
+        await personal.getByText("TEST-ONLY-CODEX-SWITCHED-SNIPPET", { exact: true }).first().waitFor();
         await page.evaluate(() => {
           window.syntheticVault.setConflictMode(true);
           document.querySelector("#local-vault-conflicts").hidden = false;
