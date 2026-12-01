@@ -369,9 +369,21 @@ final class AppModel: NSObject, ObservableObject {
     @Published var updateMessage: String?
     @Published private(set) var isCheckingForUpdates = false
     @Published private(set) var updateCheckFailed = false
-    @Published private(set) var availableUpdateManifest: SelectiveRemoteUpdateManifest?
+    @Published private var availableOfficialUpdate: SelectiveRemoteUpdateManifest?
+    @Published private var availableCommunityUpdate: CommunitySignedUpdate?
     @Published private(set) var availableGitHubRelease: GitHubUpdateRelease?
     @Published private(set) var incompatibleUpdate: SelectiveRemoteUpdateManifest?
+    var availableUpdateManifest: SelectiveRemoteUpdateManifest? {
+        availableOfficialUpdate ?? availableCommunityUpdate?.manifest
+    }
+    var hasOfficialUpdate: Bool { availableOfficialUpdate != nil }
+    var canInstallAvailableUpdateAndRestart: Bool {
+        hasOfficialUpdate && !isUpdateInstallationQueued && updateDownloadStage != .installing
+    }
+    var canOpenDownloadedCommunityUpdate: Bool {
+        downloadedUpdateDMGURL != nil && updateDownloadStage == .ready
+            && (availableCommunityUpdate != nil || availableGitHubRelease?.download != nil)
+    }
     @Published private(set) var updateChannel = UserDefaults.standard.string(
         forKey: "SelectiveRemote.update.channel.v1"
     ).flatMap(UpdateChannel.init(rawValue:)) ?? .stable
@@ -5130,7 +5142,8 @@ final class AppModel: NSObject, ObservableObject {
         isCheckingForUpdates = false
         isDownloadingUpdate = false
         clearDownloadState()
-        availableUpdateManifest = nil
+        availableOfficialUpdate = nil
+        availableCommunityUpdate = nil
         availableGitHubRelease = nil
         incompatibleUpdate = nil
         updateCheckFailed = false
@@ -5183,7 +5196,8 @@ final class AppModel: NSObject, ObservableObject {
                     allowsInAppInstallation: supportsAutomaticUpdateInstallation,
                     currentVersion: version,
                     currentBuild: build,
-                    currentReleaseVersion: releaseVersion
+                    currentReleaseVersion: releaseVersion,
+                    communityConfiguration: CommunityUpdateTrust.configuration()
                 )
                 guard self.updateChannelGeneration == generation, !Task.isCancelled,
                       !isDownloadingUpdate, updateDownloadStage != .installing else { return }
@@ -5196,15 +5210,19 @@ final class AppModel: NSObject, ObservableObject {
                 )
                 let official: SelectiveRemoteUpdateManifest?
                 if case let .available(manifest) = result { official = manifest } else { official = nil }
+                let community: CommunitySignedUpdate?
+                if case let .communityAvailable(update) = result { community = update } else { community = nil }
                 let github: GitHubUpdateRelease?
                 if case let .githubRelease(release) = result { github = release } else { github = nil }
                 let downloadedFileMissing = downloadedUpdateDMGURL.map {
                     !FileManager.default.fileExists(atPath: $0.path)
                 } ?? false
-                if availableUpdateManifest != official || availableGitHubRelease != github || downloadedFileMissing {
+                if availableOfficialUpdate != official || availableCommunityUpdate != community
+                    || availableGitHubRelease != github || downloadedFileMissing {
                     clearDownloadState()
                 }
-                availableUpdateManifest = official
+                availableOfficialUpdate = official
+                availableCommunityUpdate = community
                 availableGitHubRelease = github
                 incompatibleUpdate = nil
 
@@ -5242,6 +5260,17 @@ final class AppModel: NSObject, ObservableObject {
                             en: "\(AppBrand.name) \(manifest.displayVersion) is available, but it requires macOS \(minimum) or later."
                         )
                     }
+                case let .communityAvailable(update):
+                    let version = update.manifest.displayVersion
+                    announceAvailableUpdate(
+                        version,
+                        message: UpdateLocalization.text(
+                            ru: "Доступна новая версия \(AppBrand.name) \(version).",
+                            en: "Version \(version) of \(AppBrand.name) is available."
+                        ),
+                        manualCheck: announcesUpToDate,
+                        offersUpdateOnLaunch: offersUpdateOnLaunch
+                    )
                 case let .githubRelease(release):
                     announceAvailableUpdate(
                         release.version,
@@ -5304,7 +5333,7 @@ final class AppModel: NSObject, ObservableObject {
     }
 
     func requestAvailableUpdateInstallation() {
-        guard availableUpdateManifest != nil, updateDownloadStage != .installing else { return }
+        guard canInstallAvailableUpdateAndRestart else { return }
         updateInstallRequest = .user
         if downloadedUpdateDMGURL == nil, !isDownloadingUpdate {
             downloadAvailableUpdate()
@@ -5338,8 +5367,8 @@ final class AppModel: NSObject, ObservableObject {
 
     private func applyAutomaticUpdateSettings() {
         guard updateDownloadStage != .installing else { return }
-        let previouslyAttempted = availableUpdateManifest.map(hasAttemptedAutomaticInstallation) ?? false
-        if canInstallUpdateAutomatically, availableUpdateManifest != nil,
+        let previouslyAttempted = availableOfficialUpdate.map(hasAttemptedAutomaticInstallation) ?? false
+        if canInstallUpdateAutomatically, hasOfficialUpdate,
            !previouslyAttempted, updateInstallError == nil {
             if updateInstallRequest == nil { updateInstallRequest = .automatic }
         } else {
@@ -5360,7 +5389,7 @@ final class AppModel: NSObject, ObservableObject {
     }
 
     private func finishQueuedUpdateInstallation() {
-        guard !isCheckingForUpdates, !isDownloadingUpdate, updateDownloadStage == .ready,
+        guard hasOfficialUpdate, !isCheckingForUpdates, !isDownloadingUpdate, updateDownloadStage == .ready,
               let request = updateInstallRequest else { return }
         if request == .automatic {
             guard canInstallUpdateAutomatically else {
@@ -5445,7 +5474,8 @@ final class AppModel: NSObject, ObservableObject {
     private func downloadAvailableUpdate(to destinationURL: URL?, userSelectedDestination: Bool) {
         guard let sourceURL = availableUpdateDownloadURL,
               !isDownloadingUpdate, updateDownloadStage != .installing else { return }
-        let publishedSHA256 = availableGitHubRelease?.download?.sha256
+        let publishedSHA256 = availableCommunityUpdate?.sha256 ?? availableGitHubRelease?.download?.sha256
+        let publishedByteCount = availableCommunityUpdate?.byteCount
         let generation = updateChannelGeneration
         isDownloadingUpdate = true
         updateDownloadProgress = 0
@@ -5465,6 +5495,7 @@ final class AppModel: NSObject, ObservableObject {
                     from: sourceURL,
                     destinationURL: destinationURL,
                     publishedSHA256: publishedSHA256,
+                    publishedByteCount: publishedByteCount,
                     progress: { [weak self] value in
                         guard let self, self.updateChannelGeneration == generation else { return }
                         self.updateDownloadProgress = value
@@ -5491,7 +5522,7 @@ final class AppModel: NSObject, ObservableObject {
     }
 
     private func installDownloadedUpdateAndRestart(automatically: Bool) {
-        guard let manifest = availableUpdateManifest, !isDownloadingUpdate,
+        guard let manifest = availableOfficialUpdate, !isDownloadingUpdate,
               updateDownloadStage != .installing, let downloadedUpdateDMGURL else { return }
         updateInstallError = nil
         updateDownloadStage = .installing
@@ -5526,9 +5557,39 @@ final class AppModel: NSObject, ObservableObject {
     }
 
     func openDownloadedCommunityUpdate() {
-        guard availableUpdateManifest == nil, availableGitHubRelease?.download != nil,
-              let downloadedUpdateDMGURL else { return }
-        if !NSWorkspace.shared.open(downloadedUpdateDMGURL) {
+        guard canOpenDownloadedCommunityUpdate, let downloadedUpdateDMGURL else { return }
+        guard let update = availableCommunityUpdate else {
+            openUpdateImage(downloadedUpdateDMGURL)
+            return
+        }
+
+        let generation = updateChannelGeneration
+        isDownloadingUpdate = true
+        updateDownloadStage = .verifying
+        updateInstallError = nil
+        updateDownloadTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                if self.updateChannelGeneration == generation {
+                    self.updateDownloadTask = nil
+                    self.isDownloadingUpdate = false
+                }
+            }
+            do {
+                try await UpdateInstaller.verifyCommunityImage(downloadedUpdateDMGURL, matching: update)
+                guard self.updateChannelGeneration == generation, !Task.isCancelled else { return }
+                self.updateDownloadStage = .ready
+                self.openUpdateImage(downloadedUpdateDMGURL)
+            } catch {
+                guard self.updateChannelGeneration == generation, !Task.isCancelled else { return }
+                self.clearDownloadState()
+                self.updateInstallError = error.localizedDescription
+            }
+        }
+    }
+
+    private func openUpdateImage(_ image: URL) {
+        if !NSWorkspace.shared.open(image) {
             updateInstallError = UpdateLocalization.text(
                 ru: "Не удалось открыть скачанный DMG.",
                 en: "Unable to open the downloaded DMG."

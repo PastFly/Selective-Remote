@@ -280,13 +280,12 @@ struct UpdateExperiencePopover: View {
                             model.downloadAvailableUpdateChoosingDestination()
                         }
                     }
-                    if model.availableUpdateManifest != nil, !model.isUpdateInstallationQueued,
-                       model.updateDownloadStage != .installing {
+                    if model.canInstallAvailableUpdateAndRestart {
                         Button(UpdateLocalization.text(ru: "Установить и перезапустить", en: "Install and Restart")) {
                             model.requestAvailableUpdateInstallation()
                         }
                         .buttonStyle(.borderedProminent)
-                    } else if model.availableUpdateManifest == nil, model.downloadedUpdateDMGURL != nil {
+                    } else if model.canOpenDownloadedCommunityUpdate {
                         Button(UpdateLocalization.text(ru: "Открыть DMG", en: "Open DMG")) {
                             model.openDownloadedCommunityUpdate()
                         }
@@ -315,7 +314,7 @@ struct UpdateExperiencePopover: View {
                 .font(.caption2)
                 .foregroundStyle(.secondary)
 
-                if model.availableUpdateManifest != nil {
+                if model.hasOfficialUpdate {
                     Text(UpdateLocalization.text(
                         ru: "Если папка приложения недоступна для записи, Finder откроет образ для ручной замены.",
                         en: "If the application folder is not writable, Finder will open the disk image for a manual replacement."
@@ -445,13 +444,13 @@ struct UpdateExperiencePopover: View {
                 state: verificationStepState
             )
             updateStep(
-                title: model.availableUpdateManifest != nil
+                title: model.hasOfficialUpdate
                     ? UpdateLocalization.text(ru: "Готово к установке", en: "Ready to install")
                     : UpdateLocalization.text(ru: "DMG скачан", en: "DMG downloaded"),
                 detail: model.downloadedUpdateDMGURL?.lastPathComponent,
                 state: readyStepState
             )
-            if model.availableUpdateManifest != nil {
+            if model.hasOfficialUpdate {
                 updateStep(
                     title: UpdateLocalization.text(ru: "Установка", en: "Installation"),
                     detail: installationStepDetail,
