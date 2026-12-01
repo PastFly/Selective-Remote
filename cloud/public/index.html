@@ -10,9 +10,9 @@
   <link rel="alternate" hreflang="x-default" href="/">
   <title>Selective Remote Cloud</title>
   <script src="/appearance-bootstrap.js?v=162"></script>
-  <link rel="stylesheet" href="/styles.css?v=198">
+  <link rel="stylesheet" href="/styles.css?v=199">
   <link rel="stylesheet" href="/access-manager.css">
-  <script src="/i18n.js?v=198"></script>
+  <script src="/i18n.js?v=199"></script>
 </head>
 <body>
   <div class="app-boot-screen" id="app-boot-screen" role="status" aria-live="polite" aria-label="Загрузка Selective Remote Cloud">
@@ -455,7 +455,7 @@
 
       <div class="vault-workspace" id="local-vault-workspace" hidden>
         <nav class="host-scope-switcher" aria-label="Область ресурсов">
-          <button type="button" class="active" data-workspace-target="local-vault" data-record-filter="host" data-preserve-scroll>Личные</button>
+          <button type="button" class="active" aria-current="page" data-workspace-target="local-vault" data-preserve-record-filter data-preserve-scroll>Личные</button>
           <button type="button" data-workspace-target="team-vault" data-team-view="hosts" data-preserve-record-filter data-preserve-scroll>Командные</button>
         </nav>
         <nav class="record-filters" id="personal-vault-filters" aria-label="Типы записей">
@@ -512,13 +512,14 @@
         <dialog class="record-editor-dialog" id="local-record-editor-dialog" aria-labelledby="local-record-editor-title">
         <form class="record-form" id="local-vault-record-form">
           <div class="record-editor-heading">
-            <h3 id="local-record-editor-title">Новая запись</h3>
-            <p id="local-record-editor-hint">Выберите тип и заполните поля. Всё шифруется в браузере.</p>
+            <h3 id="local-record-editor-title">Новая личная запись</h3>
+            <p id="local-record-editor-hint">Запись шифруется в браузере перед сохранением.</p>
           </div>
-          <div class="record-field-row"><label for="local-record-type">Тип записи</label><div class="record-control-stack"><select id="local-record-type" name="type">
+          <div class="record-field-row"><label for="local-record-type">Тип записи</label><div class="record-control-stack"><select id="local-record-type" name="type" required data-native-select>
+            <option value="" selected disabled>Выберите тип</option>
             <option value="host">Host</option><option value="credential">Credential</option><option value="snippet">Snippet</option><option value="forwarding">Forwarding</option>
           </select></div></div>
-          <div class="record-field-row"><label for="local-record-title">Название</label><div class="record-control-stack"><input id="local-record-title" name="title" maxlength="120" required></div></div>
+          <div class="record-field-row" id="local-record-title-row" hidden><label for="local-record-title">Название</label><div class="record-control-stack"><input id="local-record-title" name="title" maxlength="120" required></div></div>
           <div class="record-field-row" id="local-record-target-row" data-record-field="target"><label for="local-record-target" id="local-record-target-label">Адрес</label><div class="record-control-stack"><input id="local-record-target" name="target" maxlength="2048"></div></div>
           <div class="record-field-row" id="local-snippet-folder-row" data-record-field="snippet-folder" hidden><label for="local-snippet-folder">Папка сниппета</label><div class="record-control-stack field-with-help" id="local-snippet-folder-field">
             <input id="local-snippet-folder" name="snippetFolder" maxlength="120" list="local-snippet-folder-options" placeholder="Например, Production/Deploy" aria-describedby="local-snippet-folder-help"><datalist id="local-snippet-folder-options"></datalist>
@@ -535,7 +536,7 @@
           </div>
           <div class="record-form-actions">
             <p class="record-editor-feedback" id="local-record-feedback" role="alert"></p>
-            <button type="submit" id="local-record-save">Зашифровать и сохранить</button>
+            <button type="submit" id="local-record-save" hidden>Зашифровать и сохранить</button>
             <button type="button" class="secondary" id="local-record-cancel" hidden>Отменить изменение</button>
           </div>
         </form>
@@ -729,7 +730,7 @@
         </div>
         <nav class="host-scope-switcher" aria-label="Область ресурсов">
           <button type="button" data-workspace-target="local-vault" data-preserve-record-filter data-preserve-scroll>Личные</button>
-          <button type="button" class="active" data-workspace-target="team-vault" data-team-view="hosts" data-preserve-record-filter data-preserve-scroll>Командные</button>
+          <button type="button" class="active" aria-current="page" data-workspace-target="team-vault" data-team-view="hosts" data-preserve-record-filter data-preserve-scroll>Командные</button>
         </nav>
         <nav class="record-filters" id="team-resource-filters" aria-label="Типы командных ресурсов">
           <button type="button" class="active" data-workspace-target="team-vault" data-team-view="hosts" data-team-record-filter="all" data-preserve-scroll>Все</button>
@@ -1062,6 +1063,6 @@
       </div>
     </form>
   </dialog>
-  <script type="module" src="/app.js?v=197"></script>
+  <script type="module" src="/app.js?v=198"></script>
 </body>
 </html>

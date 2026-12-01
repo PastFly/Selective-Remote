@@ -809,6 +809,7 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 .record-editor-dialog>.record-form { margin:0; padding:22px 26px 26px; border:0; background:transparent; box-shadow:none; }
 .record-editor-dialog .record-editor-heading h3 { margin:3px 0 0; font-size:24px; }
 .record-editor-dialog .record-form-actions { padding-top:8px; }
+#local-record-type { appearance:auto; min-height:44px; background-image:none; }
 .resource-detail-generic .resource-detail-content { grid-column:1/-1; }
 .resource-detail-generic .resource-detail-content dd { max-height:280px; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; font:13px/1.55 ui-monospace,SFMono-Regular,Menlo,monospace; }
 .resource-detail-shortcut { margin:15px 0 0; color:var(--muted); font:11px ui-monospace,monospace; }

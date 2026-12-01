@@ -23,7 +23,7 @@ import {
   filterTeamSnippets, normalizeTeamSnippetFolder, renderTeamSnippetTree,
   teamSnippetFolder, teamSnippetFolderPaths, teamSnippetRecordData,
 } from "./team-snippet-browser.js?v=188";
-import { initializeModernSelects } from "./modern-select.js?v=193";
+import { initializeModernSelects } from "./modern-select.js?v=194";
 import {
   createIndexedDBTeamDeviceRepository,
   ensureTeamDeviceIdentity,
@@ -361,9 +361,10 @@ export function refreshVaultSynchronizationMessage(element, { locale, timeZone }
 }
 
 export function recordFormFieldVisibility(type) {
+  const selected = Boolean(type);
   return {
-    target: type !== "snippet",
-    secret: type !== "host",
+    target: selected && type !== "snippet",
+    secret: selected && type !== "host",
     hostFields: type === "host",
     snippetFolder: type === "snippet",
   };
@@ -1001,6 +1002,7 @@ export async function initializeLocalVault({
   const lockButton = documentValue.querySelector("#local-vault-lock");
   const type = documentValue.querySelector("#local-record-type");
   const title = documentValue.querySelector("#local-record-title");
+  const titleRow = documentValue.querySelector("#local-record-title-row");
   const target = documentValue.querySelector("#local-record-target");
   const secret = documentValue.querySelector("#local-record-secret");
   const targetLabel = documentValue.querySelector("#local-record-target-label");
@@ -1126,8 +1128,8 @@ export async function initializeLocalVault({
     cancelButton.textContent = "Отменить";
     cancelButton.hidden = hide;
     setText(editorFeedback, "");
-    setText(editorTitle, "Новая запись");
-    setText(editorHint, "Выберите тип и заполните поля. Всё шифруется в браузере.");
+    setText(editorTitle, "Новая личная запись");
+    setText(editorHint, "Запись шифруется в браузере перед сохранением.");
     updateLabels();
   }
 
@@ -1143,7 +1145,7 @@ export async function initializeLocalVault({
     updateLabels();
     setText(message, "Новая запись. Заполните поля и сохраните зашифрованную версию.");
     editorDialog?.showModal?.();
-    title.focus?.();
+    (type.value ? title : type).focus();
   }
 
   function beginEdit(record) {
@@ -1246,7 +1248,11 @@ export async function initializeLocalVault({
     const [targetText, secretText] = labels[type.value] ?? labels.host;
     setText(targetLabel, targetText);
     setText(secretLabel, secretText);
+    const selected = Boolean(type.value);
     const visibility = recordFormFieldVisibility(type.value);
+    titleRow.hidden = !selected;
+    title.required = selected;
+    saveButton.hidden = !selected;
     snippetFolderRow.hidden = !visibility.snippetFolder;
     snippetFolder.disabled = !visibility.snippetFolder || conflictMode;
     secret.rows = visibility.snippetFolder ? 6 : 3;
@@ -1492,7 +1498,7 @@ export async function initializeLocalVault({
 
   recordForm.addEventListener("submit", async (event) => {
     event.preventDefault();
-    if (workspace.hidden || conflictMode || savePending) return;
+    if (workspace.hidden || conflictMode || savePending || !type.value) return;
     const generation = scopeGeneration;
     savePending = true;
     saveButton.disabled = true;
@@ -6476,11 +6482,10 @@ export function initializePortalNavigation({
     button.addEventListener("click", () => {
       const target = button.dataset.workspaceTarget;
       const preserveRecordFilter = button.hasAttribute("data-preserve-record-filter");
-      const recordFilter = button.dataset.recordFilter || (preserveRecordFilter && target === "local-vault" ? activeTeamRecordFilter : null);
+      const scopeFilter = button.closest("#local-vault") ? activePersonalRecordFilter : activeTeamRecordFilter;
+      const recordFilter = button.dataset.recordFilter || (preserveRecordFilter && target === "local-vault" ? scopeFilter : null);
       const teamView = button.dataset.teamView || null;
-      const teamRecordFilter = button.dataset.teamRecordFilter || (preserveRecordFilter && target === "team-vault"
-        ? button.closest("#local-vault") ? activePersonalRecordFilter : activeTeamRecordFilter
-        : null);
+      const teamRecordFilter = button.dataset.teamRecordFilter || (preserveRecordFilter && target === "team-vault" ? scopeFilter : null);
       selectWorkspacePanel(target, recordFilter, teamView, teamRecordFilter);
       requestedWorkspaceRoute = routeForWorkspace(target, recordFilter, teamView, teamRecordFilter);
       setPath(requestedWorkspaceRoute);
