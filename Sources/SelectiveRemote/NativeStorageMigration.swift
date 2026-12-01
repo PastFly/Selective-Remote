@@ -251,6 +251,19 @@ enum NativeStorageMigration {
         guard defaults.synchronize(), defaults.object(forKey: markerKey) as? String == complete else { throw MigrationError.incompleteWrite }
     }
 
+    /// A replacement trial is read-only. A pending write or storage
+    /// migration must be recovered by the already installed app.
+    static func validateCommunityUpdateCheckpoint(_ defaults: any NativePreferencesAccess) throws {
+        guard defaults.object(forKey: restoreJournalKey) == nil,
+              defaults.object(forKey: snippetJournalKey) == nil,
+              defaults.object(forKey: markerKey) != nil,
+              defaults.object(forKey: workspaceMarkerKey) != nil
+        else { throw MigrationError.inconsistentCheckpoint }
+        // Both paths only validate preexisting markers under these guards.
+        try prepare(defaults)
+        try prepareWorkspaces(defaults)
+    }
+
     private static func decodeSnapshot(_ data: Data) throws -> [String: Any] {
         let values = try decodeEnvelope(data)
         guard values.keys.allSatisfy({ legacyKeys.contains($0) }) else { throw MigrationError.inconsistentCheckpoint }

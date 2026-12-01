@@ -105,7 +105,7 @@ private struct UpdateSettingsView: View {
                 Toggle("Проверять обновления при запуске и каждые 5 часов", isOn: $model.automaticallyCheckForUpdates)
                 Toggle("Автоматически загружать найденные обновления", isOn: $model.automaticallyDownloadUpdates)
                     .disabled(!model.automaticallyCheckForUpdates)
-                if model.supportsAutomaticUpdateInstallation {
+                if model.supportsOfficialUpdateInstallation {
                     Toggle(UpdateLocalization.text(
                         ru: "Автоматически устанавливать обновления и перезапускать приложение",
                         en: "Automatically install updates and restart the app"
@@ -117,6 +117,19 @@ private struct UpdateSettingsView: View {
                     ))
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                } else if model.supportsCommunityUpdateInstallation {
+                    Toggle(UpdateLocalization.text(
+                        ru: "Автоматически устанавливать подписанные обновления Community",
+                        en: "Automatically install signed Community updates"
+                    ), isOn: $model.automaticallyInstallCommunityUpdates)
+                    .disabled(!model.automaticallyCheckForUpdates || !model.automaticallyDownloadUpdates)
+                    Text(UpdateLocalization.text(
+                        ru: "Обновление перезапустит приложение, когда завершатся активные сеансы и передачи. macOS может запросить подтверждение запуска.",
+                        en: "The update restarts the app when there are no active sessions or transfers. macOS may ask you to approve the launch."
+                    ))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
                 } else {
                     Text(UpdateLocalization.text(
                         ru: "В Community для установки откройте скачанный DMG. Установка с перезапуском из приложения доступна сборкам с Developer ID.",
@@ -250,6 +263,12 @@ struct UpdateExperiencePopover: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(Color.red.opacity(0.07), in: RoundedRectangle(cornerRadius: 10))
                 }
+                if let notice = model.communityManualInstallationNotice {
+                    Label(notice, systemImage: "hand.raised")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
 
                 VStack(alignment: .leading, spacing: 4) {
                     Toggle(
@@ -262,7 +281,6 @@ struct UpdateExperiencePopover: View {
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-
                 Divider()
 
                 HStack(spacing: 8) {
@@ -280,13 +298,12 @@ struct UpdateExperiencePopover: View {
                             model.downloadAvailableUpdateChoosingDestination()
                         }
                     }
-                    if model.availableUpdateManifest != nil, !model.isUpdateInstallationQueued,
-                       model.updateDownloadStage != .installing {
+                    if model.canInstallAvailableUpdateAndRestart {
                         Button(UpdateLocalization.text(ru: "Установить и перезапустить", en: "Install and Restart")) {
                             model.requestAvailableUpdateInstallation()
                         }
                         .buttonStyle(.borderedProminent)
-                    } else if model.availableUpdateManifest == nil, model.downloadedUpdateDMGURL != nil {
+                    } else if model.canOpenDownloadedCommunityUpdate {
                         Button(UpdateLocalization.text(ru: "Открыть DMG", en: "Open DMG")) {
                             model.openDownloadedCommunityUpdate()
                         }
@@ -315,7 +332,15 @@ struct UpdateExperiencePopover: View {
                 .font(.caption2)
                 .foregroundStyle(.secondary)
 
-                if model.availableUpdateManifest != nil {
+                if model.availableCommunityUpdate != nil {
+                    Text(UpdateLocalization.text(
+                        ru: "macOS может запросить подтверждение запуска новой версии.",
+                        en: "macOS may ask you to approve launching the new version."
+                    ))
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                } else if model.availableUpdateManifest != nil {
                     Text(UpdateLocalization.text(
                         ru: "Если папка приложения недоступна для записи, Finder откроет образ для ручной замены.",
                         en: "If the application folder is not writable, Finder will open the disk image for a manual replacement."
@@ -445,13 +470,13 @@ struct UpdateExperiencePopover: View {
                 state: verificationStepState
             )
             updateStep(
-                title: model.availableUpdateManifest != nil
+                title: model.availableUpdateManifest != nil && !model.communityUpdateRequiresManualInstallation
                     ? UpdateLocalization.text(ru: "Готово к установке", en: "Ready to install")
                     : UpdateLocalization.text(ru: "DMG скачан", en: "DMG downloaded"),
                 detail: model.downloadedUpdateDMGURL?.lastPathComponent,
                 state: readyStepState
             )
-            if model.availableUpdateManifest != nil {
+            if model.availableUpdateManifest != nil && !model.communityUpdateRequiresManualInstallation {
                 updateStep(
                     title: UpdateLocalization.text(ru: "Установка", en: "Installation"),
                     detail: installationStepDetail,

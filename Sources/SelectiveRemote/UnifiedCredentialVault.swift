@@ -463,10 +463,30 @@ final class UnifiedCredentialVault: @unchecked Sendable {
          kSecAttrService as String: service, kSecAttrAccount as String: Self.account]
     }
 
-    private func readItem(service: String) throws -> Data? {
+    static func communityUpdateFingerprints(salt: UUID) throws -> [String] {
+        let key = SymmetricKey(data: Data(salt.uuidString.utf8))
+        let current = try shared.readItem(service: service, allowsAuthenticationUI: false)
+        let marker = try shared.readItem(service: migrationService, allowsAuthenticationUI: false)
+        let legacy = try shared.readItem(service: legacyUnifiedService, allowsAuthenticationUI: false)
+        if marker != nil || current != nil {
+            guard marker == Data("committed".utf8), let current,
+                  (try? JSONDecoder().decode([String: String].self, from: current)) != nil
+            else { throw KeychainError.invalidData }
+        }
+        return [current, marker, legacy].map { value in
+            guard let value else { return "absent" }
+            return HMAC<SHA256>.authenticationCode(for: value, using: key)
+                .map { String(format: "%02x", $0) }.joined()
+        }
+    }
+
+    private func readItem(service: String, allowsAuthenticationUI: Bool = true) throws -> Data? {
         var query = itemQuery(service: service)
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
+        if !allowsAuthenticationUI {
+            query[kSecUseAuthenticationUI as String] = kSecUseAuthenticationUIFail
+        }
         var result: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
         if status == errSecItemNotFound { return nil }

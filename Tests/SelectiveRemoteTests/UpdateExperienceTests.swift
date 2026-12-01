@@ -112,7 +112,7 @@ struct UpdateExperienceTests {
         #expect(model.contains("self.updateChannelGeneration == generation"))
     }
 
-    @Test("Automatic updates wait for a safe idle state and keep Community installation manual")
+    @Test("Automatic updates wait for idle and require separate opt-in for signed Community")
     func automaticUpdatesWaitForSafeIdle() throws {
         let model = try repositorySource("Sources/SelectiveRemote/AppModel.swift")
         let view = try repositorySource("Sources/SelectiveRemote/UpdateExperienceView.swift")
@@ -121,7 +121,11 @@ struct UpdateExperienceTests {
         #expect(model.contains("guard isIdleForAutomaticUpdate else"))
         #expect(model.contains("runningLocalTerminalCount == 0"))
         #expect(model.contains("sftpWorkspace.activeTransferCount == 0 && NSApp?.modalWindow == nil"))
-        #expect(model.contains("mountValidatedDMG(downloadedUpdateDMGURL, expected: manifest)"))
+        #expect(model.contains("downloadedUpdateDMGURL, expected: manifest, communityUpdate: candidate.communityUpdate"))
+        #expect(model.contains("availableCommunityUpdate?.sha256"))
+        #expect(model.contains("automaticallyInstallCommunityUpdates = UserDefaults.standard.bool"))
+        #expect(view.contains("isOn: $model.automaticallyInstallCommunityUpdates"))
         #expect(view.contains("when there are no active sessions or transfers"))
+        #expect(view.contains("model.openDownloadedCommunityUpdate()"))
     }
 }
