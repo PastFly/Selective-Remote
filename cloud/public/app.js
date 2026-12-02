@@ -23,7 +23,7 @@ import {
   filterTeamSnippets, normalizeTeamSnippetFolder, renderTeamSnippetTree,
   teamSnippetFolder, teamSnippetFolderPaths, teamSnippetRecordData,
 } from "./team-snippet-browser.js?v=188";
-import { initializeModernSelects } from "./modern-select.js?v=193";
+import { initializeModernSelects } from "./modern-select.js?v=194";
 import {
   createIndexedDBTeamDeviceRepository,
   ensureTeamDeviceIdentity,
@@ -361,9 +361,10 @@ export function refreshVaultSynchronizationMessage(element, { locale, timeZone }
 }
 
 export function recordFormFieldVisibility(type) {
+  const selected = Boolean(type);
   return {
-    target: type !== "snippet",
-    secret: type !== "host",
+    target: selected && type !== "snippet",
+    secret: selected && type !== "host",
     hostFields: type === "host",
     snippetFolder: type === "snippet",
   };
@@ -1001,6 +1002,7 @@ export async function initializeLocalVault({
   const lockButton = documentValue.querySelector("#local-vault-lock");
   const type = documentValue.querySelector("#local-record-type");
   const title = documentValue.querySelector("#local-record-title");
+  const titleRow = documentValue.querySelector("#local-record-title-row");
   const target = documentValue.querySelector("#local-record-target");
   const secret = documentValue.querySelector("#local-record-secret");
   const targetLabel = documentValue.querySelector("#local-record-target-label");
@@ -1126,8 +1128,8 @@ export async function initializeLocalVault({
     cancelButton.textContent = "Отменить";
     cancelButton.hidden = hide;
     setText(editorFeedback, "");
-    setText(editorTitle, "Новая запись");
-    setText(editorHint, "Выберите тип и заполните поля. Всё шифруется в браузере.");
+    setText(editorTitle, "Новая личная запись");
+    setText(editorHint, "Запись шифруется в браузере перед сохранением.");
     updateLabels();
   }
 
@@ -1143,7 +1145,7 @@ export async function initializeLocalVault({
     updateLabels();
     setText(message, "Новая запись. Заполните поля и сохраните зашифрованную версию.");
     editorDialog?.showModal?.();
-    title.focus?.();
+    (type.value ? title : type).focus();
   }
 
   function beginEdit(record) {
@@ -1246,7 +1248,11 @@ export async function initializeLocalVault({
     const [targetText, secretText] = labels[type.value] ?? labels.host;
     setText(targetLabel, targetText);
     setText(secretLabel, secretText);
+    const selected = Boolean(type.value);
     const visibility = recordFormFieldVisibility(type.value);
+    titleRow.hidden = !selected;
+    title.required = selected;
+    saveButton.hidden = !selected;
     snippetFolderRow.hidden = !visibility.snippetFolder;
     snippetFolder.disabled = !visibility.snippetFolder || conflictMode;
     secret.rows = visibility.snippetFolder ? 6 : 3;
@@ -1258,7 +1264,7 @@ export async function initializeLocalVault({
     secret.required = type.value === "credential" || type.value === "snippet";
     hostFields.hidden = !visibility.hostFields;
     secretRow.hidden = !visibility.secret;
-    hostPort.disabled = !["ssh", "telnet"].includes(hostProtocol.value);
+    hostPort.disabled = !visibility.hostFields || !["ssh", "telnet"].includes(hostProtocol.value);
     if (hostProtocol.value === "rdp") hostPort.value = "3389";
     if (hostProtocol.value === "serial") hostPort.value = "1";
   }
@@ -1492,7 +1498,7 @@ export async function initializeLocalVault({
 
   recordForm.addEventListener("submit", async (event) => {
     event.preventDefault();
-    if (workspace.hidden || conflictMode || savePending) return;
+    if (workspace.hidden || conflictMode || savePending || !type.value) return;
     const generation = scopeGeneration;
     savePending = true;
     saveButton.disabled = true;
@@ -5124,6 +5130,8 @@ export async function initializeCloudAccount({
   const form = documentValue.querySelector("#cloud-login-form");
   const registrationForm = documentValue.querySelector("#cloud-registration-form");
   const recoveryFormAccount = documentValue.querySelector("#cloud-recovery-form");
+  const loginPanel = documentValue.querySelector("#cloud-login-panel");
+  const registrationPanel = documentValue.querySelector("#cloud-registration-panel");
   const loginTab = documentValue.querySelector("#cloud-login-tab");
   const registrationTab = documentValue.querySelector("#cloud-register-tab");
   const tabs = documentValue.querySelector(".auth-tabs");
@@ -5455,12 +5463,17 @@ export async function initializeCloudAccount({
   let startupCompatibilityMessage = null;
   function setAuthMode(mode) {
     const registrationAvailable = metadata?.registrationEnabled === true || Boolean(initialTeamInvitationToken);
+    const registrationSelected = mode === "registration";
+    loginPanel.hidden = registrationSelected;
+    registrationPanel.hidden = !registrationSelected;
     form.hidden = mode !== "login";
-    registrationForm.hidden = mode !== "registration";
+    registrationForm.hidden = !registrationSelected;
     recoveryFormAccount.hidden = mode !== "recovery";
     registrationSuccess.hidden = true;
-    loginTab.setAttribute("aria-selected", String(mode === "login"));
-    registrationTab.setAttribute("aria-selected", String(mode === "registration"));
+    loginTab.setAttribute("aria-selected", String(!registrationSelected));
+    registrationTab.setAttribute("aria-selected", String(registrationSelected));
+    loginTab.tabIndex = registrationSelected ? -1 : 0;
+    registrationTab.tabIndex = registrationSelected ? 0 : -1;
     for (const control of registrationForm.querySelectorAll("input, button")) {
       control.disabled = mode === "registration" && !registrationAvailable;
     }
@@ -5550,9 +5563,31 @@ export async function initializeCloudAccount({
 
   loginTab.addEventListener("click", () => setAuthMode("login"));
   registrationTab.addEventListener("click", () => setAuthMode("registration"));
-  showRecovery.addEventListener("click", () => setAuthMode("recovery"));
-  hideRecovery.addEventListener("click", () => setAuthMode("login"));
-  registrationDone.addEventListener("click", () => setAuthMode("login"));
+  tabs.addEventListener("keydown", (event) => {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    if (event.target !== loginTab && event.target !== registrationTab) return;
+    let nextTab;
+    switch (event.key) {
+    case "Home": nextTab = loginTab; break;
+    case "End": nextTab = registrationTab; break;
+    case "ArrowLeft":
+    case "ArrowRight": nextTab = event.target === loginTab ? registrationTab : loginTab; break;
+    default: return;
+    }
+    event.preventDefault();
+    nextTab.click();
+    nextTab.focus();
+  });
+  showRecovery.addEventListener("click", () => {
+    setAuthMode("recovery");
+    recoveryFormAccount.elements.email.focus();
+  });
+  function focusLoginForm() {
+    setAuthMode("login");
+    form.elements.email.focus();
+  }
+  hideRecovery.addEventListener("click", focusLoginForm);
+  registrationDone.addEventListener("click", focusLoginForm);
 
   registrationForm.addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -6476,11 +6511,10 @@ export function initializePortalNavigation({
     button.addEventListener("click", () => {
       const target = button.dataset.workspaceTarget;
       const preserveRecordFilter = button.hasAttribute("data-preserve-record-filter");
-      const recordFilter = button.dataset.recordFilter || (preserveRecordFilter && target === "local-vault" ? activeTeamRecordFilter : null);
+      const scopeFilter = button.closest("#local-vault") ? activePersonalRecordFilter : activeTeamRecordFilter;
+      const recordFilter = button.dataset.recordFilter || (preserveRecordFilter && target === "local-vault" ? scopeFilter : null);
       const teamView = button.dataset.teamView || null;
-      const teamRecordFilter = button.dataset.teamRecordFilter || (preserveRecordFilter && target === "team-vault"
-        ? button.closest("#local-vault") ? activePersonalRecordFilter : activeTeamRecordFilter
-        : null);
+      const teamRecordFilter = button.dataset.teamRecordFilter || (preserveRecordFilter && target === "team-vault" ? scopeFilter : null);
       selectWorkspacePanel(target, recordFilter, teamView, teamRecordFilter);
       requestedWorkspaceRoute = routeForWorkspace(target, recordFilter, teamView, teamRecordFilter);
       setPath(requestedWorkspaceRoute);

@@ -80,7 +80,7 @@ export function enhanceModernSelect(select, {
   documentValue = select?.ownerDocument,
   MutationObserverValue = globalThis.MutationObserver,
 } = {}) {
-  if (!select || !documentValue || modernSelectControllers.has(select)) {
+  if (!select || !documentValue || select.hasAttribute?.("data-native-select") || modernSelectControllers.has(select)) {
     return modernSelectControllers.get(select) ?? null;
   }
 

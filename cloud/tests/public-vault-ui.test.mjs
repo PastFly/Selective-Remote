@@ -549,7 +549,7 @@ test("startup on a legacy server explains the upgrade and leaves the Vault close
   const { runInNewContext } = await import("node:vm");
   Object.assign(fixture.context, { metadata: { registrationEnabled: false }, initialTeamInvitationToken: null,
     form: {}, registrationForm: { querySelectorAll: () => [] }, recoveryFormAccount: {}, registrationSuccess: {},
-    loginTab: { setAttribute() {} }, registrationTab: { setAttribute() {} } });
+    loginPanel: {}, registrationPanel: {}, loginTab: { setAttribute() {} }, registrationTab: { setAttribute() {} } });
   const start = fixture.source.indexOf("  function setAuthMode(mode)");
   const end = fixture.source.indexOf("\n  function hideConflicts", start);
   assert.ok(start >= 0 && end > start);
@@ -2117,7 +2117,10 @@ test("a rendered synchronization timestamp switches locale without a new sync", 
   assert.match(summary.textContent, /^Last synchronized: Sep/u);
 });
 
-test("record editor visibility hides the complete secret row for Hosts", () => {
+test("record editor shows only the fields relevant to the selected type", () => {
+  assert.deepEqual(recordFormFieldVisibility(""), {
+    target: false, secret: false, hostFields: false, snippetFolder: false,
+  });
   assert.deepEqual(recordFormFieldVisibility("host"), {
     target: true, secret: false, hostFields: true, snippetFolder: false,
   });
@@ -2693,7 +2696,7 @@ test("portal exposes separate public, authentication and workspace states", asyn
   assert.match(styles, /@keyframes modern-select-in-light/u);
   assert.match(styles, /@keyframes preview-float-light/u);
   assert.match(application, /export function finishPortalBootstrap/u);
-  assert.match(application, /modern-select\.js\?v=193/u);
+  assert.match(application, /modern-select\.js\?v=194/u);
   assert.match(application, /save\.className = "team-member-action-button"/u);
   assert.match(application, /admitDevices\.className = "team-member-action-button"/u);
   assert.doesNotMatch(application, /Не используется/u);
@@ -2961,7 +2964,7 @@ test("portal exposes separate public, authentication and workspace states", asyn
   assert.match(application, /button\.closest\("#local-vault"\) \? activePersonalRecordFilter : activeTeamRecordFilter/u);
   assert.match(application, /let activePersonalRecordFilter = "all"/u);
   assert.match(application, /panelID === "local-vault" && recordFilter\) activePersonalRecordFilter = recordFilter/u);
-  assert.match(application, /preserveRecordFilter && target === "local-vault" \? activeTeamRecordFilter/u);
+  assert.match(application, /preserveRecordFilter && target === "local-vault" \? scopeFilter/u);
   assert.match(application, /button\.dataset\.teamRecordFilter \|\|/u);
   assert.match(application, /!button\.hasAttribute\("data-preserve-scroll"\)/u);
   assert.match(styles, /#team-vault\[data-team-view="hosts"\] \.team-section-tabs \{ display:none; \}/u);
