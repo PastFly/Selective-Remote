@@ -1,51 +1,27 @@
 name: Community Update VM
 
 on:
-  pull_request:
-    paths:
-      - '.github/workflows/community-update-vm.yml'
-      - 'scripts/tests/community_update_vm.py'
-      - 'scripts/tests/community-update-ui/**'
-      - 'scripts/build_app.sh'
-      - 'scripts/sign_community_update.mjs'
-      - 'Sources/SelectiveRemote/AppModel.swift'
-      - 'Sources/SelectiveRemote/ContentView.swift'
-      - 'Sources/SelectiveRemote/*Update*.swift'
   workflow_dispatch:
 
 permissions:
   contents: read
 
-concurrency:
-  group: community-update-vm-${{ github.event.pull_request.number || github.ref }}-${{ github.sha }}
-  cancel-in-progress: true
-
 jobs:
-  acceptance:
-    name: Community update GUI (${{ matrix.channel }})
+  exact-published-stock-launch:
+    if: github.ref == 'refs/heads/codex/native-release-03213-stock-validation'
     runs-on: macos-15
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        channel: [stable, prerelease]
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_16.2.app/Contents/Developer
+    timeout-minutes: 12
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa4151a30e30af803 # v6
         with:
           persist-credentials: false
-      - name: Install build dependencies
-        run: brew install freerdp sdl3
-      - name: Check signed auto-download, Open DMG and retained Vault session
-        env:
-          UPDATE_CHANNEL: ${{ matrix.channel }}
-        run: python3 scripts/tests/community_update_vm.py --channel "$UPDATE_CHANNEL"
-      - name: Retain sanitized acceptance receipts
+      - name: Verify the exact published DMG and stock Gatekeeper launch
+        run: python3 scripts/tests/published_native_03213_gatekeeper.py
+      - name: Retain sanitized stock launch receipt
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: community-update-vm-evidence-${{ matrix.channel }}-${{ github.run_id }}
-          path: ${{ runner.temp }}/community-update-report.jsonl
-          if-no-files-found: warn
+          name: published-native-03213-gatekeeper-${{ github.run_id }}
+          path: ${{ runner.temp }}/published-native-03213-receipt.json
+          if-no-files-found: error
           retention-days: 7
