@@ -1209,7 +1209,8 @@ export async function initializeLocalVault({
 
   function mode(value, { allowReauthentication = false } = {}) {
     const state = value === "waiting" ? "locked" : value;
-    if (!["uninitialized", "locked", "unlocked", "restoring", "enrollment_pending", "reauthentication_required", "error"].includes(state)) {
+    if (!["uninitialized", "locked", "unlocked", "restoring", "enrollment_pending", "reauthentication_required",
+      "ownership_unverified", "error"].includes(state)) {
       throw new Error("invalid_personal_vault_state");
     }
     section.dataset.vaultState = state;
@@ -1670,6 +1671,7 @@ export async function initializeLocalVault({
   }
   return {
     get controller() { return controller; },
+    get state() { return section.dataset.vaultState; },
     repository,
     mode,
     render,
@@ -4790,6 +4792,12 @@ export function personalVaultLegacyUnverifiedMessage() {
 }
 
 export function personalVaultRecoveryMessage(code) {
+  if (code === "cloud_vault_copy_unavailable") {
+    return "В Cloud пока нет копии Personal Vault для этого аккаунта. Локальная копия сохранена.";
+  }
+  if (code === "local_vault_changed" || code === "local_vault_owner_verified") {
+    return "Состояние Personal Vault изменилось. Обновите страницу, чтобы увидеть текущие данные.";
+  }
   if (code === "local_sync_recovery_required" || code === "invalid_local_vault_sync") {
     return "Локальный Personal Vault открыт, но сведения о его синхронизации повреждены. Синхронизация остановлена; сохраните доступные данные и не очищайте данные браузера.";
   }
@@ -4837,6 +4845,7 @@ export async function completeInteractivePersonalVaultLogin({
   unlockAndSyncPersonalVault,
   rememberSession,
   client = null,
+  recoverCloudForAccount = null,
 } = {}) {
   if (!user?.id || typeof activateAccountVault !== "function"
       || typeof unlockAndSyncPersonalVault !== "function"
@@ -4845,12 +4854,41 @@ export async function completeInteractivePersonalVaultLogin({
   }
   const passphrase = accountVaultPassphrase(password);
   const session = client ? capturePersonalVaultSession(client) : null;
-  if (session && session.accountID !== String(user.id).toLowerCase()) throw new Error("authentication_required");
-  const prepared = await activateAccountVault(user, passphrase);
+  const accountID = String(user.id).toLowerCase();
+  if (session && session.accountID !== accountID) throw new Error("authentication_required");
+
+  const recoverCloud = recoverCloudForAccount !== null;
+  const recoveryIdentity = recoverCloud ? client?.publicationIdentity?.() : null;
+  if (recoverCloud && (!recoveryIdentity || String(recoverCloudForAccount).toLowerCase() !== accountID)) {
+    throw new Error("authentication_required");
+  }
+
+  const prepared = recoverCloud
+    ? await activateAccountVault(user, null, { cloudRecoveryProbe: true })
+    : await activateAccountVault(user, passphrase);
   session?.requireCurrent();
-  if (prepared?.legacyOwnershipUnverified) throw new Error("legacy_vault_owner_unverified");
   const targetVault = prepared?.vault ?? null;
-  const result = await unlockAndSyncPersonalVault(passphrase, targetVault);
+  let result;
+  if (recoverCloud) {
+    if (!prepared?.legacyOwnershipUnverified) throw new Error("local_vault_changed");
+    const remote = await client.getVault();
+    session.requireCurrent();
+    if (!Number.isSafeInteger(remote?.revision) || remote.revision < 1) throw new Error("cloud_vault_copy_unavailable");
+    try {
+      await targetVault.recoverCloudCopy(remote, passphrase, {
+        deviceID: recoveryIdentity.deviceID,
+        requireCurrent: session.requireCurrent,
+      });
+    } catch (error) {
+      session.requireCurrent();
+      if (personalVaultOpenFailure(error)) throw new Error("remote_vault_recovery_required");
+      throw error;
+    }
+    result = { status: "cloud_recovered", revision: remote.revision };
+  } else {
+    if (prepared?.legacyOwnershipUnverified) throw new Error("legacy_vault_owner_unverified");
+    result = await unlockAndSyncPersonalVault(passphrase, targetVault);
+  }
   session?.requireCurrent();
   if (["local_only", "enrollment_pending"].includes(result?.status)) return { result, remembered: false };
   let remembered = false;
@@ -4896,6 +4934,11 @@ export function personalVaultStatePresentation(state) {
       title: "Personal Vault ожидает настройки",
       description: "Настройка продолжится автоматически, когда Cloud разрешит запись.",
       action: null,
+    },
+    ownership_unverified: {
+      title: "Открыть облачную копию Personal Vault",
+      description: "Подтвердите пароль, чтобы открыть записи из Cloud. Копия в этом браузере будет сохранена отдельно.",
+      action: "Открыть копию из Cloud",
     },
     error: {
       title: "Personal Vault временно недоступен",
@@ -5221,7 +5264,7 @@ export async function initializeCloudAccount({
     message.classList.toggle("success", tone === "success");
   }
 
-  async function activateAccountVault(user, passphrase = null) {
+  async function activateAccountVault(user, passphrase = null, { cloudRecoveryProbe = false } = {}) {
     cancelPendingEnrollment();
     if (!user?.id || typeof vaultUI.repository?.forAccount !== "function") {
       throw new Error("account_vault_storage_unavailable");
@@ -5236,6 +5279,7 @@ export async function initializeCloudAccount({
         accountRepository: vaultUI.repository.forAccount(user.id),
         legacyRepository: vaultUI.repository,
         passphrase,
+        cloudRecoveryProbe,
         onController: activation.onController,
         requireCurrent: activation.requireCurrent,
       });
@@ -5380,9 +5424,14 @@ export async function initializeCloudAccount({
     }
   }
 
+  function canExchangePersonalVaultKey() {
+    return vaultUI.state !== "ownership_unverified" && vaultUI.state !== "restoring";
+  }
+
   async function requestUnlockedVaultFromOtherTab() {
     const user = client.session();
-    if (!sessionChannel || !user || await vault.status() === "unlocked") return;
+    if (!sessionChannel || !user || !canExchangePersonalVaultKey()
+        || await vault.status() === "unlocked" || !canExchangePersonalVaultKey()) return;
     try {
       sessionChannel.postMessage({
         version: 1,
@@ -5398,32 +5447,38 @@ export async function initializeCloudAccount({
   sessionChannel?.addEventListener("message", (event) => {
     const value = event?.data;
     const user = client.session();
-    if (!value || value.version !== 1 || !user || value.userID !== user.id) return;
+    if (!value || value.version !== 1 || !user || value.userID !== user.id || !canExchangePersonalVaultKey()) return;
+    const targetVault = vault;
+    const sameHandoffContext = () => vault === targetVault && canExchangePersonalVaultKey();
     if (value.type === "request" && value.requester !== sessionTabID) {
-      try {
-        sessionChannel.postMessage({
-          version: 1,
-          type: "key",
-          requester: value.requester,
-          responder: sessionTabID,
-          userID: user.id,
-          key: vault.sessionKey(),
-        });
-      } catch {
-        // This tab is locked or the browser cannot clone CryptoKey values.
-      }
+      void (async () => {
+        try {
+          const session = capturePersonalVaultSession(client);
+          if (!await targetVault.hasAccountOwnership(user.id) || !sameHandoffContext()) return;
+          session.requireCurrent();
+          sessionChannel.postMessage({
+            version: 1,
+            type: "key",
+            requester: value.requester,
+            responder: sessionTabID,
+            userID: user.id,
+            key: targetVault.sessionKey(),
+          });
+        } catch {
+          // The tab is locked or the browser cannot clone CryptoKey values.
+        }
+      })();
       return;
     }
     if (value.type !== "key" || value.requester !== sessionTabID || value.responder === sessionTabID) return;
     void (async () => {
       try {
         const session = capturePersonalVaultSession(client);
-        const targetVault = vault;
-        if (await targetVault.status() !== "locked") return;
+        if (await targetVault.status() !== "locked" || !sameHandoffContext()) return;
         session.requireCurrent();
         await targetVault.unlockWithSessionKey(value.key);
         session.requireCurrent();
-        if (vault !== targetVault || !await targetVault.hasAccountOwnership(user.id)) {
+        if (!sameHandoffContext() || !await targetVault.hasAccountOwnership(user.id) || !sameHandoffContext()) {
           targetVault.lock();
           return;
         }
@@ -5431,6 +5486,7 @@ export async function initializeCloudAccount({
         let remembered = false;
         try { remembered = await targetVault.rememberSession(user.id) === true; } catch {}
         session.requireCurrent();
+        if (!sameHandoffContext()) { targetVault.lock(); return; }
         vaultUI.mode("unlocked");
         vaultUI.render();
         setText(vaultMessage, remembered
@@ -5710,7 +5766,8 @@ export async function initializeCloudAccount({
       } catch (error) {
         if (!isCurrent()) throw error;
         personalVaultError = String(error?.message ?? "");
-        vaultUI.mode("error", { allowReauthentication: true });
+        vaultUI.mode(personalVaultOwnershipError(personalVaultError) ? "ownership_unverified" : "error",
+          { allowReauthentication: true });
       }
       if (identity) {
         try {
@@ -5794,6 +5851,7 @@ export async function initializeCloudAccount({
     const button = vaultReauthenticateForm.querySelector('button[type="submit"]');
     const password = vaultReauthenticateForm.elements.password.value;
     if (!currentUser) return;
+    const recoverCloudForAccount = vaultUI.state === "ownership_unverified" ? currentUser.id : null;
     const attempt = ++reauthenticationAttempt, inputRevision = reauthenticationInputRevision;
     let operationGeneration = client.sessionGeneration();
     button.disabled = true;
@@ -5820,6 +5878,7 @@ export async function initializeCloudAccount({
         user,
         password,
         client,
+        recoverCloudForAccount,
         activateAccountVault,
         unlockAndSyncPersonalVault,
         rememberSession: (accountID, targetVault) => (targetVault ?? vault).rememberSession(accountID),
@@ -5831,6 +5890,19 @@ export async function initializeCloudAccount({
         try { await teamWorkspace?.activate(identity); } catch {}
       }
       if (client.sessionGeneration() !== operationGeneration) return;
+      if (outcome.result?.status === "cloud_recovered") {
+        vaultUI.mode("unlocked");
+        vaultUI.render();
+        publishSyncObservation(documentValue, {
+          scope: "personal", type: "result", recipient: user.id,
+          result: { status: "downloaded", revision: outcome.result.revision },
+        });
+        setText(vaultMessage, outcome.remembered
+          ? "Облачная копия Personal Vault открыта. Прежняя локальная копия сохранена."
+          : "Облачная копия Personal Vault открыта для этой страницы. Прежняя локальная копия сохранена.");
+        documentValue.querySelector("#local-vault-title")?.focus?.();
+        return;
+      }
       setText(vaultMessage, outcome.result?.status === "enrollment_pending" ? ""
         : outcome.result?.status === "local_only"
         ? vaultStorageCompatibilityMessage(outcome.result.issue) ?? personalVaultRecoveryMessage(outcome.result.issue) ?? personalVaultKeyMismatchMessage()
@@ -5852,14 +5924,17 @@ export async function initializeCloudAccount({
         setAccountMessage("Не удалось подтвердить вход. Войдите в Cloud повторно; Personal Vault не изменён.", "error");
         return;
       }
-      vaultUI.mode("error", { allowReauthentication: true });
-      setText(vaultMessage, vaultStorageCompatibilityMessage(String(error?.message ?? "")) ?? personalVaultRecoveryMessage(String(error?.message ?? "")) ?? (personalVaultOwnershipError(String(error?.message ?? ""))
+      const code = String(error?.message ?? "");
+      const ownershipRecovery = recoverCloudForAccount !== null || personalVaultOwnershipError(code);
+      vaultUI.mode(ownershipRecovery ? "ownership_unverified" : "error", { allowReauthentication: true });
+      setText(vaultMessage, vaultStorageCompatibilityMessage(code) ?? personalVaultRecoveryMessage(code) ?? (personalVaultOwnershipError(code)
         ? personalVaultLegacyUnverifiedMessage()
-        : String(error?.message ?? "") === "remote_wrapped_key_changed"
+        : code === "remote_wrapped_key_changed"
           ? personalVaultKeyMismatchMessage()
-        : String(error?.message ?? "") === "invalid_credentials"
+          : code === "invalid_credentials"
         ? "Пароль не подтверждён. Сессия остаётся активной; Personal Vault не изменён."
         : "Personal Vault не изменён. Повторите подтверждение пароля позже."));
+      if (ownershipRecovery) vaultReauthenticateForm.elements.password.focus?.();
     } finally {
       if (reauthenticationAttempt === attempt) {
         if (reauthenticationInputRevision === inputRevision) vaultReauthenticateForm.elements.password.value = "";
@@ -6180,7 +6255,7 @@ export async function initializeCloudAccount({
     if (!restoredVault && !prepared.legacyOwnershipUnverified) restoredVault = await vault.restoreRememberedSession(restoredUser.id);
     startupSession.requireCurrent();
     if (prepared.legacyOwnershipUnverified) {
-      vaultUI.mode("error", { allowReauthentication: true });
+      vaultUI.mode("ownership_unverified", { allowReauthentication: true });
       setText(vaultMessage, personalVaultLegacyUnverifiedMessage());
     } else if (restoredVault) {
       vaultUI.mode("unlocked");

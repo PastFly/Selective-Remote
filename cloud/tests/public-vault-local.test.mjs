@@ -79,6 +79,269 @@ function controller(repository, ids = [deviceID, ...recordIDs]) {
   });
 }
 
+async function inspectRecoveryStorage(indexedDB, changes = {}) {
+  const opened = indexedDB.open("selective-remote-cloud");
+  const database = await new Promise((resolve, reject) => {
+    opened.onsuccess = () => resolve(opened.result);
+    opened.onerror = () => reject(opened.error);
+  });
+  try {
+    return await new Promise((resolve, reject) => {
+      const tx = database.transaction("local-vault", Object.keys(changes).length ? "readwrite" : "readonly");
+      const store = tx.objectStore("local-vault");
+      for (const [key, value] of Object.entries(changes)) {
+        if (value === undefined) store.delete(key);
+        else store.put(value, key);
+      }
+      const keys = store.getAllKeys(), values = store.getAll();
+      tx.oncomplete = () => resolve(Object.fromEntries(keys.result.map((key, index) => [key, values.result[index]])));
+      tx.onabort = () => reject(tx.error);
+    });
+  } finally { database.close(); }
+}
+
+async function cloudRecoveryFixture() {
+  const indexedDB = new IDBFactory();
+  const root = createIndexedDBVaultRepository(indexedDB);
+  const accountID = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+  const repository = root.forAccount(accountID);
+  const source = controller(memoryRepository());
+  await source.create(passphrase);
+  await source.upsert({ id: recordIDs[0], type: "host", data: { title: "Cloud only", address: "cloud.invalid" } });
+  const { envelope } = await source.prepareUpload(6);
+  return { indexedDB, root, accountID, repository, remote: { revision: 7, envelope } };
+}
+
+test("Cloud-only recovery preserves every global legacy record and installs the existing Cloud revision", async () => {
+  const { indexedDB, root, accountID, repository, remote } = await cloudRecoveryFixture();
+  const legacy = controller(root);
+  await legacy.create(passphrase);
+  await legacy.upsert({ id: recordIDs[1], type: "host", data: { title: "Unverified", address: "old.invalid" } });
+  await legacy.rememberSession(accountID);
+  const before = await inspectRecoveryStorage(indexedDB);
+  const vault = controller(repository);
+
+  await vault.recoverCloudCopy(remote, passphrase, { deviceID });
+
+  const after = await inspectRecoveryStorage(indexedDB);
+  for (const key of Object.keys(before)) assert.deepEqual(after[key], before[key], key);
+  assert.deepEqual(vault.document().records.map(record => record.data.title), ["Cloud only"]);
+  assert.deepEqual(await vault.syncState(), { localRevision: 7, serverRevision: 7, dirty: false });
+  assert.equal(await vault.hasAccountOwnership(accountID), true);
+  const reopened = await prepareAccountScopedVault({ accountID, accountRepository: repository, legacyRepository: root, cryptoValue: webcrypto });
+  assert.notEqual(reopened.legacyOwnershipUnverified, true);
+});
+
+test("Cloud-only recovery archives an unverified account snapshot and revokes its remembered unlock", async () => {
+  const { indexedDB, accountID, repository, remote } = await cloudRecoveryFixture();
+  const old = controller(repository);
+  await old.create(passphrase);
+  await old.upsert({ id: recordIDs[1], type: "host", data: { title: "Unverified", address: "old.invalid" } });
+  assert.equal(await old.rememberSession(accountID), true);
+  const keys = accountVaultStorageKeys(accountID);
+  const previous = await repository.load();
+  const invalidOwnership = { version: 1, accountID: "not-a-uuid", wrappedKey: previous.envelope.wrappedKey };
+  const invalidSync = { legacyUnrecognized: true };
+  const before = await inspectRecoveryStorage(indexedDB, {
+    [keys.backup]: previous, [keys.ownership]: invalidOwnership, [keys.sync]: invalidSync,
+  });
+  const { generation } = await repository.loadSessionUnlockState();
+  const vault = controller(repository);
+
+  await vault.recoverCloudCopy(remote, passphrase, { deviceID });
+
+  assert.deepEqual(await repository.loadSessionUnlockState(), { generation: generation + 1, unlock: null });
+  assert.equal(await vault.hasAccountOwnership(accountID), true);
+  const after = await inspectRecoveryStorage(indexedDB);
+  const archives = Object.entries(after).filter(([key]) => key.startsWith(`personal-account:v1:${accountID}:cloud-recovery:`));
+  assert.equal(archives.length, 1);
+  const [archiveKey, archive] = archives[0];
+  assert.match(archiveKey, /:cloud-recovery:[a-f0-9-]{36}$/u);
+  assert.deepEqual(archive, {
+    version: 1, snapshot: before[keys.snapshot], sync: invalidSync, previous, ownership: invalidOwnership,
+  });
+  await repository.savePrevious(await repository.load());
+  assert.deepEqual((await inspectRecoveryStorage(indexedDB))[archiveKey], archive);
+  assert.deepEqual(vault.document().records.map(record => record.data.title), ["Cloud only"]);
+});
+
+test("Cloud-only recovery refuses a verified account snapshot", async () => {
+  const { indexedDB, repository, remote } = await cloudRecoveryFixture();
+  await controller(repository).create(passphrase);
+  const before = await inspectRecoveryStorage(indexedDB);
+
+  await assert.rejects(controller(repository).recoverCloudCopy(remote, passphrase, { deviceID }), /local_vault_owner_verified/u);
+
+  assert.deepEqual(await inspectRecoveryStorage(indexedDB), before);
+});
+
+test("Cloud-only recovery leaves the current bytes untouched on failed decryption or absent Cloud data", async () => {
+  const { indexedDB, root, repository, remote } = await cloudRecoveryFixture();
+  await controller(root).create(passphrase);
+  const before = await inspectRecoveryStorage(indexedDB);
+  const vault = controller(repository);
+
+  await assert.rejects(vault.recoverCloudCopy(remote, "not the correct recovery password", { deviceID }), /invalid_recovery_passphrase/u);
+  await assert.rejects(vault.recoverCloudCopy({ revision: 0, envelope: null }, passphrase, { deviceID }), /invalid_remote_vault/u);
+  const damaged = { ...remote, envelope: { ...remote.envelope, contentHash: "A".repeat(43) } };
+  await assert.rejects(vault.recoverCloudCopy(damaged, passphrase, { deviceID }), /vault_content_hash_mismatch/u);
+
+  assert.deepEqual(await inspectRecoveryStorage(indexedDB), before);
+  assert.equal(await vault.status(), "empty");
+});
+
+test("Cloud-only recovery loses to a concurrent local replacement or a retired session", async () => {
+  const { indexedDB, accountID, repository, remote } = await cloudRecoveryFixture();
+  await controller(repository, [recordIDs[0]]).create(passphrase);
+  const keys = accountVaultStorageKeys(accountID);
+  await inspectRecoveryStorage(indexedDB, { [keys.ownership]: undefined });
+  const old = await repository.load();
+  const changed = { ...old, deviceID: old.deviceID.toUpperCase() };
+  let sessionIsCurrent = true;
+  const racing = { ...repository, async replaceUnverifiedWithCloudIfCurrent(...args) {
+    await inspectRecoveryStorage(indexedDB, { [keys.snapshot]: changed });
+    return repository.replaceUnverifiedWithCloudIfCurrent(...args);
+  } };
+  const stale = { ...repository, replaceUnverifiedWithCloudIfCurrent(...args) {
+    sessionIsCurrent = false;
+    return repository.replaceUnverifiedWithCloudIfCurrent(...args);
+  } };
+
+  await assert.rejects(controller(racing).recoverCloudCopy(remote, passphrase, { deviceID }), /local_vault_changed/u);
+  const before = await inspectRecoveryStorage(indexedDB);
+  await assert.rejects(controller(stale).recoverCloudCopy(remote, passphrase, { deviceID, requireCurrent() {
+    if (!sessionIsCurrent) throw new Error("authentication_required");
+  } }), /authentication_required/u);
+
+  assert.deepEqual(await repository.load(), changed);
+  assert.deepEqual(await inspectRecoveryStorage(indexedDB), before);
+  assert.equal(Object.keys(before).some(key => key.includes(":cloud-recovery:")), false);
+});
+
+test("Cloud-only recovery preserves orphaned metadata and revokes the old unlock in an empty account slot", async () => {
+  const { indexedDB, accountID, repository, remote } = await cloudRecoveryFixture();
+  const old = controller(repository);
+  await old.create(passphrase);
+  const previous = await repository.load(), ownership = await repository.loadOwnershipBinding();
+  assert.equal(await old.rememberSession(accountID), true);
+  const { generation } = await repository.loadSessionUnlockState();
+  const keys = accountVaultStorageKeys(accountID), sync = { serverRevision: 1, localRevision: 1 };
+  await inspectRecoveryStorage(indexedDB, { [keys.snapshot]: undefined, [keys.backup]: previous, [keys.sync]: sync });
+
+  await controller(repository).recoverCloudCopy(remote, passphrase, { deviceID });
+
+  const after = await inspectRecoveryStorage(indexedDB);
+  const archives = Object.entries(after).filter(([key]) => key.startsWith(`personal-account:v1:${accountID}:cloud-recovery:`));
+  assert.equal(archives.length, 1);
+  assert.deepEqual(archives[0][1], { version: 1, snapshot: null, sync, previous, ownership });
+  assert.equal(after[keys.backup], undefined);
+  assert.deepEqual(await repository.loadSessionUnlockState(), { generation: generation + 1, unlock: null });
+  assert.equal((await repository.load()).revision, 7);
+});
+
+test("Cloud-only recovery aborts an empty-slot transaction if the session retires during its writes", async context => {
+  const { indexedDB, root, accountID, repository, remote } = await cloudRecoveryFixture();
+  await controller(root).create(passphrase);
+  const before = await inspectRecoveryStorage(indexedDB);
+  const keys = accountVaultStorageKeys(accountID);
+  let current = true;
+  const originalPut = IDBObjectStore.prototype.put;
+  context.mock.method(IDBObjectStore.prototype, "put", function (value, key) {
+    const result = originalPut.call(this, value, key);
+    if (key === keys.ownership) current = false;
+    return result;
+  });
+
+  await assert.rejects(controller(repository).recoverCloudCopy(remote, passphrase, { deviceID, requireCurrent() {
+    if (!current) throw new Error("authentication_required");
+  } }), /authentication_required/u);
+
+  assert.deepEqual(await inspectRecoveryStorage(indexedDB), before);
+});
+
+test("Cloud-only recovery probe leaves already verified global legacy storage unmigrated", async () => {
+  const { indexedDB, root, accountID, repository } = await cloudRecoveryFixture();
+  const legacy = controller(root);
+  await legacy.create(passphrase);
+  await legacy.rememberSession(accountID);
+  await markLegacyOwner(indexedDB, accountID);
+  const before = await inspectRecoveryStorage(indexedDB);
+
+  const result = await prepareAccountScopedVault({ accountID, accountRepository: repository, legacyRepository: root,
+    cryptoValue: webcrypto, passphrase, cloudRecoveryProbe: true });
+
+  assert.equal(result.legacyOwnershipUnverified ?? false, false);
+  assert.equal(result.legacyMigrated, false);
+  assert.equal(await result.vault.status(), "empty");
+  assert.deepEqual(await inspectRecoveryStorage(indexedDB), before);
+});
+
+test("Cloud-only recovery probe leaves an already verified and remembered account Vault locked", async () => {
+  const { indexedDB, root, accountID, repository } = await cloudRecoveryFixture();
+  const old = controller(repository);
+  await old.create(passphrase);
+  await old.rememberSession(accountID);
+  const before = await inspectRecoveryStorage(indexedDB);
+
+  const result = await prepareAccountScopedVault({ accountID, accountRepository: repository, legacyRepository: root,
+    cryptoValue: webcrypto, cloudRecoveryProbe: true });
+
+  assert.equal(result.legacyOwnershipUnverified ?? false, false);
+  assert.equal(result.restored, false);
+  assert.equal(await result.vault.status(), "locked");
+  assert.deepEqual(await inspectRecoveryStorage(indexedDB), before);
+});
+
+test("a stale unlocked copy cannot borrow ownership from an updated snapshot using the same wrapper", async () => {
+  const { accountID, repository } = await cloudRecoveryFixture();
+  const active = controller(repository);
+  await active.create(passphrase);
+  const stale = controller(repository);
+  await stale.unlock(passphrase);
+  const before = await repository.load();
+  assert.equal(await stale.hasAccountOwnership(accountID), true);
+
+  await active.upsert({ id: recordIDs[1], type: "host", data: { title: "Another version", address: "new.invalid" } });
+
+  const after = await repository.load();
+  assert.deepEqual(after.envelope.wrappedKey, before.envelope.wrappedKey);
+  assert.notEqual(after.envelope.ciphertext, before.envelope.ciphertext);
+  assert.equal(await stale.hasAccountOwnership(accountID), false);
+  assert.equal(await active.hasAccountOwnership(accountID), true);
+});
+
+test("Cloud-only recovery probe treats malformed legacy ownership as unverified without editing the copy", async () => {
+  const { indexedDB, root, accountID, repository } = await cloudRecoveryFixture();
+  await controller(root).create(passphrase);
+  const current = await root.load();
+  const before = await inspectRecoveryStorage(indexedDB, { "personal-legacy-owner:v1": {
+    version: 1, accountID: "not-a-uuid", wrappedKey: current.envelope.wrappedKey,
+  } });
+
+  for (const cloudRecoveryProbe of [false, true]) {
+    const result = await prepareAccountScopedVault({ accountID, accountRepository: repository, legacyRepository: root,
+      cryptoValue: webcrypto, passphrase, cloudRecoveryProbe });
+    assert.equal(result.legacyOwnershipUnverified, true);
+    assert.equal(result.legacyMigrated, false);
+  }
+  assert.deepEqual(await inspectRecoveryStorage(indexedDB), before);
+});
+
+test("active Vault ownership accepts equivalent historical casing and serialized field order", async () => {
+  const { indexedDB, accountID, repository } = await cloudRecoveryFixture();
+  const vault = controller(repository, [recordIDs[0]]);
+  await vault.create(passphrase);
+  const current = await repository.load();
+  const { snapshot } = accountVaultStorageKeys(accountID);
+  await inspectRecoveryStorage(indexedDB, { [snapshot]: {
+    envelope: Object.fromEntries(Object.entries(current.envelope).reverse()),
+    deviceID: current.deviceID.toUpperCase(),
+    revision: current.revision,
+  } });
+
+  assert.equal(await vault.hasAccountOwnership(accountID), true);
+});
+
 test("new local Vault persists only an encrypted envelope", async () => {
   const repository = memoryRepository();
   const vault = controller(repository);

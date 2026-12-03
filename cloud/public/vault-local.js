@@ -221,6 +221,24 @@ function validatedOwnershipBinding(value, accountID) {
   return clone(value);
 }
 
+function hasVerifiedSnapshotOwner(snapshot, binding, accountID) {
+  if (!binding) return false;
+  try {
+    return sameWrappedKey(validatedOwnershipBinding(binding, normalizedAccountID(accountID)).wrappedKey,
+      snapshot?.envelope?.wrappedKey);
+  } catch {
+    return false;
+  }
+}
+
+function sameSnapshotContents(left, right) {
+  const first = validatedSnapshot(left), second = validatedSnapshot(right);
+  return first.revision === second.revision && first.deviceID === second.deviceID
+    && envelopeKeys.every(key => key === "wrappedKey"
+      ? sameWrappedKey(first.envelope[key], second.envelope[key])
+      : first.envelope[key] === second.envelope[key]);
+}
+
 function clone(value) {
   return globalThis.structuredClone
     ? globalThis.structuredClone(value)
@@ -283,6 +301,63 @@ export function createIndexedDBVaultRepository(indexedDBValue = globalThis.index
           tx.onabort = () => reject(failure ?? new Error("local_vault_storage_failed"));
           tx.onerror = () => reject(failure ?? new Error("local_vault_storage_failed"));
           tx.oncomplete = () => resolve();
+        });
+      } finally { database.close(); }
+    },
+    async loadUnverifiedCloudRecoverySnapshot() {
+      if (accountID === null) throw new Error("invalid_local_vault_owner");
+      const snapshot = await transaction(indexedDBValue, "readonly", (store) => store.get(keys.snapshot));
+      if (snapshot === null) return null;
+      const binding = await transaction(indexedDBValue, "readonly", (store) => store.get(keys.ownership));
+      if (hasVerifiedSnapshotOwner(snapshot, binding, accountID)) throw new Error("local_vault_owner_verified");
+      validatedSnapshot(snapshot);
+      return snapshot;
+    },
+    async replaceUnverifiedWithCloudIfCurrent(expectedValue, nextValue, syncValue, { archiveID, requireCurrent }) {
+      if (accountID === null) throw new Error("invalid_local_vault_owner");
+      if (expectedValue !== null) validatedSnapshot(expectedValue);
+      const expectedSnapshot = JSON.stringify(expectedValue), next = validatedSnapshot(nextValue);
+      const metadata = validatedSyncMetadata(syncValue);
+      const normalizedID = normalizedAccountID(accountID);
+      const archiveKey = `${accountVaultKeyPrefix}${normalizedID}:cloud-recovery:${normalizedDeviceID(archiveID)}`;
+      const database = await openDatabase(indexedDBValue);
+      try {
+        await new Promise((resolve, reject) => {
+          const tx = database.transaction(storeName, "readwrite"), store = tx.objectStore(storeName);
+          let failure = null;
+          const requests = [keys.snapshot, keys.sync, keys.backup, keys.ownership, sessionUnlockGenerationKey]
+            .map(key => store.get(key));
+          let remaining = requests.length;
+          for (const request of requests) request.onsuccess = () => {
+            if (--remaining) return;
+            try {
+              requireCurrent();
+              const [snapshot, sync, previous, ownership, storedGeneration] = requests.map(item => item.result ?? null);
+              if (JSON.stringify(snapshot) !== expectedSnapshot) {
+                throw new Error("local_vault_changed");
+              }
+              if (hasVerifiedSnapshotOwner(snapshot, ownership, normalizedID)) throw new Error("local_vault_owner_verified");
+              const generation = storedGeneration ?? 0;
+              if (!Number.isSafeInteger(generation) || generation < 0 || generation === Number.MAX_SAFE_INTEGER) {
+                throw new Error("local_vault_storage_failed");
+              }
+              if ([snapshot, sync, previous, ownership].some(value => value !== null)) {
+                store.add({ version: 1, snapshot, sync, previous, ownership }, archiveKey);
+              }
+              store.delete(keys.backup);
+              store.delete(keys.sessionUnlock);
+              store.put(generation + 1, sessionUnlockGenerationKey);
+              store.put(next, keys.snapshot);
+              store.put(metadata, keys.sync);
+              const binding = store.put({ version: 1, accountID: normalizedID, wrappedKey: next.envelope.wrappedKey }, keys.ownership);
+              binding.onsuccess = () => {
+                try { requireCurrent(); } catch (error) { failure = error; tx.abort(); }
+              };
+            } catch (error) { failure = error; tx.abort(); }
+          };
+          tx.onabort = () => reject(failure ?? new Error("local_vault_storage_failed"));
+          tx.onerror = () => reject(failure ?? new Error("local_vault_storage_failed"));
+          tx.oncomplete = resolve;
         });
       } finally { database.close(); }
     },
@@ -653,6 +728,24 @@ export function createIndexedDBVaultRepository(indexedDBValue = globalThis.index
       const value = await transaction(indexedDBValue, "readonly", (store) => store.get(keys.ownership));
       return value == null ? null : validatedOwnershipBinding(value, normalizedAccountID(accountID));
     },
+    async hasCurrentSnapshotOwnership(expected, owner) {
+      if (accountID === null || normalizedAccountID(accountID) !== owner) return false;
+      const database = await openDatabase(indexedDBValue);
+      try {
+        return await new Promise((resolve, reject) => {
+          const tx = database.transaction(storeName, "readonly"), store = tx.objectStore(storeName);
+          const snapshot = store.get(keys.snapshot), binding = store.get(keys.ownership);
+          tx.oncomplete = () => {
+            try {
+              resolve(hasVerifiedSnapshotOwner(snapshot.result, binding.result, owner)
+                && sameSnapshotContents(snapshot.result, expected));
+            } catch (error) { reject(error); }
+          };
+          tx.onabort = () => reject(new Error("local_vault_storage_failed"));
+          tx.onerror = () => reject(new Error("local_vault_storage_failed"));
+        });
+      } finally { database.close(); }
+    },
     async saveOwnershipBinding(value) {
       if (accountID === null) throw new Error("invalid_local_vault_owner");
       const binding = validatedOwnershipBinding(value, normalizedAccountID(accountID));
@@ -689,6 +782,7 @@ export async function prepareAccountScopedVault({
   accountRepository,
   legacyRepository,
   passphrase = null,
+  cloudRecoveryProbe = false,
   cryptoValue = globalThis.crypto,
   now = () => new Date().toISOString(),
   randomUUID = () => cryptoValue.randomUUID(),
@@ -698,7 +792,7 @@ export async function prepareAccountScopedVault({
   const normalizedID = normalizedAccountID(accountID);
   if (!accountRepository || !legacyRepository) throw new Error("invalid_local_vault_repository");
   requireCurrent();
-  const unlockState = typeof accountRepository.loadSessionUnlockState === "function"
+  const unlockState = !cloudRecoveryProbe && typeof accountRepository.loadSessionUnlockState === "function"
     ? await accountRepository.loadSessionUnlockState() : null;
   requireCurrent();
   const unlockGeneration = unlockState?.generation ?? null;
@@ -710,14 +804,17 @@ export async function prepareAccountScopedVault({
   if (accountStatus !== "empty") {
     const stored = await accountRepository.load();
     requireCurrent();
-    const binding = typeof accountRepository.loadOwnershipBinding === "function"
-      ? await accountRepository.loadOwnershipBinding() : null;
+    let binding = null;
+    try {
+      binding = typeof accountRepository.loadOwnershipBinding === "function" ? await accountRepository.loadOwnershipBinding() : null;
+    } catch (error) {
+      if (!["invalid_local_vault_owner", "invalid_account"].includes(error?.message)) throw error;
+    }
     requireCurrent();
-    let ownership = null;
-    try { if (binding) ownership = validatedOwnershipBinding(binding, normalizedID); } catch {}
-    if (!ownership || !stored || !sameWrappedKey(ownership.wrappedKey, stored.envelope?.wrappedKey)) {
+    if (!hasVerifiedSnapshotOwner(stored, binding, normalizedID)) {
       return { vault, legacyMigrated: false, restored: false, legacyOwnershipUnverified: true };
     }
+    if (cloudRecoveryProbe) return { vault, legacyMigrated: false, restored: false };
     const restored = passphrase === null
       ? await vault.restoreRememberedSession(normalizedID)
       : false;
@@ -737,6 +834,18 @@ export async function prepareAccountScopedVault({
   requireCurrent();
   const legacySnapshot = legacyState.snapshot;
   if (!legacySnapshot) return { vault, legacyMigrated: false, restored: false };
+  const claimedOwner = hasVerifiedSnapshotOwner(legacySnapshot, legacyState.owner, legacyState.owner?.accountID)
+    ? normalizedAccountID(legacyState.owner.accountID) : null;
+  if (claimedOwner && claimedOwner !== normalizedID) return { vault, legacyMigrated: false, restored: false };
+  // Older clients could copy A's unlocked snapshot to B and even upload or
+  // remember it under B. Neither a matching remote wrapper nor a remembered
+  // key created by those clients proves ownership. Only a binding previously
+  // written by the protected migration is accepted; preserve other data for
+  // an explicit, independently verified recovery flow.
+  if (claimedOwner !== normalizedID) {
+    return { vault, legacyMigrated: false, restored: false, legacyOwnershipUnverified: true };
+  }
+  if (cloudRecoveryProbe) return { vault, legacyMigrated: false, restored: false };
   const remembered = typeof legacyRepository.loadSessionUnlock === "function"
     ? await legacyRepository.loadSessionUnlock()
     : null;
@@ -749,20 +858,6 @@ export async function prepareAccountScopedVault({
     cryptoValue, now, randomUUID,
   });
   let restored = false;
-  let claimedOwner = null;
-  if (legacyState.owner) {
-    const owner = validatedOwnershipBinding(legacyState.owner, normalizedAccountID(legacyState.owner.accountID));
-    if (sameWrappedKey(owner.wrappedKey, legacySnapshot.envelope?.wrappedKey)) claimedOwner = owner.accountID;
-  }
-  if (claimedOwner && claimedOwner !== normalizedID) return { vault, legacyMigrated: false, restored: false };
-  // Older clients could copy A's unlocked snapshot to B and even upload or
-  // remember it under B. Neither a matching remote wrapper nor a remembered
-  // key created by those clients proves ownership. Only a binding previously
-  // written by the protected migration is accepted; preserve other data for
-  // an explicit, independently verified recovery flow.
-  if (claimedOwner !== normalizedID) {
-    return { vault, legacyMigrated: false, restored: false, legacyOwnershipUnverified: true };
-  }
   await onController(legacyVault);
   requireCurrent();
   const rememberedAccount = remembered?.accountID ? String(remembered.accountID).toLowerCase() : null;
@@ -909,6 +1004,23 @@ export function createLocalVaultController({
 
   function requireGeneration(expected) {
     if (lockGeneration !== expected) throw new Error("local_vault_locked");
+  }
+
+  async function openCloudSnapshot(remote, deviceID, unwrapKey) {
+    const remoteSnapshot = validatedRemoteSnapshot({ revision: remote?.revision, deviceID, envelope: remote?.envelope });
+    const remoteKey = await unwrapKey(remoteSnapshot.envelope.wrappedKey);
+    const remoteDocument = validateVaultDocument(
+      await decryptVaultEnvelope(remoteKey, remoteSnapshot.envelope, cryptoValue),
+    );
+    return { remoteSnapshot, remoteKey, remoteDocument };
+  }
+
+  function useCloudSnapshot({ remoteSnapshot, remoteKey, remoteDocument }) {
+    snapshot = remoteSnapshot;
+    vaultKey = remoteKey;
+    document = remoteDocument;
+    pendingConflicts = null;
+    return clone(document);
   }
 
   async function stableDeviceID() {
@@ -1074,8 +1186,12 @@ export function createLocalVaultController({
 
     async hasAccountOwnership(accountValue) {
       requireUnlocked();
-      if (typeof repository.loadOwnershipBinding !== "function") return false;
       const accountID = normalizedAccountID(accountValue);
+      if (typeof repository.hasCurrentSnapshotOwnership === "function") {
+        const expected = snapshot;
+        return await repository.hasCurrentSnapshotOwnership(expected, accountID) && snapshot === expected;
+      }
+      if (typeof repository.loadOwnershipBinding !== "function") return false;
       const value = await repository.loadOwnershipBinding();
       if (!value) return false;
       const binding = validatedOwnershipBinding(value, accountID);
@@ -1456,27 +1572,41 @@ export function createLocalVaultController({
       const generation = lockGeneration;
       if (await repository.load()) throw new Error("local_vault_exists");
       const deviceID = await stableDeviceID();
-      const remoteSnapshot = validatedRemoteSnapshot({ revision, deviceID, envelope });
-      const nextVaultKey = await unwrapKey(remoteSnapshot.envelope.wrappedKey);
-      const nextDocument = validateVaultDocument(
-        await decryptVaultEnvelope(nextVaultKey, remoteSnapshot.envelope, cryptoValue),
-      );
+      const recovered = await openCloudSnapshot({ revision, envelope }, deviceID, unwrapKey);
       requireGeneration(generation);
       requireCurrent();
       if (typeof repository.saveInitial === "function") {
-        await repository.saveInitial(remoteSnapshot, { serverRevision: revision, localRevision: revision,
+        await repository.saveInitial(recovered.remoteSnapshot, { serverRevision: revision, localRevision: revision,
           serverContentHash: envelope.contentHash }, { requireCurrent });
       } else {
-        await repository.save(remoteSnapshot);
+        await repository.save(recovered.remoteSnapshot);
         await saveSyncMetadata({ serverRevision: revision, localRevision: revision, serverContentHash: envelope.contentHash });
       }
       requireGeneration(generation);
       requireCurrent();
-      snapshot = remoteSnapshot;
-      vaultKey = nextVaultKey;
-      document = nextDocument;
-      pendingConflicts = null;
-      return clone(document);
+      return useCloudSnapshot(recovered);
+    },
+
+    async recoverCloudCopy(remote, passphrase, { deviceID, requireCurrent = () => {} } = {}) {
+      if (snapshot || vaultKey || document) throw new Error("local_vault_not_locked");
+      if (typeof repository.loadUnverifiedCloudRecoverySnapshot !== "function"
+          || typeof repository.replaceUnverifiedWithCloudIfCurrent !== "function") {
+        throw new Error("local_vault_storage_unavailable");
+      }
+      const generation = lockGeneration;
+      const requireActiveRecovery = () => { requireGeneration(generation); requireCurrent(); };
+      requireActiveRecovery();
+      const expected = await repository.loadUnverifiedCloudRecoverySnapshot();
+      requireActiveRecovery();
+      const recovered = await openCloudSnapshot(remote, normalizedDeviceID(deviceID),
+        wrappedKey => unwrapVaultKey(wrappedKey, passphrase, cryptoValue));
+      requireActiveRecovery();
+      const { revision, envelope } = recovered.remoteSnapshot;
+      await repository.replaceUnverifiedWithCloudIfCurrent(expected, recovered.remoteSnapshot,
+        { serverRevision: revision, localRevision: revision, serverContentHash: envelope.contentHash },
+        { archiveID: randomUUID(), requireCurrent: requireActiveRecovery });
+      requireActiveRecovery();
+      return useCloudSnapshot(recovered);
     },
 
     async replaceLockedWithRemote() {

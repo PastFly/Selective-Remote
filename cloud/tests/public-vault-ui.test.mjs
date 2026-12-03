@@ -1266,6 +1266,96 @@ test("interactive login does not initialize or sync an unowned legacy local Vaul
   assert.equal(rememberCalls, 0);
 });
 
+test("explicit Cloud-copy recovery reads only the existing Vault for the confirmed account", async () => {
+  const accountID = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+  const deviceID = "22222222-2222-4222-8222-222222222222";
+  const password = "synthetic account password";
+  const user = { id: accountID };
+  const source = testVault(memoryVaultRepository(), [deviceID]);
+  await source.create(accountVaultPassphrase(password));
+  const remote = { revision: 4, envelope: (await source.prepareUpload(3)).envelope };
+  const calls = [];
+  const client = {
+    session: () => user,
+    publicationIdentity: () => ({ accountID, deviceID, sessionEpoch: "fresh" }),
+    async getVault() { calls.push("read"); return remote; },
+    async putVault() { assert.fail("recovery must not upload Cloud records"); },
+  };
+  const vault = {
+    async recoverCloudCopy(value, passphrase, { deviceID: receivedID, requireCurrent }) {
+      requireCurrent();
+      assert.equal(value, remote);
+      assert.equal(passphrase, accountVaultPassphrase(password));
+      assert.equal(receivedID, deviceID);
+      calls.push("restore");
+    },
+  };
+
+  const result = await completeInteractivePersonalVaultLogin({
+    user, password, client, recoverCloudForAccount: accountID,
+    activateAccountVault: async () => ({ vault, legacyOwnershipUnverified: true }),
+    unlockAndSyncPersonalVault: async () => assert.fail("recovery must not run normal synchronization"),
+    rememberSession: async (_account, current) => {
+      assert.equal(current, vault);
+      calls.push("remember");
+      return true;
+    },
+  });
+
+  assert.deepEqual(calls, ["read", "restore", "remember"]);
+  assert.deepEqual(result, { result: { status: "cloud_recovered", revision: 4 }, remembered: true });
+  assert.ok(personalVaultStatePresentation("ownership_unverified")?.action);
+});
+
+test("explicit Cloud-copy recovery rejects a different account or an empty remote before installing", async () => {
+  const id = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+  const user = { id };
+  const client = {
+    session: () => user,
+    publicationIdentity: () => ({ accountID: id, deviceID: "22222222-2222-4222-8222-222222222222", sessionEpoch: "fresh" }),
+    async getVault() { return { revision: 0, envelope: null }; },
+  };
+  const options = {
+    user, client, password: "synthetic account password",
+    unlockAndSyncPersonalVault: async () => assert.fail("unexpected ordinary sync"),
+    rememberSession: async () => assert.fail("unexpected remembered unlock"),
+  };
+
+  await assert.rejects(completeInteractivePersonalVaultLogin({
+    ...options, recoverCloudForAccount: "fff00000-ffff-4fff-8fff-ffffffffffff",
+    activateAccountVault: async () => assert.fail("other account must not activate a Vault"),
+  }), /authentication_required/u);
+  await assert.rejects(completeInteractivePersonalVaultLogin({
+    ...options, recoverCloudForAccount: id,
+    activateAccountVault: async () => ({ legacyOwnershipUnverified: true, vault: {
+      async recoverCloudCopy() { assert.fail("empty Cloud must not be installed"); },
+    } }),
+  }), /cloud_vault_copy_unavailable/u);
+});
+
+test("explicit Cloud-copy recovery ignores a Vault response from a retired session", async () => {
+  const accountID = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+  const user = { id: accountID };
+  let sessionEpoch = "fresh";
+  const client = {
+    session: () => user,
+    publicationIdentity: () => ({ accountID, deviceID: "22222222-2222-4222-8222-222222222222", sessionEpoch }),
+    async getVault() { sessionEpoch = "retired"; return { revision: 3 }; },
+  };
+  await assert.rejects(completeInteractivePersonalVaultLogin({
+    user, client, recoverCloudForAccount: accountID, password: "synthetic account password",
+    async activateAccountVault(_user, passphrase, options) {
+      assert.equal(passphrase, null);
+      assert.equal(options.cloudRecoveryProbe, true);
+      return { legacyOwnershipUnverified: true, vault: {
+        async recoverCloudCopy() { assert.fail("retired session must not install a Vault"); },
+      } };
+    },
+    unlockAndSyncPersonalVault: async () => assert.fail("unexpected ordinary sync"),
+    rememberSession: async () => assert.fail("unexpected remembered unlock"),
+  }), /authentication_required/u);
+});
+
 test("an existing remote Vault is imported instead of being replaced with an empty r1", async () => {
   const passphrase = accountVaultPassphrase("account B password is long enough");
   const source = testVault(memoryVaultRepository(), ["11111111-1111-4111-8111-111111111111"]);

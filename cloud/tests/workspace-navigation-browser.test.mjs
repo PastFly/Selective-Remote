@@ -3,10 +3,23 @@ import { mkdir, readFile } from "node:fs/promises";
 import { basename, extname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
+import { encryptVaultPayload, generateVaultKey, wrapVaultKey } from "../public/vault-crypto.js";
+import { createEmptyVaultDocument, upsertVaultRecord } from "../public/vault-model.js";
 
 const origin = "https://cloud-workspace-fixture.invalid";
 const publicRoot = fileURLToPath(new URL("../public/", import.meta.url));
 const types = { ".html": "text/html", ".css": "text/css", ".js": "text/javascript" };
+
+async function fulfillWorkspaceAsset(route, url) {
+  const file = url.pathname === "/" || url.pathname.startsWith("/app/")
+    ? "index.html" : basename(url.pathname);
+  const type = types[extname(file)];
+  if (!type) return route.fulfill({ status: 404 });
+  let body = await readFile(join(publicRoot, file), "utf8");
+  if (file === "index.html") body = body.replace(/\s*<script type="module" src="\/app\.js[^"]*"><\/script>/u, "");
+  if (file === "app.js") body = body.slice(0, body.lastIndexOf('\nif (typeof document !== "undefined") {'));
+  return route.fulfill({ contentType: type, body });
+}
 
 test("workspace navigation keeps the selected scope and record creation visible", {
   skip: !process.env.PLAYWRIGHT_MODULE || !process.env.CHROMIUM_PATH,
@@ -29,14 +42,7 @@ test("workspace navigation keeps the selected scope and record creation visible"
         await page.route("**/*", async route => {
           const url = new URL(route.request().url());
           if (url.origin !== origin) return route.abort();
-          const file = url.pathname === "/" || url.pathname.startsWith("/app/")
-            ? "index.html" : basename(url.pathname);
-          const type = types[extname(file)];
-          if (!type) return route.fulfill({ status: 404 });
-          let body = await readFile(join(publicRoot, file), "utf8");
-          if (file === "index.html") body = body.replace(/\s*<script type="module" src="\/app\.js[^"]*"><\/script>/u, "");
-          if (file === "app.js") body = body.slice(0, body.lastIndexOf('\nif (typeof document !== "undefined") {'));
-          await route.fulfill({ contentType: type, body });
+          await fulfillWorkspaceAsset(route, url);
         });
         await page.goto(origin);
         await page.evaluate(async ({ theme, locale }) => {
@@ -217,6 +223,124 @@ test("workspace navigation keeps the selected scope and record creation visible"
         assert.equal(new URL(page.url()).pathname, "/app/settings");
         assert.equal(await page.locator("#workspace-settings").isVisible(), true);
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), true);
+        assert.deepEqual(errors, []);
+      } finally { await page.close(); }
+    }
+  } finally { await browser.close(); }
+});
+
+test("Personal Vault opens a Cloud copy only after explicit recovery in the signed-in workspace", {
+  skip: !process.env.PLAYWRIGHT_MODULE || !process.env.CHROMIUM_PATH,
+  timeout: 45000,
+}, async () => {
+  const account = { id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", email: "recovery@example.invalid",
+    username: "recovery", displayName: "Synthetic recovery" };
+  const deviceID = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+  const binding = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+  const password = "synthetic-cloud-recovery-password";
+  const recordTitle = "TEST-ONLY-CODEX-CLOUD-RECOVERY";
+  const vaultKey = await generateVaultKey();
+  const wrappedKey = await wrapVaultKey(vaultKey, `selective-remote:account-password:v1:${password}`);
+  const payload = upsertVaultRecord(createEmptyVaultDocument(), {
+    type: "host", data: { title: recordTitle, address: "recovery.example.invalid", protocol: "ssh", port: 22 }, deviceID,
+  });
+  const { baseRevision, ...wireEnvelope } = await encryptVaultPayload({ vaultKey, wrappedKey, payload, baseRevision: 3 });
+  const remote = { id: "dddddddd-dddd-4ddd-8ddd-dddddddddddd", revision: baseRevision + 1,
+    updatedAt: "2026-12-02T00:00:00.000Z", ...wireEnvelope };
+  const token = "s".repeat(43);
+  const screenshotDir = process.env.SR_UX_SCREENSHOTS_DIR;
+  if (screenshotDir) await mkdir(screenshotDir, { recursive: true });
+  const { chromium } = await import(pathToFileURL(process.env.PLAYWRIGHT_MODULE));
+  const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_PATH, args: ["--no-sandbox"] });
+  try {
+    for (const [width, theme, locale, action] of [
+      [390, "graphite", "ru", "Открыть копию из Cloud"],
+      [390, "light", "en", "Open Cloud copy"],
+      [1440, "light", "ru", "Открыть копию из Cloud"],
+      [1440, "graphite", "en", "Open Cloud copy"],
+    ]) {
+      const page = await browser.newPage({ viewport: { width, height: 900 } });
+      const requests = [];
+      const errors = [];
+      page.on("pageerror", error => errors.push(error.message));
+      try {
+        await page.route("**/*", async route => {
+          const request = route.request();
+          const url = new URL(request.url());
+          if (url.origin !== origin) return route.abort();
+          if (!url.pathname.startsWith("/v1/")) return fulfillWorkspaceAsset(route, url);
+          requests.push(`${request.method()} ${url.pathname}`);
+          const headers = { "X-Selective-Session-Binding": binding };
+          if (url.pathname === "/v1/meta") return route.fulfill({ headers: { "X-Selective-V1-Write-Fence": "1" }, json: {} });
+          if (url.pathname === "/v1/me") return route.fulfill({ headers, json: { ...account, deviceID } });
+          if (url.pathname === "/v1/auth/login") {
+            const body = request.postDataJSON();
+            if (body.email !== account.email || body.password !== password || body.device?.id !== deviceID) {
+              return route.fulfill({ status: 401, json: { error: "invalid_credentials" } });
+            }
+            return route.fulfill({ headers, json: { token, user: account, deviceID } });
+          }
+          if (url.pathname === "/v1/vault" && request.method() === "GET") {
+            if (request.headers().authorization !== `Bearer ${token}`) {
+              return route.fulfill({ status: 401, json: { error: "unauthorized" } });
+            }
+            return route.fulfill({ json: remote });
+          }
+          return route.fulfill({ status: 404, json: {} });
+        });
+        await page.goto(`${origin}/app/personal-vault`);
+        const legacy = await page.evaluate(async ({ binding, locale, theme }) => {
+          document.documentElement.classList.remove("app-booting");
+          document.documentElement.dataset.theme = theme;
+          window.SelectiveRemoteI18n.setLocale(locale);
+          sessionStorage.setItem("selective-remote:browser-session-binding:v1", binding);
+          const { authorizeVaultStorageUpgrade } = await import("/vault-storage.js");
+          const { createIndexedDBVaultRepository, createLocalVaultController } = await import("/vault-local.js");
+          const { initializeCloudAccount, initializeLocalVault, initializePortalNavigation } = await import("/app.js");
+          authorizeVaultStorageUpgrade();
+          const repository = createIndexedDBVaultRepository();
+          const oldVault = createLocalVaultController({ repository });
+          await oldVault.create("synthetic-legacy-recovery-password");
+          await oldVault.upsert({ type: "host", data: { title: "Unverified old Host", address: "legacy.example.invalid" } });
+          oldVault.lock();
+          const vaultUI = await initializeLocalVault({ repository });
+          let navigation;
+          const cloud = await initializeCloudAccount({ vaultUI, onSessionChange: user => navigation?.sessionChanged(user) });
+          navigation = initializePortalNavigation({ vaultUI, showAuthMode: cloud.showAuth });
+          navigation.sessionChanged(cloud.client.session());
+          return repository.loadLegacyState();
+        }, { binding, locale, theme });
+
+        const personal = page.locator("#local-vault");
+        const recovery = personal.locator("#local-vault-reauthenticate-form");
+        const passwordInput = recovery.locator('input[type="password"]');
+        const submit = recovery.getByRole("button", { name: action, exact: true });
+        assert.equal(await personal.getAttribute("data-vault-state"), "ownership_unverified");
+        assert.equal(await personal.locator("#local-vault-workspace").isHidden(), true);
+        assert.equal(await submit.isVisible(), true);
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), true);
+        assert.equal(requests.some(request => request.endsWith(" /v1/vault")), false);
+        if (screenshotDir) await page.screenshot({ path: join(screenshotDir, `recovery-${width}-${locale}-${theme}.png`) });
+        await passwordInput.fill(password);
+        await passwordInput.press("Tab");
+        assert.equal(await submit.evaluate(button => button === document.activeElement), true);
+        await page.keyboard.press("Enter");
+        try {
+          await personal.getByText(recordTitle, { exact: true }).first().waitFor({ timeout: 8000 });
+        } catch (error) {
+          const state = await personal.getAttribute("data-vault-state");
+          const message = await personal.locator("#local-vault-message").textContent();
+          assert.fail(`Recovery stayed in ${state}: ${message}. Requests: ${requests.join(", ")}. ${error.message}`);
+        }
+        assert.equal(await personal.getAttribute("data-vault-state"), "unlocked");
+        assert.equal(await personal.getByText("Unverified old Host", { exact: true }).count(), 0);
+        assert.deepEqual(await page.evaluate(async () => {
+          const { createIndexedDBVaultRepository } = await import("/vault-local.js");
+          return createIndexedDBVaultRepository().loadLegacyState();
+        }), legacy);
+        assert.ok(requests.includes("POST /v1/auth/login"));
+        assert.ok(requests.includes("GET /v1/vault"));
+        assert.equal(requests.includes("PUT /v1/vault"), false);
         assert.deepEqual(errors, []);
       } finally { await page.close(); }
     }
