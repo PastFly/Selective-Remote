@@ -106,7 +106,7 @@ async function fixture(t) {
     input: { email: user.email, password, ...overrides }, accountDevices, ensureIdentity,
     login: (input) => client.login(input),
   });
-  return { pool, store, service, fetchValue, client, a, b, legacyID, replacementID, accountDevices, ensureIdentity,
+  return { pool, fetchValue, client, a, b, legacyID, replacementID, accountDevices, ensureIdentity,
     identityRecords, login, attempts, failures, replacements: () => replacements };
 }
 
@@ -148,15 +148,32 @@ test("a Mac reusing its installation device gets one conflict and leaves both ac
   async function seedVault(account, device, marker) {
     const response = await login(account, device);
     assert.equal(response.status, 200);
-    const { token, user } = await response.json();
+    const { token, user, deviceID } = await response.json();
     assert.equal(user.id, account.id);
-    const session = await f.service.authenticate(token);
+    assert.equal(deviceID, device.id);
     const vaultKey = await generateVaultKey(webcrypto);
     const wrappedKey = await wrapVaultKey(vaultKey, password, webcrypto);
     const envelope = await encryptVaultPayload({
       vaultKey, wrappedKey, payload: { marker }, baseRevision: 0, cryptoValue: webcrypto,
     });
-    assert.deepEqual(await f.store.putVault(session, envelope), { conflict: false, revision: 1 });
+    // The test database already has each account's empty Vault from registration.
+    // Populate its head and history directly as the starting state for the login test.
+    const seeded = await f.pool.query(`
+      WITH vault AS (
+        UPDATE personal_vaults
+        SET revision = 1, envelope_version = $2, wrapped_key = $3, ciphertext = $4, nonce = $5,
+            auth_tag = $6, content_hash = $7, updated_by_device_id = $8, updated_at = now()
+        WHERE user_id = $1 AND revision = 0
+        RETURNING id, revision, envelope_version, wrapped_key, ciphertext, nonce, auth_tag, content_hash, updated_by_device_id
+      )
+      INSERT INTO vault_revisions (vault_id, revision, envelope_version, wrapped_key, ciphertext, nonce,
+                                   auth_tag, content_hash, updated_by_device_id)
+      SELECT id, revision, envelope_version, wrapped_key, ciphertext, nonce, auth_tag, content_hash, updated_by_device_id
+      FROM vault`, [
+      account.id, envelope.envelopeVersion, envelope.wrappedKey, envelope.ciphertext,
+      envelope.nonce, envelope.authTag, envelope.contentHash, deviceID,
+    ]);
+    assert.equal(seeded.rowCount, 1);
     return token;
   }
 
@@ -167,17 +184,20 @@ test("a Mac reusing its installation device gets one conflict and leaves both ac
 
   async function readAccountState() {
     const scope = [[f.a.id, f.b.id]];
-    const [vaults, devices, sessions] = await Promise.all([
+    const [vaults, revisions, devices, sessions] = await Promise.all([
       f.pool.query("SELECT * FROM personal_vaults WHERE user_id = ANY($1::uuid[]) ORDER BY id", scope),
+      f.pool.query(`SELECT r.* FROM vault_revisions r JOIN personal_vaults v ON v.id = r.vault_id
+                    WHERE v.user_id = ANY($1::uuid[]) ORDER BY r.vault_id, r.revision`, scope),
       f.pool.query("SELECT * FROM devices WHERE user_id = ANY($1::uuid[]) ORDER BY id", scope),
       f.pool.query(`SELECT id, user_id, device_id, created_at, expires_at, last_used_at, revoked_at
                     FROM sessions WHERE user_id = ANY($1::uuid[]) ORDER BY id`, scope),
     ]);
-    return { vaults: vaults.rows, devices: devices.rows, sessions: sessions.rows };
+    return { vaults: vaults.rows, revisions: revisions.rows, devices: devices.rows, sessions: sessions.rows };
   }
 
   const before = await readAccountState();
   assert.deepEqual(before.vaults.map(row => Number(row.revision)), [1, 1]);
+  assert.deepEqual(before.revisions.map(row => row.ciphertext), before.vaults.map(row => row.ciphertext));
   assert.notEqual(before.vaults[0].ciphertext, before.vaults[1].ciphertext);
   assert.equal(before.devices.length, 2);
   assert.equal(before.devices.find(row => row.id === macDevice.id)?.user_id, f.a.id);
