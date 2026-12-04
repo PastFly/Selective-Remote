@@ -147,9 +147,16 @@ MOUNT="$4"
 DMG="$5"
 CLEANUP_DMG="$6"
 PUBLISHER_REQUIREMENT="$7"
+INSTALLED_EXECUTABLE="$8"
+STAGING=""
+BACKUP=""
 cleanup() {
     status=$?
     /usr/bin/hdiutil detach "$MOUNT" >/dev/null 2>&1 || true
+    # Keep the original bundle if restoring it failed.
+    if [ -n "$STAGING" ] && [ ! -e "$BACKUP" ] && [ ! -L "$BACKUP" ]; then
+        /bin/rm -rf "$STAGING"
+    fi
     if [ "$status" = "0" ]; then
         if [ "$CLEANUP_DMG" = "1" ]; then
             /bin/rm -f "$DMG"
@@ -157,18 +164,55 @@ cleanup() {
     fi
     /bin/rm -f "$0"
 }
+installed_candidate_is_unchanged() {
+    [ "$(bundle_identity "$DST")" = "$STAGED_ID" ]
+}
+bundle_identity() {
+    /usr/bin/stat -f '%d:%i' "$1" 2>/dev/null
+}
 trap cleanup EXIT
 while /bin/kill -0 "$PID" 2>/dev/null; do
     /bin/sleep 0.2
 done
-BACKUP="${DST}.selective-remote-backup.$$"
-/bin/rm -rf "$BACKUP"
+ORIGINAL_ID=$(bundle_identity "$DST") || exit 1
+if ! STAGING=$(/usr/bin/mktemp -d "${DST}.selective-remote-install.XXXXXX"); then
+    /usr/bin/open "$DST" >/dev/null 2>&1 || true
+    exit 1
+fi
+STAGED="$STAGING/Replacement.app"
+BACKUP="$STAGING/Previous.app"
+if ! /usr/bin/ditto "$SRC" "$STAGED" ||
+   ! /usr/bin/codesign --verify --deep --strict -R "$PUBLISHER_REQUIREMENT" "$STAGED" ||
+   ! STAGED_ID=$(bundle_identity "$STAGED"); then
+    /usr/bin/open "$DST" >/dev/null 2>&1 || true
+    exit 1
+fi
+# The original app may have been reopened while the copy was being verified.
+if ! RUNNING_EXECUTABLES=$(/bin/ps -A -ww -o comm=); then
+    /usr/bin/open "$DST" >/dev/null 2>&1 || true
+    exit 1
+fi
+if printf '%s\n' "$RUNNING_EXECUTABLES" | /usr/bin/grep -Fqx -- "$INSTALLED_EXECUTABLE" ||
+   [ "$(bundle_identity "$DST")" != "$ORIGINAL_ID" ]; then
+    exit 1
+fi
 if ! /bin/mv "$DST" "$BACKUP"; then
     /usr/bin/open "$DST" >/dev/null 2>&1 || true
     exit 1
 fi
-if /usr/bin/ditto "$SRC" "$DST" && /usr/bin/codesign --verify --deep --strict -R "$PUBLISHER_REQUIREMENT" "$DST" &&
-    /usr/bin/open "$DST"; then
+if [ -e "$DST" ] || [ -L "$DST" ] || ! /bin/mv "$STAGED" "$DST"; then
+    if [ ! -e "$DST" ] && [ ! -L "$DST" ]; then
+        /bin/mv "$BACKUP" "$DST"
+        /usr/bin/open "$DST"
+    fi
+    exit 1
+fi
+installed_candidate_is_unchanged || exit 1
+open_status=0
+/usr/bin/open "$DST" || open_status=$?
+# Leave the backup available if the destination changed during handoff.
+installed_candidate_is_unchanged || exit 1
+if [ "$open_status" -eq 0 ]; then
     /bin/rm -rf "$BACKUP"
 else
     /bin/rm -rf "$DST"
