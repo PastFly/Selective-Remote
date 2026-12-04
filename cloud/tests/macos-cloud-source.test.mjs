@@ -173,7 +173,8 @@ test("macOS Cloud settings expose device-bound sign-in and native Team managemen
   assert.match(settings, /identityManager\.identity/);
   assert.match(settings, /publicKey: identity\.publicKey/);
   assert.match(settings, /restoreStoredSession/);
-  assert.match(settings, /client\.currentUser/);
+  assert.match(settings, /client\.currentAccount\(endpoint: url, session: session\)/);
+  assert.match(settings, /NativeCloudWorkspace\.bindCloudIdentity\(endpoint: url, accountID: accountID, deviceID: deviceID\)/);
   assert.match(settings, /client\.teams/);
   assert.match(settings, /client\.sharedVaults/);
   assert.match(settings, /client\.logout/);
