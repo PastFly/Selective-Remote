@@ -548,12 +548,14 @@ struct CloudSettingsView: View {
                 value: localProfileTitle(NativeCloudWorkspace.current.profile)
             )
             if !localProfiles.isEmpty {
-                Picker(UpdateLocalization.text(ru: "При следующем запуске", en: "On Next Launch"), selection: Binding(
-                    get: { nextLocalProfile }, set: selectLocalProfile
-                )) {
+                Picker(UpdateLocalization.text(ru: "При следующем запуске", en: "On Next Launch"), selection: $nextLocalProfile) {
                     ForEach(localProfiles) { profile in
                         Text(localProfileTitle(profile)).tag(profile.id)
                     }
+                }
+                .onChange(of: nextLocalProfile) { _, id in
+                    guard (try? NativeCloudWorkspace.registry.selectedID()) != id else { return }
+                    selectLocalProfile(id)
                 }
             }
             Button(UpdateLocalization.text(ru: "Добавить профиль…", en: "Add Profile…"), systemImage: "plus") {
@@ -588,7 +590,10 @@ struct CloudSettingsView: View {
         do {
             try NativeCloudWorkspace.registry.select(id)
             reloadLocalProfiles()
-        } catch { localProfileError = error.localizedDescription }
+        } catch {
+            nextLocalProfile = (try? NativeCloudWorkspace.registry.selectedID()) ?? NativeCloudWorkspace.current.profile.id
+            localProfileError = error.localizedDescription
+        }
     }
 
     private func createLocalProfile() {
