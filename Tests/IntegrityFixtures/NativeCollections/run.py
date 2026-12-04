@@ -22,7 +22,7 @@ snippet_path = 'Sources/SelectiveRemote/TerminalCommandHistory.swift'
 def make_app(source, name):
     key = extract(source, r'private let profilesKey = ([^\n]+)')
     body = extract(source, r'    private func saveProfiles\(\) \{\n(.*?)\n    \}').replace('UserDefaults.standard', 'FakePreferences.standard')
-    return f'class {name} {{ var profiles: [Record] = []; let profilesKey = {key}\nfunc saveProfiles() {{\n{body}\n}}\n}}\n'
+    return f'class {name} {{ var profiles: [Record] = []; let workspaceDefaults = FakePreferences.standard; let profilesKey = {key}\nfunc saveProfiles() {{\n{body}\n}}\n}}\n'
 def make_snippets(source, name):
     key = extract(source, r'static let templates = ([^\n]+)')
     if name == 'OldSnippets':

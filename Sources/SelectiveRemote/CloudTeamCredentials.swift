@@ -566,26 +566,26 @@ struct SelectiveRemoteTeamCredentialsView: View {
     @State private var query = ""
     @State private var selectedCredentialID: UUID?
     @State private var selectedVaultKey = ""
-    @AppStorage("SelectiveRemote.team-credential.kind-filter.v1")
+    @AppStorage("SelectiveRemote.team-credential.kind-filter.v1", store: NativeCloudWorkspace.current.defaults)
     private var kindFilter = SelectiveRemoteTeamCredentialKindFilter.all
-    @AppStorage("SelectiveRemote.team-credential.sort-mode.v1")
+    @AppStorage("SelectiveRemote.team-credential.sort-mode.v1", store: NativeCloudWorkspace.current.defaults)
     private var sortMode = SelectiveRemoteTeamCredentialSortMode.title
     @State private var expandedVaultKeys = Set<String>()
     @State private var expandedFolderKeys = Set<String>()
-    @AppStorage("SelectiveRemote.team-credential.expanded-vaults.v1")
+    @AppStorage("SelectiveRemote.team-credential.expanded-vaults.v1", store: NativeCloudWorkspace.current.defaults)
     private var expandedVaultKeysStorage = ""
-    @AppStorage("SelectiveRemote.team-credential.expanded-folders.v1")
+    @AppStorage("SelectiveRemote.team-credential.expanded-folders.v1", store: NativeCloudWorkspace.current.defaults)
     private var expandedFolderKeysStorage = ""
-    @AppStorage("SelectiveRemote.team-credential.expansion-initialized.v1")
+    @AppStorage("SelectiveRemote.team-credential.expansion-initialized.v1", store: NativeCloudWorkspace.current.defaults)
     private var expansionInitialized = false
     @State private var revealedCredentialIDs: Set<UUID> = []
     @State private var revealTasks: [UUID: Task<Void, Never>] = [:]
     @State private var feedback = ""
     @State private var organizationEditorCredential: SelectiveRemoteTeamCredential?
     @State private var isOrganizing = false
-    @AppStorage("SelectiveRemote.cloud.endpoint.v1")
+    @AppStorage("SelectiveRemote.cloud.endpoint.v1", store: NativeCloudWorkspace.current.defaults)
     private var endpoint = SelectiveRemoteCloudEndpoint.production
-    @AppStorage("SelectiveRemote.cloud.device-id.v1")
+    @AppStorage("SelectiveRemote.cloud.device-id.v1", store: NativeCloudWorkspace.current.defaults)
     private var storedDeviceID = ""
 
     private let identityManager = SelectiveRemoteTeamDeviceIdentityManager()

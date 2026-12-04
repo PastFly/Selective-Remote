@@ -34,7 +34,7 @@ final class TerminalStartupSnippetSequenceStore: ObservableObject {
     private let key = NativeStorageMigration.newKey(for: "SelectiveRemote.terminal.startupSnippetSequences.v1")!
     private var records: [TerminalStartupSnippetSequenceRecord]
 
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = NativeCloudWorkspace.current.defaults) {
         self.defaults = defaults
         if let data = defaults.data(forKey: key),
            let decoded = try? JSONDecoder().decode(

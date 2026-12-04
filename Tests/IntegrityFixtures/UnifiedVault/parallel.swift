@@ -16,6 +16,13 @@ final class FakeDefaults {
  func stringArray(forKey key: String) -> [String]? { values[key] as? [String] }
  func set(_ value: Any?, forKey key: String) { values[key] = value }
 }
+enum NativeCloudWorkspace {
+ static let current = Self.legacy
+ case legacy
+ var credentialNamespace: String? { nil }
+ var defaults: FakeDefaults { .standard }
+ var supportDirectory: URL { fixtureDirectory }
+}
 let fixtureDirectory = URL(fileURLWithPath: ProcessInfo.processInfo.environment["SR_FIXTURE_DIR"]!, isDirectory: true)
 let itemURL = fixtureDirectory.appendingPathComponent("item.json")
 let workerID = CommandLine.arguments[1]

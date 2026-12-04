@@ -133,7 +133,7 @@ func managementWorkspaceCompositionContract() throws {
     #expect(controls.contains("struct ProfileCollectionDisplayModePicker"))
     #expect(controls.contains(".pickerStyle(.segmented)"))
     #expect(content.contains("ProfileCollectionDisplayModePicker(selection: $teamHostDisplayMode)"))
-    #expect(content.contains("@AppStorage(\"SelectiveRemote.team-host.display-mode.v1\")"))
+    #expect(content.contains("@AppStorage(\"SelectiveRemote.team-host.display-mode.v1\", store: NativeCloudWorkspace.current.defaults)"))
     #expect(teamHosts.contains("ProfileCollectionDisplayModePicker(selection: $displayMode)"))
     #expect(teamSnippets.contains("ProfileCollectionDisplayModePicker(selection: $displayMode)"))
     #expect(!controls.contains("ProfileCollectionDisplayModeMenuItems"))

@@ -844,7 +844,7 @@ struct DiagnosticsCenterView: View {
     }
 
     private func openCloudDevices() {
-        let raw = UserDefaults.standard.string(forKey: "SelectiveRemote.cloud.endpoint.v1")
+        let raw = NativeCloudWorkspace.current.defaults.string(forKey: "SelectiveRemote.cloud.endpoint.v1")
             ?? SelectiveRemoteCloudEndpoint.production
         guard let endpoint = try? SelectiveRemoteCloudEndpoint.normalized(raw),
               let url = SelectiveRemoteCloudPortalURL.devices(endpoint: endpoint)

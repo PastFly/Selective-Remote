@@ -198,7 +198,7 @@ final class TerminalSessionLogStore: ObservableObject {
 
     init(
         rootURL: URL? = nil,
-        defaults: UserDefaults = .standard,
+        defaults: UserDefaults = NativeCloudWorkspace.current.defaults,
         maximumLogBytes: Int64 = 10 * 1_024 * 1_024,
         maximumRecordCount: Int = 500
     ) {
@@ -365,13 +365,12 @@ final class TerminalSessionLogStore: ObservableObject {
     }
 
     private static func defaultRootURL() -> URL {
-        let applicationSupport = FileManager.default.urls(
-            for: .applicationSupportDirectory,
-            in: .userDomainMask
-        ).first ?? FileManager.default.temporaryDirectory
-        return applicationSupport
-            .appendingPathComponent("Selective Remote", isDirectory: true)
-            .appendingPathComponent("Session Logs", isDirectory: true)
+        let workspace = NativeCloudWorkspace.current
+        let support = workspace.isLegacy
+            ? (FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+                ?? FileManager.default.temporaryDirectory).appendingPathComponent("Selective Remote", isDirectory: true)
+            : workspace.supportDirectory
+        return support.appendingPathComponent("Session Logs", isDirectory: true)
     }
 
     private static let filenameDateFormatter: DateFormatter = {

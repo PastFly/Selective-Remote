@@ -70,6 +70,11 @@ enum SelectiveRemoteCloudError: LocalizedError, Equatable {
                     ru: "Неверная электронная почта или пароль.",
                     en: "The email or password is incorrect."
                 )
+            case "device_conflict" where status == 409:
+                UpdateLocalization.text(
+                    ru: "Это устройство уже привязано к другому аккаунту Cloud. Добавьте локальный профиль в настройках Cloud и перезапустите приложение, чтобы войти с другим аккаунтом.",
+                    en: "This device already belongs to another Cloud account. Add a local profile in Cloud settings and restart the app to sign in to a different account."
+                )
             case "email_not_verified":
                 UpdateLocalization.text(
                     ru: "Сначала подтвердите электронную почту по ссылке из письма.",
@@ -440,7 +445,7 @@ actor SelectiveRemoteCloudAPIClient {
     private let encoder = JSONEncoder()
 
     init(
-        session: URLSession = .shared,
+        session: URLSession? = nil,
         tokenStore: any SelectiveRemoteCloudTokenStore = SelectiveRemoteCloudKeychainTokenStore(),
         dataLoader: SelectiveRemoteCloudDataLoader? = nil,
         boundPublicationSession: SelectiveRemotePublicationSession? = nil,
@@ -452,7 +457,7 @@ actor SelectiveRemoteCloudAPIClient {
         },
         publicationStore: @escaping @Sendable () throws -> SelectiveRemoteVaultPublicationStore = { try SelectiveRemoteVaultPublicationStore() },
         checkLocalPersonalVaultWrite: @escaping @Sendable () throws -> Void = {
-            try LegacyProfileChangeDetector.requireUnchangedPersonalVaultSources(UserDefaults.standard)
+            try LegacyProfileChangeDetector.requireUnchangedPersonalVaultSources(NativeCloudWorkspace.current.defaults)
         }
     ) {
         self.tokenStore = tokenStore
@@ -462,7 +467,7 @@ actor SelectiveRemoteCloudAPIClient {
         self.publicationStore = publicationStore
         self.checkLocalPersonalVaultWrite = checkLocalPersonalVaultWrite
         self.dataLoader = dataLoader ?? { request in
-            try await session.data(for: request)
+            try await (session ?? SelectiveRemoteCloudTransport.session).data(for: request)
         }
     }
 
@@ -553,7 +558,8 @@ actor SelectiveRemoteCloudAPIClient {
         endpoint: URL,
         email: String,
         password: String,
-        device: SelectiveRemoteCloudDeviceRegistration
+        device: SelectiveRemoteCloudDeviceRegistration,
+        adoptIdentity: @Sendable (UUID, UUID) throws -> Void = { _, _ in }
     ) async throws -> (user: SelectiveRemoteCloudUser, session: SelectiveRemoteCloudSessionBinding) {
         let loginEpoch = SelectiveRemotePublicationLifecycle.epoch(endpoint: endpoint)
         let normalizedEmail = email.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -597,6 +603,7 @@ actor SelectiveRemoteCloudAPIClient {
             try Task.checkCancellation()
             // Until the authenticated identity is durable, keep the previous
             // token and epoch usable. Receipts for other tokens cannot be used.
+            try adoptIdentity(result.user.id, result.deviceID)
             try rememberPublicationAccount(result.user.id, endpoint: endpoint, token: result.token, deviceID: result.deviceID)
             try tokenStore.saveToken(result.token, for: endpoint)
             return try SelectiveRemotePublicationLifecycle.transitionIfCurrent(endpoint: endpoint, expectedEpoch: loginEpoch) { epoch in
@@ -751,7 +758,8 @@ actor SelectiveRemoteCloudAPIClient {
 
     func currentAccount(
         endpoint: URL,
-        session expectedSession: SelectiveRemoteCloudSessionBinding? = nil
+        session expectedSession: SelectiveRemoteCloudSessionBinding? = nil,
+        adoptIdentity: @Sendable (UUID, UUID) throws -> Void = { _, _ in }
     ) async throws -> (user: SelectiveRemoteCloudUser, deviceID: UUID, session: SelectiveRemoteCloudSessionBinding) {
         let session: SelectiveRemoteCloudSessionBinding
         if let boundPublicationSession {
@@ -780,6 +788,7 @@ actor SelectiveRemoteCloudAPIClient {
                 guard boundPublicationSession.accountID == user.id, boundPublicationSession.deviceID == deviceID
                 else { throw CancellationError() }
             }
+            try adoptIdentity(user.id, deviceID)
             try rememberPublicationAccount(user.id, endpoint: endpoint, token: session.token, deviceID: deviceID)
         }
         return (user, deviceID, session)
@@ -1778,6 +1787,7 @@ actor SelectiveRemoteCloudAPIClient {
     }
 
     private nonisolated func storedToken(for endpoint: URL) throws -> String? {
+        if tokenStore is SelectiveRemoteCloudKeychainTokenStore { try NativeCloudWorkspace.checkCloudEndpoint(endpoint) }
         guard let token = try tokenStore.token(for: endpoint) else { return nil }
         guard (32...256).contains(token.count),
               !SelectiveRemotePublicationLifecycle.isRetiredToken(endpoint: endpoint, token: token) else {
@@ -1799,6 +1809,22 @@ actor SelectiveRemoteCloudAPIClient {
     }
 }
 
+private final class SelectiveRemoteCloudTransport: NSObject, URLSessionTaskDelegate {
+    static let session: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpShouldSetCookies = false
+        configuration.httpCookieStorage = nil
+        configuration.urlCredentialStorage = nil
+        configuration.urlCache = nil
+        return URLSession(configuration: configuration, delegate: SelectiveRemoteCloudTransport(), delegateQueue: nil)
+    }()
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+}
+
 private struct JSONRequest {
     var value: URLRequest
 
@@ -1806,6 +1832,7 @@ private struct JSONRequest {
         var request = URLRequest(url: url)
         request.httpMethod = method
         request.timeoutInterval = 20
+        request.httpShouldHandleCookies = false
         request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue("no-store", forHTTPHeaderField: "Cache-Control")

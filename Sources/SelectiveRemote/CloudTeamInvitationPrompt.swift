@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct SelectiveRemoteCloudTeamInvitationPrompt: ViewModifier {
-    @AppStorage("SelectiveRemote.cloud.endpoint.v1")
+    @AppStorage("SelectiveRemote.cloud.endpoint.v1", store: NativeCloudWorkspace.current.defaults)
     private var endpoint = SelectiveRemoteCloudEndpoint.production
 
     @State private var invitation: SelectiveRemoteCloudTeamInvitation?

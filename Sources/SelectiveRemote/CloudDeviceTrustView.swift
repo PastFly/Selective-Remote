@@ -5,7 +5,7 @@ struct SelectiveRemoteCloudDeviceTrustView: View {
     let client: SelectiveRemoteCloudAPIClient
 
     @Environment(\.dismiss) private var dismiss
-    @AppStorage("SelectiveRemote.cloud.device-id.v1") private var storedDeviceID = ""
+    @AppStorage("SelectiveRemote.cloud.device-id.v1", store: NativeCloudWorkspace.current.defaults) private var storedDeviceID = ""
     @State private var coordinator: SelectiveRemoteCloudDeviceTrustCoordinator?
     @State private var inspection: SelectiveRemoteCloudDeviceTrustCoordinator.Inspection?
     @State private var requests: [SelectiveRemoteCloudDeviceTrustRequest] = []

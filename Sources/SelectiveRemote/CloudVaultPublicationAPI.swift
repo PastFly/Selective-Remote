@@ -139,8 +139,12 @@ final class SelectiveRemotePublicationSession: @unchecked Sendable, Equatable {
               !SelectiveRemotePublicationLifecycle.isRetiredToken(endpoint: endpoint, token: token),
               try tokenStore.token(for: endpoint) == token else { throw CancellationError() }
         if checkConfiguration {
-            guard UserDefaults.standard.string(forKey: "SelectiveRemote.cloud.endpoint.v1").flatMap({ try? SelectiveRemoteCloudEndpoint.normalized($0) }) == endpoint,
-                UserDefaults.standard.string(forKey: "SelectiveRemote.cloud.device-id.v1").flatMap(UUID.init(uuidString:)) == deviceID else { throw CancellationError() }
+            let defaults = NativeCloudWorkspace.current.defaults
+            let configuredEndpoint = defaults.string(forKey: "SelectiveRemote.cloud.endpoint.v1")
+                .flatMap { try? SelectiveRemoteCloudEndpoint.normalized($0) }
+            guard configuredEndpoint == endpoint,
+                  defaults.string(forKey: "SelectiveRemote.cloud.device-id.v1").flatMap(UUID.init(uuidString:)) == deviceID
+            else { throw CancellationError() }
         }
     }
     func check() throws {
@@ -277,7 +281,8 @@ extension SelectiveRemoteCloudAPIClient: SelectiveRemoteVaultPublicationRemote {
             if let session { try publicationStore().captureRetirementOwners(session: session) }
             return session
         }
-        let configuredEndpoint = UserDefaults.standard.string(forKey: "SelectiveRemote.cloud.endpoint.v1")
+        let defaults = NativeCloudWorkspace.current.defaults
+        let configuredEndpoint = defaults.string(forKey: "SelectiveRemote.cloud.endpoint.v1")
             .flatMap { try? SelectiveRemoteCloudEndpoint.normalized($0) }
         let cached = publicationRetirementSessions[endpoint.absoluteString]
         if deviceID == nil, configuredEndpoint != endpoint, cached == nil { return nil }
@@ -287,7 +292,9 @@ extension SelectiveRemoteCloudAPIClient: SelectiveRemoteVaultPublicationRemote {
            deviceID == nil || deviceID == current.deviceID,
            binding?.matches(current) != false, (try? current.check()) != nil { return current }
         guard deviceID != nil || configuredEndpoint == endpoint else { return nil }
-        let configuredDevice = configuredEndpoint == endpoint ? UserDefaults.standard.string(forKey: "SelectiveRemote.cloud.device-id.v1").flatMap(UUID.init(uuidString:)) : nil
+        let configuredDevice = configuredEndpoint == endpoint
+            ? defaults.string(forKey: "SelectiveRemote.cloud.device-id.v1").flatMap(UUID.init(uuidString:))
+            : nil
         guard let binding, let device = binding.deviceID ?? deviceID ?? configuredDevice else { return nil }
         // An implicit 401 preflight can retire the authenticated device even if local preferences
         // have drifted. Don't reuse this relaxed session for a publication operation.
@@ -331,7 +338,12 @@ extension SelectiveRemoteCloudAPIClient: SelectiveRemoteVaultPublicationRemote {
         }
         try checkSession(authorization)
         if let preflight, preflight.accountID == id { try preflight.check(); return preflight }
-        let session = SelectiveRemotePublicationSession(endpoint: endpoint, accountID: id, deviceID: deviceID, token: token, tokenStore: tokenStore, checkConfiguration: UserDefaults.standard.string(forKey: "SelectiveRemote.cloud.endpoint.v1").flatMap({ try? SelectiveRemoteCloudEndpoint.normalized($0) }) == endpoint)
+        let configuredEndpoint = NativeCloudWorkspace.current.defaults.string(forKey: "SelectiveRemote.cloud.endpoint.v1")
+            .flatMap { try? SelectiveRemoteCloudEndpoint.normalized($0) }
+        let session = SelectiveRemotePublicationSession(
+            endpoint: endpoint, accountID: id, deviceID: deviceID, token: token,
+            tokenStore: tokenStore, checkConfiguration: configuredEndpoint == endpoint
+        )
         try session.check()
         try publicationStore().captureRetirementOwners(session: session)
         publicationRetirementSessions[endpoint.absoluteString] = session

@@ -7,7 +7,7 @@ source = (repo / 'Sources/SelectiveRemote/SSHCertificateAuthorityService.swift')
 def method(pattern):
     match = re.search(pattern, source, re.S)
     if not match: raise RuntimeError('CA method not found')
-    return match.group(0).replace('UserDefaults.standard', 'FakeDefaults.standard')
+    return match.group(0).replace('NativeCloudWorkspace.current.defaults', 'FakeDefaults.standard')
 main = '''import Foundation
 struct SSHCertificateAuthorityRecord: Codable { let id: UUID; let publicKeyPath: String }
 final class FakeDefaults {

@@ -4,13 +4,15 @@ enum SelectiveRemotePersonalVaultSSHKeyStore {
     static func install(
         _ values: [SelectiveRemotePersonalVaultSSHKeyInput],
         fileManager: FileManager = .default,
-        usingFreshFiles: Bool = false
+        usingFreshFiles: Bool = false,
+        workspace: NativeCloudWorkspace = .current
     ) throws -> [SSHKeyRecord] {
         guard !values.isEmpty else { return [] }
-        let root = (fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? fileManager.temporaryDirectory)
-            .appendingPathComponent("Selective Remote", isDirectory: true)
-            .appendingPathComponent("Cloud SSH Keys", isDirectory: true)
+        let support = workspace.isLegacy
+            ? (fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+                ?? fileManager.temporaryDirectory).appendingPathComponent("Selective Remote", isDirectory: true)
+            : workspace.supportDirectory
+        let root = support.appendingPathComponent("Cloud SSH Keys", isDirectory: true)
         try fileManager.createDirectory(
             at: root,
             withIntermediateDirectories: true,

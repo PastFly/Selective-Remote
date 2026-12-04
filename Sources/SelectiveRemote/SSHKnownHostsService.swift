@@ -83,9 +83,14 @@ enum SSHKnownHostsService {
     }
 
     static var defaultURL: URL {
-        FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".ssh", isDirectory: true)
-            .appendingPathComponent("known_hosts")
+        knownHostsURL(workspace: .current)
+    }
+
+    static func knownHostsURL(workspace: NativeCloudWorkspace) -> URL {
+        let directory = workspace.isLegacy
+            ? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".ssh", isDirectory: true)
+            : workspace.supportDirectory
+        return directory.appendingPathComponent("known_hosts")
     }
 
     static func load(from url: URL = defaultURL) throws -> [SSHKnownHostEntry] {

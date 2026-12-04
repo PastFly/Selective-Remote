@@ -12,19 +12,19 @@ struct CloudSettingsView: View {
     @ObservedObject var model: AppModel
     @ObservedObject private var syncPresentation = SyncPresentationStore.shared
 
-    @AppStorage("SelectiveRemote.cloud.endpoint.v1")
+    @AppStorage("SelectiveRemote.cloud.endpoint.v1", store: NativeCloudWorkspace.current.defaults)
     private var endpoint = SelectiveRemoteCloudEndpoint.production
-    @AppStorage("SelectiveRemote.cloud.device-id.v1")
+    @AppStorage("SelectiveRemote.cloud.device-id.v1", store: NativeCloudWorkspace.current.defaults)
     private var storedDeviceID = ""
-    @AppStorage("SelectiveRemote.cloud.personal-vault-sync-enabled.v1")
+    @AppStorage("SelectiveRemote.cloud.personal-vault-sync-enabled.v1", store: NativeCloudWorkspace.current.defaults)
     private var personalVaultSyncEnabled = true
-    @AppStorage(SelectiveRemotePersonalVaultSyncStatus.lastSuccessKey)
+    @AppStorage(SelectiveRemotePersonalVaultSyncStatus.lastSuccessKey, store: NativeCloudWorkspace.current.defaults)
     private var personalVaultLastSuccess = 0.0
-    @AppStorage(SelectiveRemotePersonalVaultSyncStatus.revisionKey)
+    @AppStorage(SelectiveRemotePersonalVaultSyncStatus.revisionKey, store: NativeCloudWorkspace.current.defaults)
     private var personalVaultSyncedRevision = 0
-    @AppStorage(SelectiveRemotePersonalVaultSyncStatus.errorKey)
+    @AppStorage(SelectiveRemotePersonalVaultSyncStatus.errorKey, store: NativeCloudWorkspace.current.defaults)
     private var personalVaultSyncError = ""
-    @AppStorage(SelectiveRemotePersonalVaultSyncStatus.isSyncingKey)
+    @AppStorage(SelectiveRemotePersonalVaultSyncStatus.isSyncingKey, store: NativeCloudWorkspace.current.defaults)
     private var personalVaultIsSyncing = false
 
     @State private var phase = Phase.idle
@@ -66,6 +66,12 @@ struct CloudSettingsView: View {
     @State private var personalVaultRecoveryConfirmation = ""
     @State private var includePersonalVaultCredentials = false
     @State private var personalVaultSetup = PersonalVaultSetup.checking
+    @State private var localProfiles: [NativeCloudWorkspace.Profile] = []
+    @State private var nextLocalProfile = NativeCloudWorkspace.current.profile.id
+    @State private var localProfileName = ""
+    @State private var showsCreateLocalProfile = false
+    @State private var localProfileError: String?
+    @State private var localOwner = NativeCloudWorkspace.current.profile.owner
 
     private var personalVaultAutoSyncConfigured: Bool { personalVaultSetup == .connected }
     private var initialVaultDifferences: [PersonalVaultImportDifference] {
@@ -110,10 +116,15 @@ struct CloudSettingsView: View {
                 }
             }
 
+            if NativeCloudWorkspace.hasWorkspaceRegistry {
+                localProfileSection
+            }
+
             Section(UpdateLocalization.text(ru: "Сервер", en: "Server")) {
                 TextField("https://cloud.pastfly.ru", text: $endpoint)
                     .textFieldStyle(.roundedBorder)
                     .onSubmit { checkConnection() }
+                    .disabled(localOwner != nil)
 
                 HStack {
                     statusLabel
@@ -442,6 +453,14 @@ struct CloudSettingsView: View {
             }
         }
         .formStyle(.grouped)
+        .onAppear {
+            if NativeCloudWorkspace.hasWorkspaceRegistry { reloadLocalProfiles() }
+        }
+        .alert(UpdateLocalization.text(ru: "Новый локальный профиль", en: "New Local Profile"), isPresented: $showsCreateLocalProfile) {
+            TextField(UpdateLocalization.text(ru: "Название профиля", en: "Profile Name"), text: $localProfileName)
+            Button(UpdateLocalization.text(ru: "Создать", en: "Create")) { createLocalProfile() }
+            Button(UpdateLocalization.text(ru: "Отмена", en: "Cancel"), role: .cancel) {}
+        }
         .task {
             await loadCloudStateIfNeeded()
         }
@@ -520,6 +539,63 @@ struct CloudSettingsView: View {
                 SelectiveRemoteCloudDeviceTrustView(endpoint: url, client: client)
             }
         }
+    }
+
+    private var localProfileSection: some View {
+        Section(UpdateLocalization.text(ru: "Локальные профили", en: "Local Profiles")) {
+            LabeledContent(
+                UpdateLocalization.text(ru: "Открыт сейчас", en: "Currently Open"),
+                value: localProfileTitle(NativeCloudWorkspace.current.profile)
+            )
+            if !localProfiles.isEmpty {
+                Picker(UpdateLocalization.text(ru: "При следующем запуске", en: "On Next Launch"), selection: Binding(
+                    get: { nextLocalProfile }, set: selectLocalProfile
+                )) {
+                    ForEach(localProfiles) { profile in
+                        Text(localProfileTitle(profile)).tag(profile.id)
+                    }
+                }
+            }
+            Button(UpdateLocalization.text(ru: "Добавить профиль…", en: "Add Profile…"), systemImage: "plus") {
+                localProfileName = ""
+                showsCreateLocalProfile = true
+            }
+            if nextLocalProfile != NativeCloudWorkspace.current.profile.id {
+                Text(UpdateLocalization.text(ru: "Закройте и снова откройте приложение, чтобы перейти в выбранный профиль.", en: "Quit and reopen the app to use the selected profile."))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            if let localProfileError {
+                Text(localProfileError).foregroundStyle(.red)
+            }
+        }
+    }
+
+    private func localProfileTitle(_ profile: NativeCloudWorkspace.Profile) -> String {
+        profile.name ?? UpdateLocalization.text(ru: "Основной профиль", en: "Main Profile")
+    }
+
+    private func reloadLocalProfiles() {
+        do {
+            localProfiles = try NativeCloudWorkspace.registry.profiles()
+            nextLocalProfile = try NativeCloudWorkspace.registry.selectedID()
+            localOwner = try NativeCloudWorkspace.currentOwner()
+            localProfileError = nil
+        } catch { localProfileError = error.localizedDescription }
+    }
+
+    private func selectLocalProfile(_ id: UUID) {
+        do {
+            try NativeCloudWorkspace.registry.select(id)
+            reloadLocalProfiles()
+        } catch { localProfileError = error.localizedDescription }
+    }
+
+    private func createLocalProfile() {
+        do {
+            let profile = try NativeCloudWorkspace.registry.createProfile(name: localProfileName)
+            selectLocalProfile(profile.id)
+        } catch { localProfileError = error.localizedDescription }
     }
 
     @ViewBuilder
@@ -638,7 +714,8 @@ struct CloudSettingsView: View {
                     },
                     onSignIn: { email, password in
                         signIn(email: email, password: password, endpoint: url)
-                    }
+                    },
+                    requiresLocalDataConsent: needsLegacyDataConsent
                 )
             case .registration:
                 if let registeredEmail {
@@ -693,18 +770,31 @@ struct CloudSettingsView: View {
     }
 
     @MainActor
+    private var needsLegacyDataConsent: Bool {
+        guard NativeCloudWorkspace.hasWorkspaceRegistry, NativeCloudWorkspace.current.isLegacy, localOwner == nil else { return false }
+        return model.profiles.contains { !$0.host.isEmpty || !$0.serialDevicePath.isEmpty }
+            || !model.independentPortForwards.isEmpty || !model.sshKeys.isEmpty
+            || !TerminalCommandHistoryStore.shared.templates().isEmpty
+    }
+
+    @MainActor
     private func restoreStoredSession(at url: URL) async {
         if accountEndpoint == url.absoluteString, accountUser != nil { return }
         resetAccountPresentation(endpoint: url, invalidateSyncPresentation: false)
         let generation = accountPresentationGeneration
         accountPhase = .restoring
         do {
+            try NativeCloudWorkspace.checkCloudEndpoint(url)
             let session = try await client.sessionBinding(endpoint: url)
             guard accountPresentationGeneration == generation else { return }
-            let user = try await client.currentAccount(endpoint: url, session: session).user
+            let identity = try await client.currentAccount(endpoint: url, session: session) { accountID, deviceID in
+                try NativeCloudWorkspace.bindCloudIdentity(endpoint: url, accountID: accountID, deviceID: deviceID)
+            }
             guard accountPresentationGeneration == generation else { return }
+            localOwner = try NativeCloudWorkspace.currentOwner()
+            storedDeviceID = identity.deviceID.canonicalCloudString
             accountSession = session
-            accountUser = user
+            accountUser = identity.user
             accountPhase = .signedIn
             await loadInventory(endpoint: url)
             guard isCurrentPresentation(generation, session: session) else { return }
@@ -732,16 +822,22 @@ struct CloudSettingsView: View {
         inventoryErrorMessage = nil
         Task { @MainActor in
             do {
+                try NativeCloudWorkspace.checkCloudEndpoint(url)
+                localOwner = try NativeCloudWorkspace.currentOwner()
                 let deviceID = resolvedDeviceID()
-                let identity = try await identityManager.identity(endpoint: url, deviceID: deviceID)
+                let identity = try await identityManager.identity(endpoint: url, deviceID: deviceID, requireExisting: localOwner != nil)
                 guard accountPresentationGeneration == generation else { return }
                 let signedIn = try await client.loginWithSession(
                     endpoint: url,
                     email: email,
                     password: password,
-                    device: .thisMac(id: deviceID, publicKey: identity.publicKey)
+                    device: .thisMac(id: deviceID, publicKey: identity.publicKey),
+                    adoptIdentity: { accountID, deviceID in
+                        try NativeCloudWorkspace.bindCloudIdentity(endpoint: url, accountID: accountID, deviceID: deviceID)
+                    }
                 )
                 guard accountPresentationGeneration == generation else { return }
+                localOwner = try NativeCloudWorkspace.currentOwner()
                 accountUser = signedIn.user
                 accountSession = signedIn.session
                 SyncPresentationStore.shared.invalidateSession()
@@ -904,6 +1000,7 @@ struct CloudSettingsView: View {
         registrationErrorMessage = nil
         Task { @MainActor in
             do {
+                try NativeCloudWorkspace.checkCloudEndpoint(url)
                 let deviceID = resolvedDeviceID()
                 let identity = try await identityManager.identity(endpoint: url, deviceID: deviceID)
                 try await client.register(
@@ -931,13 +1028,16 @@ struct CloudSettingsView: View {
         let generation = accountPresentationGeneration
         Task { @MainActor in
             do {
-                let refreshedUser = try await client.currentUser(endpoint: url)
+                let identity = try await client.currentAccount(endpoint: url, session: originalSession) { accountID, deviceID in
+                    try NativeCloudWorkspace.bindCloudIdentity(endpoint: url, accountID: accountID, deviceID: deviceID)
+                }
                 try await client.checkSession(originalSession)
                 guard isCurrentPresentation(generation, session: originalSession) else { return }
-                if refreshedUser.id != accountUser.id {
+                localOwner = try NativeCloudWorkspace.currentOwner()
+                if identity.user.id != accountUser.id {
                     SyncPresentationStore.shared.invalidateSession()
                 }
-                self.accountUser = refreshedUser
+                self.accountUser = identity.user
                 await loadInventory(endpoint: url)
             } catch {
                 guard isCurrentPresentation(generation, session: originalSession) else { return }
@@ -1285,6 +1385,7 @@ struct CloudSettingsView: View {
 
     @MainActor
     private func resolvedDeviceID() -> UUID {
+        if let localOwner { return localOwner.deviceID }
         if let existing = UUID(uuidString: storedDeviceID), existing.isSelectiveRemoteCloudUUID {
             return existing
         }

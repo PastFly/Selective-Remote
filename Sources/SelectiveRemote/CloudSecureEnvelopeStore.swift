@@ -129,6 +129,7 @@ struct SelectiveRemoteCloudSecureEnvelopeStore: Sendable {
             ) else { throw KeychainError.invalidData }
             return envelope
         }
+        guard UnifiedCredentialVault.shared.allowsLegacyKeychainFallback else { return nil }
 
         // One-time migration from the former Cloud-only Keychain item. The old
         // item is deleted only after the unified vault has been persisted.
@@ -181,6 +182,7 @@ struct SelectiveRemoteCloudSecureEnvelopeStore: Sendable {
     }
 
     private func deleteLegacyUnlocked(endpoint: URL) throws {
+        guard UnifiedCredentialVault.shared.allowsLegacyKeychainFallback else { return }
         let status = SecItemDelete(baseQuery(endpoint: endpoint) as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else {
             throw KeychainError.unexpectedStatus(status)

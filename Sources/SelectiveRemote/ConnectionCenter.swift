@@ -250,18 +250,23 @@ private enum ConnectionCenterPreferences {
     static let stateFilterKey = "SelectiveRemote.connectionCenter.stateFilter.v1"
     static let sortFieldKey = "SelectiveRemote.connectionCenter.sortField.v1"
     static let sortOrderKey = "SelectiveRemote.connectionCenter.sortOrder.v1"
+    static var columnsKey: String {
+        let workspace = NativeCloudWorkspace.current
+        let key = "SelectiveRemote.connectionCenter.columns.v1"
+        return workspace.isLegacy ? key : key + "." + workspace.profile.id.canonicalCloudString
+    }
 
-    static func restoredTypeFilter(defaults: UserDefaults = .standard) -> ConnectionCenterTypeFilter {
+    static func restoredTypeFilter(defaults: UserDefaults = NativeCloudWorkspace.current.defaults) -> ConnectionCenterTypeFilter {
         defaults.string(forKey: typeFilterKey)
             .flatMap(ConnectionCenterTypeFilter.init(rawValue:)) ?? .all
     }
 
-    static func restoredStateFilter(defaults: UserDefaults = .standard) -> ConnectionCenterStateFilter {
+    static func restoredStateFilter(defaults: UserDefaults = NativeCloudWorkspace.current.defaults) -> ConnectionCenterStateFilter {
         defaults.string(forKey: stateFilterKey)
             .flatMap(ConnectionCenterStateFilter.init(rawValue:)) ?? .all
     }
 
-    static func restoredSortOrder(defaults: UserDefaults = .standard) -> [KeyPathComparator<ConnectionCenterItem>] {
+    static func restoredSortOrder(defaults: UserDefaults = NativeCloudWorkspace.current.defaults) -> [KeyPathComparator<ConnectionCenterItem>] {
         guard let rawField = defaults.string(forKey: sortFieldKey),
               let field = ConnectionCenterSortField(rawValue: rawField)
         else { return [] }
@@ -304,7 +309,7 @@ private enum ConnectionCenterPreferences {
 
     static func persistSortOrder(
         _ sortOrder: [KeyPathComparator<ConnectionCenterItem>],
-        defaults: UserDefaults = .standard
+        defaults: UserDefaults = NativeCloudWorkspace.current.defaults
     ) {
         guard let comparator = sortOrder.first,
               let field = sortField(for: comparator)
@@ -336,7 +341,7 @@ struct ConnectionCenterView: View {
     @State private var searchText = ""
     @State private var compactDetailPresented = false
     @State private var sortOrder = ConnectionCenterPreferences.restoredSortOrder()
-    @SceneStorage("SelectiveRemote.connectionCenter.columns.v1")
+    @SceneStorage(ConnectionCenterPreferences.columnsKey)
     private var columnCustomization: TableColumnCustomization<ConnectionCenterItem>
 
     var body: some View {
@@ -392,13 +397,13 @@ struct ConnectionCenterView: View {
                 normalizeSelection(items: items)
             }
             .onChange(of: filter) { _, value in
-                UserDefaults.standard.set(
+                NativeCloudWorkspace.current.defaults.set(
                     value.rawValue,
                     forKey: ConnectionCenterPreferences.typeFilterKey
                 )
             }
             .onChange(of: stateFilter) { _, value in
-                UserDefaults.standard.set(
+                NativeCloudWorkspace.current.defaults.set(
                     value.rawValue,
                     forKey: ConnectionCenterPreferences.stateFilterKey
                 )
@@ -1141,7 +1146,7 @@ struct ConnectionCenterView: View {
         sortOrder = []
         columnCustomization = TableColumnCustomization<ConnectionCenterItem>()
 
-        let defaults = UserDefaults.standard
+        let defaults = NativeCloudWorkspace.current.defaults
         defaults.removeObject(forKey: ConnectionCenterPreferences.typeFilterKey)
         defaults.removeObject(forKey: ConnectionCenterPreferences.stateFilterKey)
         ConnectionCenterPreferences.persistSortOrder([], defaults: defaults)

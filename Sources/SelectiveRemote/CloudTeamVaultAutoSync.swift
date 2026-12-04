@@ -409,11 +409,11 @@ actor SelectiveRemoteTeamVaultAutoSync {
     }
 
     private func configuredAccount() -> (endpoint: URL, deviceID: UUID)? {
-        guard let endpointText = UserDefaults.standard.string(
+        guard let endpointText = NativeCloudWorkspace.current.defaults.string(
                   forKey: "SelectiveRemote.cloud.endpoint.v1"
               ),
               let endpoint = try? SelectiveRemoteCloudEndpoint.normalized(endpointText),
-              let deviceText = UserDefaults.standard.string(
+              let deviceText = NativeCloudWorkspace.current.defaults.string(
                   forKey: "SelectiveRemote.cloud.device-id.v1"
               ),
               let deviceID = UUID(uuidString: deviceText),

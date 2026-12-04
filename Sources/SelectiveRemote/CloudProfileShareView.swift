@@ -42,8 +42,8 @@ struct SelectiveRemoteCloudProfileShareView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
     @ObservedObject private var teamHostStore = SelectiveRemoteTeamHostStore.shared
-    @AppStorage("SelectiveRemote.cloud.endpoint.v1") private var endpoint = SelectiveRemoteCloudEndpoint.production
-    @AppStorage("SelectiveRemote.cloud.device-id.v1") private var storedDeviceID = ""
+    @AppStorage("SelectiveRemote.cloud.endpoint.v1", store: NativeCloudWorkspace.current.defaults) private var endpoint = SelectiveRemoteCloudEndpoint.production
+    @AppStorage("SelectiveRemote.cloud.device-id.v1", store: NativeCloudWorkspace.current.defaults) private var storedDeviceID = ""
     @State private var teams: [SelectiveRemoteCloudTeam] = []
     @State private var vaults: [SelectiveRemoteCloudSharedVault] = []
     @State private var selectedTeamID: UUID?

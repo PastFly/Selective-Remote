@@ -130,7 +130,7 @@ struct QuickConnectView: View {
         }
         .frame(width: 820, height: 690)
         .onAppear {
-            configHosts = SSHConfigService.loadHosts()
+            configHosts = NativeCloudWorkspace.current.isLegacy ? SSHConfigService.loadHosts() : []
             recentTargets = QuickConnectRecentStore.load()
         }
         .onChange(of: authenticationMode) { _, mode in

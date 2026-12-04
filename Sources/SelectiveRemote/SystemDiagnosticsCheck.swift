@@ -334,7 +334,8 @@ enum SystemDiagnosticsCheckService {
 
         let sshAgentPath = "/usr/bin/ssh-agent"
         let sshAgentAvailable = fileManager.isExecutableFile(atPath: sshAgentPath)
-        let socket = ProcessInfo.processInfo.environment["SSH_AUTH_SOCK"]
+        let workspace = NativeCloudWorkspace.current
+        let socket = workspace.isLegacy ? ProcessInfo.processInfo.environment["SSH_AUTH_SOCK"] : nil
         results.append(result(
             "ssh-agent",
             category: "SSH",
@@ -347,8 +348,9 @@ enum SystemDiagnosticsCheckService {
             status: sshAgentAvailable ? .passed : .failed
         ))
 
-        let sshDirectory = fileManager.homeDirectoryForCurrentUser
-            .appendingPathComponent(".ssh", isDirectory: true)
+        let sshDirectory = workspace.isLegacy
+            ? fileManager.homeDirectoryForCurrentUser.appendingPathComponent(".ssh", isDirectory: true)
+            : workspace.supportDirectory.appendingPathComponent("SSH Keys", isDirectory: true)
         var isDirectory: ObjCBool = false
         let sshDirectoryExists = fileManager.fileExists(
             atPath: sshDirectory.path,
@@ -357,7 +359,7 @@ enum SystemDiagnosticsCheckService {
         results.append(result(
             "ssh-directory",
             category: "SSH",
-            title: "~/.ssh",
+            title: workspace.isLegacy ? "~/.ssh" : localized("Ключи профиля", "Workspace keys"),
             detail: sshDirectoryExists
                 ? (fileManager.isReadableFile(atPath: sshDirectory.path)
                     ? localized("Каталог доступен для чтения", "Directory is readable")
@@ -368,7 +370,10 @@ enum SystemDiagnosticsCheckService {
                 : .info
         ))
 
-        let knownHostsURL = sshDirectory.appendingPathComponent("known_hosts")
+        let knownHostsURL = workspace.isLegacy
+            ? sshDirectory.appendingPathComponent("known_hosts")
+            : SSHKnownHostsService.knownHostsURL(workspace: workspace)
+        let knownHostsLabel = workspace.isLegacy ? "~/.ssh/known_hosts" : "known_hosts"
         let knownHostsExists = fileManager.fileExists(atPath: knownHostsURL.path)
         results.append(result(
             "known-hosts",
@@ -376,8 +381,8 @@ enum SystemDiagnosticsCheckService {
             title: "Known Hosts",
             detail: knownHostsExists
                 ? (fileManager.isReadableFile(atPath: knownHostsURL.path)
-                    ? localized("~/.ssh/known_hosts читается", "~/.ssh/known_hosts is readable")
-                    : localized("~/.ssh/known_hosts недоступен для чтения", "~/.ssh/known_hosts is not readable"))
+                    ? localized("\(knownHostsLabel) читается", "\(knownHostsLabel) is readable")
+                    : localized("\(knownHostsLabel) недоступен для чтения", "\(knownHostsLabel) is not readable"))
                 : localized("known_hosts пока не создан", "known_hosts has not been created yet"),
             status: knownHostsExists
                 ? (fileManager.isReadableFile(atPath: knownHostsURL.path) ? .passed : .failed)
@@ -387,7 +392,7 @@ enum SystemDiagnosticsCheckService {
         let keychainStatus: OSStatus = {
             let query: [String: Any] = [
                 kSecClass as String: kSecClassGenericPassword,
-                kSecAttrService as String: "local.selectiveremote.diagnostics.nonexistent",
+                kSecAttrService as String: UnifiedCredentialVault.shared.serviceName(for: "local.selectiveremote.diagnostics.nonexistent"),
                 kSecMatchLimit as String: kSecMatchLimitOne,
                 kSecReturnAttributes as String: true
             ]

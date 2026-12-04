@@ -48,6 +48,38 @@ struct PersonalVaultSSHKeyStoreTests {
         #expect((attributes[.posixPermissions] as? NSNumber)?.intValue == 0o600)
     }
 
+    @Test("A separate workspace installs the same record without touching the old key")
+    func keepsWorkspaceKeyFilesSeparate() throws {
+        let temporary = FileManager.default.temporaryDirectory.appending(path: "sr-key-store-\(UUID())")
+        let fileManager = SSHKeyStoreTestFileManager(root: temporary)
+        defer { try? fileManager.removeItem(at: temporary) }
+        let domain = "LocalSelectiveRemote.SSHWorkspaceTests.\(UUID())"
+        let registry = NativeCloudWorkspace.Registry(legacySupport: temporary, preferencePrefix: domain, legacyDefaults: .standard)
+        let original = try registry.activeWorkspace()
+        let value = input(path: "/synthetic/id_ed25519")
+        let first = try #require(SelectiveRemotePersonalVaultSSHKeyStore.install([value], fileManager: fileManager, workspace: original).first)
+        let profile = try registry.createProfile(name: "Second workspace")
+        try registry.select(profile.id)
+        let second = try registry.activeWorkspace()
+        let suite = domain + "." + profile.id.uuidString.lowercased()
+        defer { second.defaults.removePersistentDomain(forName: suite) }
+        let replacement = SelectiveRemotePersonalVaultSSHKeyInput(
+            record: value.record, privateKey: Data("second-private-key".utf8), publicKey: nil, certificate: nil
+        )
+        let installed = try #require(SelectiveRemotePersonalVaultSSHKeyStore.install([replacement], fileManager: fileManager, workspace: second).first)
+        #expect(installed.privateKeyPath.hasPrefix(second.supportDirectory.appending(path: "Cloud SSH Keys").path + "/"))
+        #expect(try Data(contentsOf: URL(fileURLWithPath: first.privateKeyPath)) == value.privateKey)
+        #expect(try Data(contentsOf: URL(fileURLWithPath: installed.privateKeyPath)) == replacement.privateKey)
+
+        #expect(SSHService.workspaceOpenSSHArguments(workspace: original).isEmpty)
+        let sshArguments = SSHService.workspaceOpenSSHArguments(workspace: second)
+        #expect(sshArguments.starts(with: ["-F", "/dev/null"]))
+        #expect(sshArguments.contains("IdentityFile=none"))
+        #expect(sshArguments.contains("UseKeychain=no"))
+        #expect(sshArguments.contains("GlobalKnownHostsFile=/dev/null"))
+        #expect(sshArguments.contains("UserKnownHostsFile=\"\(second.supportDirectory.path)/known_hosts\""))
+    }
+
     private func input(path: String) -> SelectiveRemotePersonalVaultSSHKeyInput {
         .init(
             record: SSHKeyRecord(name: "synthetic", privateKeyPath: path, fingerprint: "synthetic", algorithm: "ed25519"),

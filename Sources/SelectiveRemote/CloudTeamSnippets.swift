@@ -331,17 +331,17 @@ struct SelectiveRemoteTeamSnippetsView: View {
     @State private var showsFolderVaultChooser = false
     @State private var isMutating = false
     @State private var mutationMessage: SelectiveRemoteTeamSnippetMutationMessage?
-    @AppStorage("SelectiveRemote.team-snippet.display-mode.v1")
+    @AppStorage("SelectiveRemote.team-snippet.display-mode.v1", store: NativeCloudWorkspace.current.defaults)
     private var displayMode = ProfileCollectionDisplayMode.list
-    @AppStorage("SelectiveRemote.team-snippet.sort-mode.v1")
+    @AppStorage("SelectiveRemote.team-snippet.sort-mode.v1", store: NativeCloudWorkspace.current.defaults)
     private var sortMode = SelectiveRemoteTeamSnippetSortMode.name
-    @AppStorage("SelectiveRemote.team-snippet.vault-filter.v1")
+    @AppStorage("SelectiveRemote.team-snippet.vault-filter.v1", store: NativeCloudWorkspace.current.defaults)
     private var selectedVaultsRaw = ""
-    @AppStorage("SelectiveRemote.team-snippet.collapsed-folders.v1")
+    @AppStorage("SelectiveRemote.team-snippet.collapsed-folders.v1", store: NativeCloudWorkspace.current.defaults)
     private var collapsedFoldersJSON = "[]"
-    @AppStorage("SelectiveRemote.cloud.endpoint.v1")
+    @AppStorage("SelectiveRemote.cloud.endpoint.v1", store: NativeCloudWorkspace.current.defaults)
     private var endpoint = SelectiveRemoteCloudEndpoint.production
-    @AppStorage("SelectiveRemote.cloud.device-id.v1") private var storedDeviceID = ""
+    @AppStorage("SelectiveRemote.cloud.device-id.v1", store: NativeCloudWorkspace.current.defaults) private var storedDeviceID = ""
 
     private let identityManager = SelectiveRemoteTeamDeviceIdentityManager()
 

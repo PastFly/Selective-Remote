@@ -9,7 +9,7 @@ enum SelectiveRemotePersonalVaultSyncStatus {
     static let isSyncingKey = "SelectiveRemote.cloud.personal-vault-sync-active.v1"
 
     static func recordSuccess(revision: Int) {
-        let defaults = UserDefaults.standard
+        let defaults = NativeCloudWorkspace.current.defaults
         defaults.set(Date().timeIntervalSince1970, forKey: lastSuccessKey)
         defaults.set(revision, forKey: revisionKey)
         defaults.removeObject(forKey: errorKey)
@@ -33,7 +33,7 @@ enum SelectiveRemotePersonalVaultSyncStatus {
         } else {
             value = error.localizedDescription
         }
-        UserDefaults.standard.set(value, forKey: errorKey)
+        NativeCloudWorkspace.current.defaults.set(value, forKey: errorKey)
     }
 
     static func message(for storedValue: String) -> String {
@@ -117,6 +117,7 @@ struct SelectiveRemotePersonalVaultKeychainStore: SelectiveRemotePersonalVaultKe
             do { return try JSONDecoder().decode(SelectiveRemotePersonalVaultKeyMaterial.self, from: data) }
             catch { throw KeychainError.invalidData }
         }
+        guard UnifiedCredentialVault.shared.allowsLegacyKeychainFallback else { return nil }
         var selected: SelectiveRemotePersonalVaultKeyMaterial?
         var migrated = false
         try envelopeStore.update(for: endpoint) { envelope in
@@ -173,6 +174,7 @@ struct SelectiveRemotePersonalVaultKeychainStore: SelectiveRemotePersonalVaultKe
     }
 
     private func removeLegacy(endpoint: URL, deviceID: UUID) throws {
+        guard UnifiedCredentialVault.shared.allowsLegacyKeychainFallback else { return }
         let status = SecItemDelete(legacyQuery(endpoint: endpoint, deviceID: deviceID) as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else {
             throw KeychainError.unexpectedStatus(status)

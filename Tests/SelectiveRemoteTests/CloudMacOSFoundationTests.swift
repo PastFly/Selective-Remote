@@ -419,6 +419,60 @@ struct CloudMacOSFoundationTests {
         try await client.checkSession(existingSession)
     }
 
+    @Test("A rejected workspace login leaves the prior session usable and ignores HTTP cookies")
+    func rejectedWorkspaceLoginPreservesExistingSession() async throws {
+        let endpoint = URL(string: "https://workspace-login-\(UUID()).example.invalid")!
+        let firstToken = String(repeating: "a", count: 43)
+        let rejectedToken = String(repeating: "b", count: 43)
+        let userID = UUID()
+        let deviceID = UUID()
+        // Using this store makes the test fail if any account receipt is written
+        // before the workspace decides whether to accept the identity.
+        let store = CloudFailingAccountBindingStore()
+        store.saveToken(firstToken, for: endpoint)
+        let client = SelectiveRemoteCloudAPIClient(tokenStore: store, dataLoader: { request in
+            #expect(!request.httpShouldHandleCookies)
+            #expect(request.value(forHTTPHeaderField: "Cookie") == nil)
+            switch (request.httpMethod, request.url?.path) {
+            case ("POST", "/v1/auth/login"):
+                return Self.response(request, status: 200, json: [
+                    "token": rejectedToken,
+                    "user": [
+                        "id": userID.canonicalCloudString,
+                        "email": "foreign@example.invalid",
+                        "username": "foreign",
+                        "displayName": "Foreign",
+                        "createdAt": "2026-09-10T00:00:00.000Z",
+                    ],
+                    "deviceID": deviceID.canonicalCloudString,
+                ])
+            case ("POST", "/v1/auth/logout"):
+                #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer \(rejectedToken)")
+                return Self.response(request, status: 204, json: nil)
+            default:
+                Issue.record("Unexpected request for a rejected workspace login")
+                return Self.response(request, status: 500, json: nil)
+            }
+        }, publicationStore: { throw CancellationError() })
+        let existingSession = try await client.sessionBinding(endpoint: endpoint)
+
+        await #expect(throws: NativeCloudWorkspace.RegistryError.differentIdentity) {
+            try await client.loginWithSession(
+                endpoint: endpoint, email: "foreign@example.invalid", password: "synthetic-password",
+                device: .thisMac(id: deviceID, name: "Synthetic Mac"),
+                adoptIdentity: { account, device in
+                    #expect(account == userID)
+                    #expect(device == deviceID)
+                    throw NativeCloudWorkspace.RegistryError.differentIdentity
+                }
+            )
+        }
+
+        #expect(store.token(for: endpoint) == firstToken)
+        #expect(SelectiveRemotePublicationLifecycle.epoch(endpoint: endpoint) == existingSession.epoch)
+        try await client.checkSession(existingSession)
+    }
+
     @Test("The current account uses the server device ID and rejects an earlier account's delayed response", .timeLimit(.minutes(1)))
     func currentAccountBindsServerDeviceToCurrentSession() async throws {
         let endpoint = try SelectiveRemoteCloudEndpoint.normalized("https://account-device-\(UUID()).example.invalid")
