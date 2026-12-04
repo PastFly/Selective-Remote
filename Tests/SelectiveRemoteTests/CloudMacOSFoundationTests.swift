@@ -371,6 +371,60 @@ struct CloudMacOSFoundationTests {
         #expect(store.token(for: endpoint) == nil)
     }
 
+    @Test("A different account's device conflict preserves the current Cloud session")
+    func accountSwitchDeviceConflictKeepsExistingSession() async throws {
+        let endpoint = try SelectiveRemoteCloudEndpoint.normalized("https://device-conflict-\(UUID()).example.invalid")
+        let deviceID = UUID()
+        let firstAccountToken = String(repeating: "a", count: 43)
+        let store = SelectiveRemoteCloudMemoryTokenStore()
+        store.saveToken(firstAccountToken, for: endpoint)
+
+        try await confirmation("Exactly one POST to the login endpoint") { loginRequest in
+            let client = SelectiveRemoteCloudAPIClient(tokenStore: store, dataLoader: { request in
+                guard request.httpMethod == "POST", request.url?.path == "/v1/auth/login" else {
+                    Issue.record("A rejected login must not make any other Cloud requests")
+                    return Self.response(request, status: 500, json: nil)
+                }
+                loginRequest()
+                let body = try #require(request.httpBody)
+                let payload = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
+                let device = try #require(payload["device"] as? [String: Any])
+                let submittedID = try #require(device["id"] as? String)
+                #expect(payload["email"] as? String == "second@example.invalid")
+                #expect(UUID(uuidString: submittedID) == deviceID)
+                #expect(request.value(forHTTPHeaderField: "Authorization") == nil)
+                return Self.response(request, status: 409, json: ["error": "device_conflict"])
+            }, publicationStore: { throw CancellationError() })
+            let existing = try await client.sessionBinding(endpoint: endpoint)
+
+            do {
+                _ = try await client.loginWithSession(
+                    endpoint: endpoint, email: "second@example.invalid", password: "synthetic-password",
+                    device: .thisMac(id: deviceID, name: "Synthetic Mac")
+                )
+                Issue.record("The second account's login should fail with device_conflict")
+            } catch let error as SelectiveRemoteCloudError {
+                #expect(error == .serviceError(409, "device_conflict"))
+                #expect(!error.isAuthenticationLoss)
+            }
+
+            #expect(store.token(for: endpoint) == firstAccountToken)
+            #expect(SelectiveRemotePublicationLifecycle.epoch(endpoint: endpoint) == existing.epoch)
+            try await client.checkSession(existing)
+        }
+    }
+
+    @Test("Native device conflict explains that each Cloud account needs a separate macOS user")
+    func deviceConflictExplainsHowToSignIn() {
+        let guidance = UpdateLocalization.text(
+            ru: "Этот профиль macOS уже связан с другим аккаунтом Cloud. Используйте отдельную учётную запись macOS для каждого аккаунта Cloud.",
+            en: "This macOS profile is already linked to another Cloud account. Use a separate macOS user account for each Cloud account."
+        )
+
+        #expect(SelectiveRemoteCloudError.serviceError(409, "device_conflict").errorDescription == guidance)
+        #expect(SelectiveRemoteCloudError.serviceError(503, "device_conflict").errorDescription != guidance)
+    }
+
     @Test("Logout with an empty store rejects a pending successful login response", .timeLimit(.minutes(1)))
     func logoutBeforeLoginResponseCannotRestoreSession() async throws {
         let endpoint = URL(string: "https://pending-login-logout.example.invalid")!

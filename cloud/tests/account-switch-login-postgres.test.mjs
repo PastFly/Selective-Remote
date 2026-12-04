@@ -10,6 +10,7 @@ import { PostgresStore } from "../src/postgres-store.mjs";
 import { CloudService } from "../src/service.mjs";
 import { hashPassword, validateDevicePublicKey } from "../src/security.mjs";
 import { publicOperationError } from "../src/service-error.mjs";
+import { encryptVaultPayload, generateVaultKey, wrapVaultKey } from "../public/vault-crypto.js";
 import { createAccountDeviceCoordinator } from "../public/vault-local.js";
 import { ensureTeamDeviceIdentity } from "../public/team-vault-crypto.js";
 import * as vaultSync from "../public/vault-sync.js";
@@ -99,12 +100,13 @@ async function fixture(t) {
   });
   server.listen(0, "127.0.0.1"); await once(server, "listening");
   t.after(() => new Promise(resolve => server.close(resolve)));
-  const client = vaultSync.createAuthenticatedVaultClient({ fetchValue: (path, init) => fetch(`http://127.0.0.1:${server.address().port}${path}`, init) });
+  const fetchValue = (path, init) => fetch(`http://127.0.0.1:${server.address().port}${path}`, init);
+  const client = vaultSync.createAuthenticatedVaultClient({ fetchValue });
   const login = (user, overrides = {}) => loginFlow({
     input: { email: user.email, password, ...overrides }, accountDevices, ensureIdentity,
     login: (input) => client.login(input),
   });
-  return { pool, client, a, b, legacyID, replacementID, accountDevices, ensureIdentity,
+  return { pool, store, service, fetchValue, client, a, b, legacyID, replacementID, accountDevices, ensureIdentity,
     identityRecords, login, attempts, failures, replacements: () => replacements };
 }
 
@@ -132,6 +134,63 @@ test("actual PostgreSQL and browser client switch approved accounts with one bou
   assert.equal((await f.login(f.b)).user.id, f.b.id);
   assert.deepEqual(f.attempts.slice(-2).map(row => row.deviceID), [f.legacyID, f.replacementID]);
   assert.equal(f.replacements(), 1);
+});
+
+test("a Mac reusing its installation device gets one conflict and leaves both accounts unchanged", options, async t => {
+  const f = await fixture(t);
+  const macDevice = { id: f.legacyID, name: "Synthetic Mac", platform: "macos", appVersion: "0.32", publicKey: f.a.identity.publicKey };
+  const login = (account, device) => f.fetchValue("/v1/auth/login", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ email: account.email, password, device }),
+  });
+
+  async function seedVault(account, device, marker) {
+    const response = await login(account, device);
+    assert.equal(response.status, 200);
+    const { token, user } = await response.json();
+    assert.equal(user.id, account.id);
+    const session = await f.service.authenticate(token);
+    const vaultKey = await generateVaultKey(webcrypto);
+    const wrappedKey = await wrapVaultKey(vaultKey, password, webcrypto);
+    const envelope = await encryptVaultPayload({
+      vaultKey, wrappedKey, payload: { marker }, baseRevision: 0, cryptoValue: webcrypto,
+    });
+    assert.deepEqual(await f.store.putVault(session, envelope), { conflict: false, revision: 1 });
+    return token;
+  }
+
+  const aToken = await seedVault(f.a, macDevice, "synthetic A");
+  await seedVault(f.b, { ...macDevice, id: f.b.identity.deviceID, publicKey: f.b.identity.publicKey }, "synthetic B");
+  const logout = await f.fetchValue("/v1/auth/logout", { method: "POST", headers: { authorization: `Bearer ${aToken}` } });
+  assert.equal(logout.status, 204);
+
+  async function readAccountState() {
+    const scope = [[f.a.id, f.b.id]];
+    const [vaults, devices, sessions] = await Promise.all([
+      f.pool.query("SELECT * FROM personal_vaults WHERE user_id = ANY($1::uuid[]) ORDER BY id", scope),
+      f.pool.query("SELECT * FROM devices WHERE user_id = ANY($1::uuid[]) ORDER BY id", scope),
+      f.pool.query(`SELECT id, user_id, device_id, created_at, expires_at, last_used_at, revoked_at
+                    FROM sessions WHERE user_id = ANY($1::uuid[]) ORDER BY id`, scope),
+    ]);
+    return { vaults: vaults.rows, devices: devices.rows, sessions: sessions.rows };
+  }
+
+  const before = await readAccountState();
+  assert.deepEqual(before.vaults.map(row => Number(row.revision)), [1, 1]);
+  assert.notEqual(before.vaults[0].ciphertext, before.vaults[1].ciphertext);
+  assert.equal(before.devices.length, 2);
+  assert.equal(before.devices.find(row => row.id === macDevice.id)?.user_id, f.a.id);
+  assert.equal(before.sessions.length, 2);
+  assert.ok(before.sessions.find(row => row.user_id === f.a.id)?.revoked_at);
+  assert.equal(before.sessions.find(row => row.user_id === f.b.id)?.revoked_at, null);
+
+  const attemptCount = f.attempts.length;
+  const conflict = await login(f.b, macDevice);
+  assert.equal(conflict.status, 409);
+  assert.deepEqual(await conflict.json(), { error: "device_conflict" });
+  assert.deepEqual(f.attempts.slice(attemptCount), [{ email: f.b.email, deviceID: macDevice.id }]);
+  assert.deepEqual(await readAccountState(), before);
 });
 
 test("an accepted account mapping is never rotated on cross-account conflict", options, async t => {
