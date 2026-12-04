@@ -88,7 +88,7 @@ struct SelectiveRemoteCloudTeamManagementView: View {
     @State private var vaultNameDraft = ""
     @State private var accessReference: SelectiveRemoteCloudAccessReference?
     @State private var sessionActive = true
-    @AppStorage("SelectiveRemote.cloud.device-id.v1") private var storedDeviceID = ""
+    @AppStorage("SelectiveRemote.cloud.device-id.v1", store: NativeCloudWorkspace.current.defaults) private var storedDeviceID = ""
 
     var body: some View {
         NavigationSplitView {

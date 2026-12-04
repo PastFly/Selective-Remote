@@ -139,8 +139,12 @@ final class SelectiveRemotePublicationSession: @unchecked Sendable, Equatable {
               !SelectiveRemotePublicationLifecycle.isRetiredToken(endpoint: endpoint, token: token),
               try tokenStore.token(for: endpoint) == token else { throw CancellationError() }
         if checkConfiguration {
-            guard UserDefaults.standard.string(forKey: "SelectiveRemote.cloud.endpoint.v1").flatMap({ try? SelectiveRemoteCloudEndpoint.normalized($0) }) == endpoint,
-                UserDefaults.standard.string(forKey: "SelectiveRemote.cloud.device-id.v1").flatMap(UUID.init(uuidString:)) == deviceID else { throw CancellationError() }
+            let defaults = NativeCloudWorkspace.current.defaults
+            let configuredEndpoint = defaults.string(forKey: "SelectiveRemote.cloud.endpoint.v1")
+                .flatMap { try? SelectiveRemoteCloudEndpoint.normalized($0) }
+            guard configuredEndpoint == endpoint,
+                  defaults.string(forKey: "SelectiveRemote.cloud.device-id.v1").flatMap(UUID.init(uuidString:)) == deviceID
+            else { throw CancellationError() }
         }
     }
     func check() throws {
@@ -207,21 +211,68 @@ extension SelectiveRemoteCloudAPIClient: SelectiveRemoteVaultPublicationRemote {
     }
     func publicationOwnTrust(endpoint: URL) async throws -> SelectiveRemoteCloudDeviceTrustSnapshot { try await deviceTrustSnapshot(endpoint: endpoint) }
 
-    private struct AccountBinding: Codable { let accountID: UUID; let tokenHash: String }
-    private func publicationAccountBindingKey(endpoint: URL, token: String) -> String {
+    private struct AccountBinding: Codable {
+        let accountID: UUID
+        let tokenHash: String
+        let deviceID: UUID?
+
+        func matches(_ session: SelectiveRemotePublicationSession) -> Bool {
+            accountID == session.accountID && (deviceID == nil || deviceID == session.deviceID)
+        }
+    }
+
+    private static func publicationAccountBindingKey(endpoint: URL, token: String) -> String {
         SHA256.hash(data: Data((endpoint.absoluteString + "\n" + token).utf8)).map { String(format: "%02x", $0) }.joined()
     }
-    func rememberPublicationAccount(_ id: UUID, endpoint: URL, token: String) throws {
-        try tokenStore.savePublicationAccountBinding(JSONEncoder().encode(AccountBinding(accountID: id,
-            tokenHash: SHA256.hash(data: Data(token.utf8)).map { String(format: "%02x", $0) }.joined())),
-            key: publicationAccountBindingKey(endpoint: endpoint, token: token))
+
+    func rememberPublicationAccount(_ id: UUID, endpoint: URL, token: String, deviceID: UUID? = nil) throws {
+        guard id.isSelectiveRemoteCloudUUID, deviceID?.isSelectiveRemoteCloudUUID != false else {
+            throw SelectiveRemoteCloudError.invalidResponse
+        }
+        if let current = try protectedPublicationAccount(endpoint: endpoint, token: token),
+           let knownDeviceID = current.deviceID {
+            guard current.accountID == id, deviceID == nil || deviceID == knownDeviceID else {
+                throw SelectiveRemoteCloudError.invalidResponse
+            }
+            return
+        }
+        let binding = AccountBinding(
+            accountID: id, tokenHash: Self.publicationTokenHash(token), deviceID: deviceID
+        )
+        try tokenStore.savePublicationAccountBinding(
+            JSONEncoder().encode(binding), key: Self.publicationAccountBindingKey(endpoint: endpoint, token: token)
+        )
     }
-    private func protectedPublicationAccount(endpoint: URL, token: String) throws -> UUID? {
+
+    private func protectedPublicationAccount(endpoint: URL, token: String) throws -> AccountBinding? {
+        try Self.protectedPublicationAccount(endpoint: endpoint, token: token, tokenStore: tokenStore)
+    }
+
+    private static func protectedPublicationAccount(
+        endpoint: URL, token: String, tokenStore: any SelectiveRemoteCloudTokenStore
+    ) throws -> AccountBinding? {
         guard let data = try tokenStore.publicationAccountBinding(key: publicationAccountBindingKey(endpoint: endpoint, token: token)),
               let binding = try? JSONDecoder().decode(AccountBinding.self, from: data),
-              binding.tokenHash == SHA256.hash(data: Data(token.utf8)).map({ String(format: "%02x", $0) }).joined() else { return nil }
-        return binding.accountID
+              binding.tokenHash == publicationTokenHash(token), binding.accountID.isSelectiveRemoteCloudUUID,
+              binding.deviceID?.isSelectiveRemoteCloudUUID != false else { return nil }
+        return binding
     }
+
+    static func validatePersonalVaultIdentity(
+        endpoint: URL, token: String, tokenStore: any SelectiveRemoteCloudTokenStore,
+        deviceID: UUID, accountID: UUID? = nil
+    ) throws {
+        // A legacy session may not have a receipt until the next successful `/me`.
+        if let binding = try protectedPublicationAccount(endpoint: endpoint, token: token, tokenStore: tokenStore),
+           (binding.deviceID.map { $0 != deviceID } == true || accountID.map { $0 != binding.accountID } == true) {
+            throw SelectiveRemoteCloudError.personalVaultIdentityMismatch
+        }
+    }
+
+    private static func publicationTokenHash(_ token: String) -> String {
+        SHA256.hash(data: Data(token.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
     /// Reuse one captured catalog per authorization, never perform catalog I/O for each part read.
     func publicationRetirementSession(endpoint: URL, token: String, deviceID: UUID? = nil) throws -> SelectiveRemotePublicationSession? {
         if let provider = tokenStore as? any SelectiveRemotePublicationSessionProviding {
@@ -230,14 +281,32 @@ extension SelectiveRemoteCloudAPIClient: SelectiveRemoteVaultPublicationRemote {
             if let session { try publicationStore().captureRetirementOwners(session: session) }
             return session
         }
-        if let current = publicationRetirementSessions[endpoint.absoluteString],
-           (try? current.check()) != nil, deviceID == nil || deviceID == current.deviceID { return current }
-        let configuredEndpoint = UserDefaults.standard.string(forKey: "SelectiveRemote.cloud.endpoint.v1").flatMap { try? SelectiveRemoteCloudEndpoint.normalized($0) }
-        let configuredDevice = configuredEndpoint == endpoint ? UserDefaults.standard.string(forKey: "SelectiveRemote.cloud.device-id.v1").flatMap(UUID.init(uuidString:)) : nil
-        guard let device = deviceID ?? configuredDevice, let account = try protectedPublicationAccount(endpoint: endpoint, token: token) else { return nil }
-        let session = SelectiveRemotePublicationSession(endpoint: endpoint, accountID: account, deviceID: device, token: token, tokenStore: tokenStore, checkConfiguration: configuredEndpoint == endpoint)
+        let defaults = NativeCloudWorkspace.current.defaults
+        let configuredEndpoint = defaults.string(forKey: "SelectiveRemote.cloud.endpoint.v1")
+            .flatMap { try? SelectiveRemoteCloudEndpoint.normalized($0) }
+        let cached = publicationRetirementSessions[endpoint.absoluteString]
+        if deviceID == nil, configuredEndpoint != endpoint, cached == nil { return nil }
+        let binding = try protectedPublicationAccount(endpoint: endpoint, token: token)
+        if let knownDeviceID = binding?.deviceID, let deviceID, knownDeviceID != deviceID { return nil }
+        if let current = cached,
+           deviceID == nil || deviceID == current.deviceID,
+           binding?.matches(current) != false, (try? current.check()) != nil { return current }
+        guard deviceID != nil || configuredEndpoint == endpoint else { return nil }
+        let configuredDevice = configuredEndpoint == endpoint
+            ? defaults.string(forKey: "SelectiveRemote.cloud.device-id.v1").flatMap(UUID.init(uuidString:))
+            : nil
+        guard let binding, let device = binding.deviceID ?? deviceID ?? configuredDevice else { return nil }
+        // An implicit 401 preflight can retire the authenticated device even if local preferences
+        // have drifted. Don't reuse this relaxed session for a publication operation.
+        let retirementOnly = deviceID == nil && binding.deviceID != nil
+            && configuredEndpoint == endpoint && configuredDevice != device
+        let session = SelectiveRemotePublicationSession(
+            endpoint: endpoint, accountID: binding.accountID, deviceID: device, token: token,
+            tokenStore: tokenStore, checkConfiguration: configuredEndpoint == endpoint && !retirementOnly
+        )
+        try session.check()
         try publicationStore().captureRetirementOwners(session: session)
-        publicationRetirementSessions[endpoint.absoluteString] = session
+        if !retirementOnly { publicationRetirementSessions[endpoint.absoluteString] = session }
         return session
     }
     func publicationSession(endpoint: URL, deviceID: UUID) async throws -> SelectiveRemotePublicationSession? {
@@ -251,17 +320,31 @@ extension SelectiveRemoteCloudAPIClient: SelectiveRemoteVaultPublicationRemote {
             return session
         }
         let epoch = SelectiveRemotePublicationLifecycle.epoch(endpoint: endpoint)
+        let authorization = try sessionBinding(endpoint: endpoint, expectedEpoch: epoch)
+        guard try tokenStore.token(for: endpoint) == token else { throw CancellationError() }
+        if let knownDeviceID = try protectedPublicationAccount(endpoint: endpoint, token: token)?.deviceID,
+           knownDeviceID != deviceID { throw CancellationError() }
         let preflight = try publicationRetirementSession(endpoint: endpoint, token: token, deviceID: deviceID)
         let id: UUID
-        do { id = try await currentUser(endpoint: endpoint).id }
-        catch {
+        do {
+            let account = try await currentAccount(endpoint: endpoint, session: authorization)
+            guard account.deviceID == deviceID else { throw CancellationError() }
+            id = account.user.id
+        } catch {
             guard SelectiveRemoteVaultPublicationCoordinator.transient(error),
-                  let account = try protectedPublicationAccount(endpoint: endpoint, token: token) else { throw error }
-            id = account
+                  let binding = try protectedPublicationAccount(endpoint: endpoint, token: token) else { throw error }
+            guard binding.deviceID == nil || binding.deviceID == deviceID else { throw CancellationError() }
+            id = binding.accountID
         }
-        guard try tokenStore.token(for: endpoint) == token, SelectiveRemotePublicationLifecycle.epoch(endpoint: endpoint) == epoch else { throw CancellationError() }
+        try checkSession(authorization)
         if let preflight, preflight.accountID == id { try preflight.check(); return preflight }
-        let session = SelectiveRemotePublicationSession(endpoint: endpoint, accountID: id, deviceID: deviceID, token: token, tokenStore: tokenStore, checkConfiguration: UserDefaults.standard.string(forKey: "SelectiveRemote.cloud.endpoint.v1").flatMap({ try? SelectiveRemoteCloudEndpoint.normalized($0) }) == endpoint)
+        let configuredEndpoint = NativeCloudWorkspace.current.defaults.string(forKey: "SelectiveRemote.cloud.endpoint.v1")
+            .flatMap { try? SelectiveRemoteCloudEndpoint.normalized($0) }
+        let session = SelectiveRemotePublicationSession(
+            endpoint: endpoint, accountID: id, deviceID: deviceID, token: token,
+            tokenStore: tokenStore, checkConfiguration: configuredEndpoint == endpoint
+        )
+        try session.check()
         try publicationStore().captureRetirementOwners(session: session)
         publicationRetirementSessions[endpoint.absoluteString] = session
         return session

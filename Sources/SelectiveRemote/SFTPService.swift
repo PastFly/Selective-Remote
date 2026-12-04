@@ -405,7 +405,7 @@ private final class SFTPMasterConnectionManager: @unchecked Sendable {
             if FileManager.default.fileExists(atPath: controlPath) {
                 let process = Process()
                 process.executableURL = URL(fileURLWithPath: executable)
-                var arguments = [
+                var arguments = SSHService.workspaceOpenSSHArguments() + [
                     "-S", controlPath,
                     "-O", "exit",
                     "-p", String(settings.port)
@@ -445,7 +445,7 @@ private final class SFTPMasterConnectionManager: @unchecked Sendable {
 
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executable)
-        var arguments = [
+        var arguments = SSHService.workspaceOpenSSHArguments() + [
             "-S", controlPath,
             "-O", "check",
             "-p", String(settings.port)
@@ -692,7 +692,7 @@ enum SFTPService {
         let process = Process()
         let output = Pipe()
         process.executableURL = URL(fileURLWithPath: sshExecutable)
-        var arguments = [
+        var arguments = SSHService.workspaceOpenSSHArguments() + [
             "-p", String(settings.port),
             "-o", "BatchMode=yes",
             "-o", "ControlPath=\(SSHService.controlPath(settings: settings))",
@@ -1156,7 +1156,7 @@ enum SFTPService {
         // Every file operation is a non-interactive slave of the persistent
         // master created before the first operation. If that master disappears,
         // the child fails instead of asking for the password again.
-        var arguments = [
+        var arguments = SSHService.workspaceOpenSSHArguments() + [
             "-P", String(settings.port),
             "-o", "BatchMode=yes",
             "-o", "StrictHostKeyChecking=\(settings.hostKeyPolicy.openSSHValue)",
@@ -1188,7 +1188,7 @@ enum SFTPService {
     }
 
     static func persistentMasterArguments(settings: SSHConnectionSettings) -> [String] {
-        var arguments = [
+        var arguments = SSHService.workspaceOpenSSHArguments() + [
             "-p", String(settings.port),
             "-o", "BatchMode=no",
             "-o", "NumberOfPasswordPrompts=1",

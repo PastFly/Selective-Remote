@@ -94,7 +94,7 @@ final class SelectiveRemoteTeamHostPersonalSettingsStore: ObservableObject {
     private let storageKey: String
 
     init(
-        defaults: UserDefaults = .standard,
+        defaults: UserDefaults = NativeCloudWorkspace.current.defaults,
         storageKey: String = "SelectiveRemote.team-host.personal-settings.v1"
     ) {
         self.defaults = defaults

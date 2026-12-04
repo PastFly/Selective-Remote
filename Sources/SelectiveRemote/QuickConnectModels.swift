@@ -118,7 +118,7 @@ enum QuickConnectRecentStore {
     static let defaultKey = "SelectiveRemote.quickConnect.recents.v2"
     static let limit = 12
 
-    static func load(defaults: UserDefaults = .standard, key: String = defaultKey) -> [QuickConnectRecentTarget] {
+    static func load(defaults: UserDefaults = NativeCloudWorkspace.current.defaults, key: String = defaultKey) -> [QuickConnectRecentTarget] {
         guard let data = defaults.data(forKey: key),
               let values = try? JSONDecoder().decode([QuickConnectRecentTarget].self, from: data)
         else { return [] }
@@ -128,7 +128,7 @@ enum QuickConnectRecentStore {
     static func record(
         _ target: QuickConnectTarget,
         at date: Date = Date(),
-        defaults: UserDefaults = .standard,
+        defaults: UserDefaults = NativeCloudWorkspace.current.defaults,
         key: String = defaultKey
     ) {
         var values = load(defaults: defaults, key: key)

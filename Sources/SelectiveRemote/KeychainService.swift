@@ -162,7 +162,7 @@ enum KeychainService {
         }
         guard reference.account.hasSuffix(suffix) else { return false }
         let profile = String(reference.account.dropLast(suffix.count))
-        return Set(UserDefaults.standard.stringArray(forKey: defaultsKey) ?? []).contains(profile)
+        return Set(NativeCloudWorkspace.current.defaults.stringArray(forKey: defaultsKey) ?? []).contains(profile)
     }
 
     static func authenticateTouchID(reason: String) throws {
@@ -300,6 +300,7 @@ enum KeychainService {
 
     private static func passwordExistsVerifiedLocked(reference: KeychainCredentialReference) throws -> Bool {
         if try UnifiedCredentialVault.shared.contains(reference: reference) { return true }
+        guard UnifiedCredentialVault.shared.allowsLegacyKeychainFallback else { return false }
         if try UnifiedCredentialVault.shared.isLegacySuppressed(reference: reference) { return false }
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -330,6 +331,7 @@ enum KeychainService {
         if let value = try UnifiedCredentialVault.shared.read(reference: reference) {
             return value
         }
+        guard UnifiedCredentialVault.shared.allowsLegacyKeychainFallback else { return nil }
         if try UnifiedCredentialVault.shared.isLegacySuppressed(reference: reference) {
             return nil
         }
@@ -373,7 +375,8 @@ enum KeychainService {
         // Best-effort compatibility with 0.20.2 and older. An inaccessible legacy
         // ACL is treated as stale rather than preventing the user from saving a
         // fresh credential in the v2 namespace.
-        guard kind == .ssh || kind == .forwarding else { return nil }
+        guard UnifiedCredentialVault.shared.allowsLegacyKeychainFallback,
+              kind == .ssh || kind == .forwarding else { return nil }
         let legacy = KeychainCredentialReference(
             service: legacyService,
             account: kind.account(profileID: profileID),
@@ -426,7 +429,7 @@ enum KeychainService {
                 )
                 guard tombstones.contains(id) else { continue }
                 deletions.append(credentialReference(profileID: sourceID, kind: kind))
-                if kind == .ssh || kind == .forwarding {
+                if UnifiedCredentialVault.shared.allowsLegacyKeychainFallback, kind == .ssh || kind == .forwarding {
                     deletions.append(.init(service: legacyService, account: kind.account(profileID: sourceID), kind: kind))
                 }
             }
@@ -480,7 +483,7 @@ enum KeychainService {
         // SSH and Forwarding used the pre-v2 Keychain service in older builds.
         // Tombstone the legacy namespace as well so an explicit Delete cannot
         // accidentally resurrect an old per-profile password through fallback.
-        if kind == .ssh || kind == .forwarding {
+        if UnifiedCredentialVault.shared.allowsLegacyKeychainFallback, kind == .ssh || kind == .forwarding {
             let legacy = KeychainCredentialReference(
                 service: legacyService,
                 account: kind.account(profileID: profileID),

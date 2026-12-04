@@ -193,7 +193,8 @@ private final class SSHAgentManager: @unchecked Sendable {
         defer { lock.unlock() }
 
         var base = ProcessInfo.processInfo.environment
-        if isUsableAgent(environment: base) {
+        let isLegacy = NativeCloudWorkspace.current.isLegacy
+        if isLegacy, isUsableAgent(environment: base) {
             return base
         }
         base.removeValue(forKey: "SSH_AUTH_SOCK")
@@ -208,7 +209,7 @@ private final class SSHAgentManager: @unchecked Sendable {
             self.managedAgent = nil
         }
 
-        if let socket = launchdSocket(baseEnvironment: base) {
+        if isLegacy, let socket = launchdSocket(baseEnvironment: base) {
             var launchdEnvironment = base
             launchdEnvironment["SSH_AUTH_SOCK"] = socket
             if isUsableAgent(environment: launchdEnvironment) {
@@ -399,7 +400,7 @@ enum SSHService {
     private static let allowedForwardHostCharacters = allowedHostCharacters.union(
         CharacterSet(charactersIn: "[]")
     )
-    private static let controlDirectoryPath: String = {
+    fileprivate static let controlDirectoryPath: String = {
         let token = String(
             UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(8)
         ).lowercased()
@@ -468,6 +469,22 @@ enum SSHService {
         }
     }
 
+    static func workspaceOpenSSHArguments(
+        workspace: NativeCloudWorkspace = .current,
+        includeKnownHosts: Bool = true
+    ) -> [String] {
+        guard !workspace.isLegacy else { return [] }
+        var arguments = ["-F", "/dev/null", "-o", "IdentityFile=none", "-o", "UseKeychain=no"]
+        if includeKnownHosts {
+            let path = SSHKnownHostsService.knownHostsURL(workspace: workspace).path
+                .replacingOccurrences(of: "\\", with: "\\\\")
+                .replacingOccurrences(of: "\"", with: "\\\"")
+                .replacingOccurrences(of: "%", with: "%%")
+            arguments += ["-o", "UserKnownHostsFile=\"\(path)\"", "-o", "GlobalKnownHostsFile=/dev/null"]
+        }
+        return arguments
+    }
+
     static func proxyArguments(
         settings: SSHConnectionSettings,
         probeKnownHostsPath: String? = nil
@@ -480,15 +497,18 @@ enum SSHService {
            let jumpHostUsername = settings.jumpHostUsername,
            let jumpIdentity = settings.jumpCredentialIdentity,
            let jumpHostKeyPolicy = settings.jumpHostKeyPolicy {
-            let parts = [
+            let isolatedWorkspace = !NativeCloudWorkspace.current.isLegacy
+            let knownHostsPath = probeKnownHostsPath ?? (isolatedWorkspace ? defaultKnownHostsPath : "")
+            var parts = [
                 shellEscaped(helper.path), "jump",
                 shellEscaped(jumpHostName), String(jumpHostPort),
                 "%h", "%p", shellEscaped(jumpHostUsername),
                 "\"${SELECTIVEREMOTE_JUMP_SECRET_FILE:-}\"",
                 shellEscaped(jumpIdentity),
                 shellEscaped(probeKnownHostsPath == nil ? jumpHostKeyPolicy.openSSHValue : SSHHostKeyPolicy.strict.openSSHValue),
-                shellEscaped(probeKnownHostsPath ?? "")
+                shellEscaped(isolatedWorkspace ? knownHostsPath.replacingOccurrences(of: "%", with: "%%") : knownHostsPath)
             ]
+            if isolatedWorkspace { parts.append("workspace") }
             return ["-o", "ProxyCommand=\(parts.joined(separator: " "))"]
         }
         guard settings.proxyMode != .none else { return [] }
@@ -595,7 +615,7 @@ enum SSHService {
         settings: SSHConnectionSettings,
         temporaryKnownHostsPath: String
     ) -> [String] {
-        var arguments = [
+        var arguments = workspaceOpenSSHArguments(includeKnownHosts: false) + [
                 "-S", "none",
                 "-o", "ControlMaster=no",
                 "-o", "UserKnownHostsFile=\(temporaryKnownHostsPath)",
@@ -631,7 +651,7 @@ enum SSHService {
         username: String,
         temporaryKnownHostsPath: String
     ) -> [String] {
-        var arguments = [
+        var arguments = workspaceOpenSSHArguments(includeKnownHosts: false) + [
             "-S", "none", "-o", "ControlMaster=no",
             "-o", "UserKnownHostsFile=\(temporaryKnownHostsPath)",
             "-o", "GlobalKnownHostsFile=/dev/null",
@@ -656,7 +676,7 @@ enum SSHService {
     private static func jumpHostConfigurationArguments(
         host: String, port: Int, username: String
     ) -> [String] {
-        var arguments = [
+        var arguments = workspaceOpenSSHArguments() + [
             "-p", String(port), "-o", "ProxyJump=none",
             "-o", "ProxyCommand=none", "-o", "ClearAllForwardings=yes"
         ]
@@ -721,7 +741,7 @@ enum SSHService {
         batchMode: Bool,
         multiplexing: Bool = true
     ) -> [String] {
-        var arguments = [
+        var arguments = workspaceOpenSSHArguments() + [
             "-p", String(settings.port),
             "-o", "StrictHostKeyChecking=\(settings.hostKeyPolicy.openSSHValue)"
         ]
@@ -808,7 +828,7 @@ enum SSHService {
             + "grep -qxF -- \(quotedKey) \"$HOME/.ssh/authorized_keys\" "
             + "|| printf '%s\\n' \(quotedKey) >> \"$HOME/.ssh/authorized_keys\""
 
-        var arguments = [
+        var arguments = workspaceOpenSSHArguments() + [
             "-p", String(settings.port),
             "-o", "StrictHostKeyChecking=\(settings.hostKeyPolicy.openSSHValue)",
             "-S", "none",
@@ -833,7 +853,7 @@ enum SSHService {
         settings: SSHConnectionSettings,
         publicKeyPath: String
     ) -> [String] {
-        var arguments = [
+        var arguments = workspaceOpenSSHArguments() + [
             "-i", publicKeyPath,
             "-p", String(settings.port),
             "-o", "StrictHostKeyChecking=\(settings.hostKeyPolicy.openSSHValue)",
@@ -1035,13 +1055,12 @@ enum SSHService {
         profileID: UUID,
         fileManager: FileManager = .default
     ) throws -> URL {
-        let base = try fileManager.url(
-            for: .applicationSupportDirectory,
-            in: .userDomainMask,
-            appropriateFor: nil,
-            create: true
-        )
-        let directory = base.appendingPathComponent("SelectiveRemote/Logs", isDirectory: true)
+        let workspace = NativeCloudWorkspace.current
+        let support = workspace.isLegacy
+            ? try fileManager.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+                .appendingPathComponent("SelectiveRemote", isDirectory: true)
+            : workspace.supportDirectory
+        let directory = support.appendingPathComponent("Logs", isDirectory: true)
         try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
         return directory.appendingPathComponent(
             "\(prefix)-\(profileID.uuidString)-\(UUID().uuidString).log"
@@ -1164,8 +1183,15 @@ enum SSHKeyService {
     static func processEnvironment(
         startAgentIfNeeded: Bool = false
     ) -> [String: String] {
-        (try? SSHAgentManager.shared.environment(startIfNeeded: startAgentIfNeeded))
-            ?? ProcessInfo.processInfo.environment
+        if let environment = try? SSHAgentManager.shared.environment(startIfNeeded: startAgentIfNeeded) {
+            return environment
+        }
+        var environment = ProcessInfo.processInfo.environment
+        if !NativeCloudWorkspace.current.isLegacy {
+            environment.removeValue(forKey: "SSH_AUTH_SOCK")
+            environment.removeValue(forKey: "SSH_AGENT_PID")
+        }
+        return environment
     }
 
     static func terminalPasswordCredential(
@@ -1292,7 +1318,9 @@ enum SSHKeyService {
     }
 
     private static func makeSecretFile(_ secret: String, prefix: String) throws -> URL {
-        let directory = URL(fileURLWithPath: "/tmp/selectiveremote-secrets-\(Darwin.getuid())", isDirectory: true)
+        let directory = NativeCloudWorkspace.current.isLegacy
+            ? URL(fileURLWithPath: "/tmp/selectiveremote-secrets-\(Darwin.getuid())", isDirectory: true)
+            : URL(fileURLWithPath: SSHService.controlDirectoryPath, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
         let url = directory.appendingPathComponent("\(prefix)-\(UUID().uuidString)")
@@ -1313,10 +1341,11 @@ enum SSHKeyService {
     }
 
     static func defaultPrivateKeyPath(for algorithm: SSHKeyAlgorithm) -> String {
-        FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".ssh", isDirectory: true)
-            .appendingPathComponent(algorithm.defaultFilename)
-            .path
+        let workspace = NativeCloudWorkspace.current
+        let directory = workspace.isLegacy
+            ? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".ssh", isDirectory: true)
+            : workspace.supportDirectory.appendingPathComponent("SSH Keys", isDirectory: true)
+        return directory.appendingPathComponent(algorithm.defaultFilename).path
     }
 
     static func isTouchIDCompatible(_ key: SSHKeyRecord) -> Bool {
@@ -1485,7 +1514,8 @@ enum SSHKeyService {
         let environment = try agentEnvironment()
         if try isLoadedInAgent(key, environment: environment) { return }
 
-        if useStoredPassphrase {
+        let useSharedKeychain = NativeCloudWorkspace.current.isLegacy
+        if useStoredPassphrase, useSharedKeychain {
             let storedResult = try run(
                 executable: sshAddPath,
                 arguments: ["--apple-load-keychain", key.privateKeyPath],
@@ -1503,7 +1533,7 @@ enum SSHKeyService {
         askPassEnvironment["SSH_ASKPASS_REQUIRE"] = "force"
         let result = try run(
             executable: sshAddPath,
-            arguments: ["--apple-use-keychain", key.privateKeyPath],
+            arguments: useSharedKeychain ? ["--apple-use-keychain", key.privateKeyPath] : [key.privateKeyPath],
             environment: askPassEnvironment
         )
         guard result.status == 0 else {

@@ -161,13 +161,17 @@ struct SelectiveRemoteTeamVaultFileSnapshotStore: SelectiveRemoteTeamVaultSnapsh
         if let root {
             self.root = root
         } else {
-            guard let applicationSupport = FileManager.default.urls(
-                for: .applicationSupportDirectory,
-                in: .userDomainMask
-            ).first else { throw SelectiveRemoteTeamVaultSnapshotError.storageUnavailable }
-            self.root = applicationSupport
-                .appending(path: "Selective Remote", directoryHint: .isDirectory)
-                .appending(path: "CloudTeamVaults", directoryHint: .isDirectory)
+            let workspace = NativeCloudWorkspace.current
+            let support: URL
+            if workspace.isLegacy {
+                guard let applicationSupport = FileManager.default.urls(
+                    for: .applicationSupportDirectory, in: .userDomainMask
+                ).first else { throw SelectiveRemoteTeamVaultSnapshotError.storageUnavailable }
+                support = applicationSupport.appending(path: "Selective Remote", directoryHint: .isDirectory)
+            } else {
+                support = workspace.supportDirectory
+            }
+            self.root = support.appending(path: "CloudTeamVaults", directoryHint: .isDirectory)
         }
     }
 

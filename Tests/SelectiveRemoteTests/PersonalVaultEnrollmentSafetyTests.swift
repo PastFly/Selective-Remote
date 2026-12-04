@@ -76,6 +76,39 @@ struct PersonalVaultEnrollmentSafetyTests {
         )
     }
 
+    @Test("The authenticated account and device must match before Personal Vault touches local keys or the network")
+    func mismatchedIdentityCannotReadPersonalVault() async throws {
+        let f = try await Self.fixture(password: Self.oldPassword, trustedKey: true)
+        let anotherDevice = PasswordResetMemoryHTTP.secondDeviceID
+        let anotherAccount = UUID()
+
+        await #expect(throws: SelectiveRemoteCloudError.personalVaultIdentityMismatch) {
+            try await f.enrollment.enrollOrCreate(
+                endpoint: Self.endpoint, deviceID: Self.deviceID, accountID: anotherAccount,
+                session: f.session, password: Self.oldPassword, profiles: [], snippets: [f.local], forwarding: [],
+                collectUploadSecrets: { throw PasswordResetReproError.unexpectedSecretCollection }
+            )
+        }
+        await #expect(throws: SelectiveRemoteCloudError.personalVaultIdentityMismatch) {
+            try await f.enrollment.unlockExistingVault(
+                session: f.session, deviceID: anotherDevice, secret: Self.oldPassword, method: .accountPassword
+            )
+        }
+        let sync = SelectiveRemotePersonalVaultAutoSync(client: f.client, keyStore: f.keys)
+        await #expect(throws: SelectiveRemoteCloudError.personalVaultIdentityMismatch) {
+            try await sync.checkForChanges(endpoint: Self.endpoint, deviceID: anotherDevice)
+        }
+        let pending = await sync.schedule(
+            endpoint: Self.endpoint, deviceID: anotherDevice, expectedSessionEpoch: f.session.epoch,
+            profiles: [], snippets: [f.local], forwarding: [], sshKeys: []
+        )
+        await pending.value
+
+        #expect(f.keys.materialReadCount == 0)
+        #expect(f.keys.saveCount == 0)
+        #expect(await f.http.requestPaths() == ["POST /v1/auth/login"])
+    }
+
     @Test("A changed or wrong Vault password cannot replace ciphertext or saved keys", arguments: [false, true])
     func changedPasswordPreservesCurrentRemote(trustedKey: Bool) async throws {
         for hasLocalData in [false, true] {

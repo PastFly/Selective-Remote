@@ -41,7 +41,7 @@ enum SSHCertificateAuthorityService {
     }
 
     private static func allRecords() -> [SSHCertificateAuthorityRecord] {
-        guard let data = UserDefaults.standard.data(forKey: defaultsKey),
+        guard let data = NativeCloudWorkspace.current.defaults.data(forKey: defaultsKey),
               let records = try? JSONDecoder().decode([SSHCertificateAuthorityRecord].self, from: data)
         else { return [] }
         return records
@@ -118,7 +118,7 @@ enum SSHCertificateAuthorityService {
 
     private static func save(_ values: [SSHCertificateAuthorityRecord]) {
         if let data = try? JSONEncoder().encode(values) {
-            UserDefaults.standard.set(data, forKey: defaultsKey)
+            NativeCloudWorkspace.current.defaults.set(data, forKey: defaultsKey)
         }
     }
 

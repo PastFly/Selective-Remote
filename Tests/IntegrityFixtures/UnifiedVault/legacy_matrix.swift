@@ -17,6 +17,13 @@ final class FakeDefaults {
  func stringArray(forKey key: String) -> [String]? { values[key] as? [String] }
  func set(_ value: Any?, forKey key: String) { values[key] = value }
 }
+enum NativeCloudWorkspace {
+ static let current = Self.legacy
+ case legacy
+ var credentialNamespace: String? { nil }
+ var defaults: FakeDefaults { .standard }
+ var supportDirectory: URL { URL(fileURLWithPath: ProcessInfo.processInfo.environment["SR_FIXTURE_DIR"]!) }
+}
 enum FakeKeychain {
  static var records: [String: Data] = [:]
  static var failWrite = false

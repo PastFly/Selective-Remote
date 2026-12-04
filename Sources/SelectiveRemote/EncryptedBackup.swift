@@ -13,6 +13,7 @@ enum SelectiveRemoteBackupError: LocalizedError, Equatable {
     case missingFile(String)
     case unsafeSharedRestore
     case restoreTemporarilyUnavailable
+    case workspaceUnavailable
 
     var errorDescription: String? {
         switch self {
@@ -39,6 +40,11 @@ enum SelectiveRemoteBackupError: LocalizedError, Equatable {
             UpdateLocalization.text(
                 ru: "Восстановление временно недоступно для защиты данных. Сохраните архив до обновления приложения.",
                 en: "Restore is temporarily unavailable to protect your data. Keep the archive until the app is updated."
+            )
+        case .workspaceUnavailable:
+            UpdateLocalization.text(
+                ru: "Резервное копирование и восстановление доступны только в исходном рабочем пространстве.",
+                en: "Backup and restore are available only in the original workspace."
             )
         }
     }
@@ -106,7 +112,7 @@ struct SelectiveRemoteBackupRestoreResult: Equatable, Sendable {
 }
 
 final class SelectiveRemoteBackupService: @unchecked Sendable {
-    static let shared = SelectiveRemoteBackupService()
+    static let shared = SelectiveRemoteBackupService(workspaceIsSupported: NativeCloudWorkspace.current.isLegacy)
 
     private static let magic = Data("SRBACKUP".utf8)
     private static let schemaVersion: UInt16 = 1
@@ -123,6 +129,7 @@ final class SelectiveRemoteBackupService: @unchecked Sendable {
     private let replaceCredentials: ([String: String]) throws -> Void
     private let supportOverride: URL?
     private let requireRestoreQuiescence: () throws -> Void
+    private let workspaceIsSupported: Bool
 
     init(
         fileManager: FileManager = .default,
@@ -133,7 +140,8 @@ final class SelectiveRemoteBackupService: @unchecked Sendable {
         requireRestoreQuiescence: @escaping () throws -> Void = { throw SelectiveRemoteBackupError.restoreTemporarilyUnavailable },
         migrateCredentials: @escaping () throws -> Void = {
             try KeychainService.migrateCredentialsToUnifiedVault()
-        }
+        },
+        workspaceIsSupported: Bool = true
     ) {
         self.fileManager = fileManager
         self.defaults = defaults
@@ -142,6 +150,7 @@ final class SelectiveRemoteBackupService: @unchecked Sendable {
         self.replaceCredentials = replaceCredentials
         self.supportOverride = supportOverride
         self.requireRestoreQuiescence = requireRestoreQuiescence
+        self.workspaceIsSupported = workspaceIsSupported
     }
 
     func exportArchive(
@@ -149,6 +158,7 @@ final class SelectiveRemoteBackupService: @unchecked Sendable {
         password: String,
         options: SelectiveRemoteBackupOptions = .full
     ) throws -> SelectiveRemoteBackupSummary {
+        try checkWorkspaceSupport()
         try validatePassword(password)
         if options.includeCredentials {
             try migrateCredentials()
@@ -178,12 +188,14 @@ final class SelectiveRemoteBackupService: @unchecked Sendable {
     }
 
     func inspectArchive(at url: URL, password: String) throws -> SelectiveRemoteBackupInspection {
+        try checkWorkspaceSupport()
         try validatePassword(password)
         let reader = try ArchiveReader(url: url, password: password)
         return SelectiveRemoteBackupInspection(summary: reader.manifest.summary)
     }
 
     func checkRestoreAvailability() throws {
+        try checkWorkspaceSupport()
         try requireRestoreQuiescence()
     }
 
@@ -191,6 +203,7 @@ final class SelectiveRemoteBackupService: @unchecked Sendable {
         at source: URL,
         password: String
     ) throws -> SelectiveRemoteBackupRestoreResult {
+        try checkWorkspaceSupport()
         try validatePassword(password)
         let reader = try ArchiveReader(url: source, password: password)
         // Live model caches and Cloud writes must be stopped before applying a
@@ -249,6 +262,10 @@ final class SelectiveRemoteBackupService: @unchecked Sendable {
             rollbackURL: rollbackURL,
             restoredFileCount: stagedFiles.count
         )
+    }
+
+    private func checkWorkspaceSupport() throws {
+        guard workspaceIsSupported else { throw SelectiveRemoteBackupError.workspaceUnavailable }
     }
 
     private func validatePassword(_ password: String) throws {

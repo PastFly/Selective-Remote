@@ -18,16 +18,25 @@ final class FakeDefaults {
  func stringArray(forKey key: String) -> [String]? { values[key] as? [String] }
  func set(_ value: Any?, forKey key: String) { writeCount += 1; values[key] = value }
 }
+struct NativeCloudWorkspace {
+ static let current = Self(credentialNamespace: CommandLine.arguments.contains("--secondary-workspace")
+    ? "30000000-0000-4000-8000-000000000001" : nil)
+ let credentialNamespace: String?
+ var defaults: FakeDefaults { .standard }
+ var supportDirectory: URL { URL(fileURLWithPath: ProcessInfo.processInfo.environment["SR_FIXTURE_DIR"]!) }
+}
 enum FakeKeychain {
  static var records: [String: Data] = [:]
  static var failWrite = false
  static var failRead = false
  static var disappearOnUpdate = false
+ static var copyQueries: [String] = []
  static func key(_ query: CFDictionary) -> String { let q = query as NSDictionary; return "\(q[kSecAttrService] ?? "")|\(q[kSecAttrAccount] ?? "")" }
- static func reset() { records = [:]; failWrite = false; failRead = false; disappearOnUpdate = false }
+ static func reset() { records = [:]; failWrite = false; failRead = false; disappearOnUpdate = false; copyQueries = [] }
  static func hash() -> String { records.sorted { $0.key < $1.key }.map { "\($0.key)=\(SHA256.hash(data: $0.value).map { String(format:"%02x", $0) }.joined())" }.joined(separator: ";") }
 }
 func SecItemCopyMatching(_ query: CFDictionary, _ result: UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus {
+ FakeKeychain.copyQueries.append(FakeKeychain.key(query))
  if FakeKeychain.failRead { return injectedFailure }
  guard let data = FakeKeychain.records[FakeKeychain.key(query)] else { return errSecItemNotFound }
  result?.pointee = data as CFData; return errSecSuccess
@@ -173,4 +182,32 @@ for _ in 0..<3 {
 }
 RunLoop.main.run(until: Date().addingTimeInterval(0.05))
 check("STABLE_SESSION_READS_DO_NOT_PUBLISH_INDEX", displayDefaults.writeCount == previousWriteCount)
+FakeKeychain.reset()
+let legacyVault = UnifiedCredentialVault(defaults: FakeDefaults(), lockDirectory: fixtureRoot.appendingPathComponent("legacy-locks"))
+try legacyVault.save("legacy-secret", reference: first)
+try legacyVault.saveProtectedData(Data("legacy-state".utf8), namespace: "fixture", key: "state")
+FakeKeychain.records["local.selectiveremote.credentials.unified.v1|credential-vault"] = conflictingLegacy
+let legacyRecords = FakeKeychain.records
+let firstNamespace = "30000000-0000-4000-8000-000000000001"
+let secondNamespace = "30000000-0000-4000-8000-000000000002"
+let workspaceA = UnifiedCredentialVault(defaults: FakeDefaults(), lockDirectory: fixtureRoot.appendingPathComponent("workspace-a-locks"), credentialNamespace: firstNamespace)
+let workspaceB = UnifiedCredentialVault(defaults: FakeDefaults(), lockDirectory: fixtureRoot.appendingPathComponent("workspace-b-locks"), credentialNamespace: secondNamespace)
+FakeKeychain.copyQueries = []
+check("WORKSPACE_STARTS_WITHOUT_LEGACY_SECRET", try workspaceA.read(reference: first) == nil)
+check("WORKSPACE_STARTS_WITHOUT_LEGACY_PROTECTED_STATE", try workspaceA.readProtectedData(namespace: "fixture", key: "state") == nil)
+let importReport = try workspaceA.importLegacyItems(services: [first.service])
+check("WORKSPACE_SKIPS_LEGACY_ENUMERATION", importReport == CredentialVaultMigrationReport())
+try workspaceA.save("workspace-secret", reference: first)
+try workspaceA.saveProtectedData(Data("workspace-state".utf8), namespace: "fixture", key: "state")
+check("SECOND_WORKSPACE_HAS_NO_FIRST_WORKSPACE_SECRET", try workspaceB.read(reference: first) == nil)
+check("WORKSPACE_HAS_NO_LEGACY_READS", FakeKeychain.copyQueries.allSatisfy {
+    $0.contains(".workspace.\(firstNamespace)|") || $0.contains(".workspace.\(secondNamespace)|")
+})
+check("WORKSPACE_KEEPS_ALL_LEGACY_ITEMS_BYTE_IDENTICAL", legacyRecords.allSatisfy { FakeKeychain.records[$0.key] == $0.value })
+let reopenedWorkspaceA = UnifiedCredentialVault(defaults: FakeDefaults(), lockDirectory: fixtureRoot.appendingPathComponent("workspace-a-locks"), credentialNamespace: firstNamespace)
+check("WORKSPACE_REOPENS_ITS_OWN_PROTECTED_STATE", try reopenedWorkspaceA.readProtectedData(namespace: "fixture", key: "state") == Data("workspace-state".utf8))
+FakeKeychain.records.removeValue(forKey: "local.selectiveremote.credentials.unified.v2.workspace.\(firstNamespace)|credential-vault")
+var workspaceLossRejected = false
+do { try reopenedWorkspaceA.unlock() } catch KeychainError.unifiedVaultDisappeared { workspaceLossRejected = true }
+check("WORKSPACE_MISSING_VAULT_IS_NOT_REHYDRATED", workspaceLossRejected)
 if failures > 0 { exit(1) }

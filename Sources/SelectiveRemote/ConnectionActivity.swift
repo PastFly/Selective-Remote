@@ -206,13 +206,12 @@ final class ConnectionActivityStore: ObservableObject {
     }
 
     private static func defaultStorageURL() -> URL {
-        let root = FileManager.default.urls(
-            for: .applicationSupportDirectory,
-            in: .userDomainMask
-        ).first ?? FileManager.default.temporaryDirectory
-        return root
-            .appendingPathComponent("Selective Remote", isDirectory: true)
-            .appendingPathComponent("connection-activity.json")
+        let workspace = NativeCloudWorkspace.current
+        let support = workspace.isLegacy
+            ? (FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+                ?? FileManager.default.temporaryDirectory).appendingPathComponent("Selective Remote", isDirectory: true)
+            : workspace.supportDirectory
+        return support.appendingPathComponent("connection-activity.json")
     }
 }
 

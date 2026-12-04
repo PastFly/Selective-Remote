@@ -326,11 +326,11 @@ final class AppModel: NSObject, ObservableObject {
     @Published var searchText = ""
     @Published var quickConnectPresented = false
     @Published var profileSortMode: ProfileSortMode {
-        didSet { UserDefaults.standard.set(profileSortMode.rawValue, forKey: sortModeKey) }
+        didSet { workspaceDefaults.set(profileSortMode.rawValue, forKey: sortModeKey) }
     }
     @Published var profileCollectionDisplayMode: ProfileCollectionDisplayMode {
         didSet {
-            UserDefaults.standard.set(
+            workspaceDefaults.set(
                 profileCollectionDisplayMode.rawValue,
                 forKey: profileCollectionDisplayModeKey
             )
@@ -508,6 +508,7 @@ final class AppModel: NSObject, ObservableObject {
     var deleteProfilePasswords: (UUID) throws -> Void = {
         try KeychainService.deleteAllPasswords(profileID: $0)
     }
+    private let workspaceDefaults = NativeCloudWorkspace.current.defaults
     private let profilesKey = NativeStorageMigration.newKey(for: "SelectiveRemote.connectionProfiles.v2")!
     private let selectedProfileKey = NativeStorageMigration.newKey(for: "SelectiveRemote.selectedProfileID.v2")!
     private let storedPasswordProfilesKey = NativeStorageMigration.newKey(for: "SelectiveRemote.storedPasswordProfiles.v1")!
@@ -592,19 +593,19 @@ final class AppModel: NSObject, ObservableObject {
 
     override init() {
         let savedProfiles: [ConnectionProfile]
-        if let data = UserDefaults.standard.data(forKey: profilesKey),
+        if let data = workspaceDefaults.data(forKey: profilesKey),
            let decoded = try? JSONDecoder().decode([ConnectionProfile].self, from: data) {
             savedProfiles = decoded
         } else {
             savedProfiles = [ConnectionProfile()]
         }
-        if let data = UserDefaults.standard.data(forKey: sshKeysKey),
+        if let data = workspaceDefaults.data(forKey: sshKeysKey),
            let decoded = try? JSONDecoder().decode([SSHKeyRecord].self, from: data) {
             sshKeys = decoded
         } else {
             sshKeys = []
         }
-        if let data = UserDefaults.standard.data(forKey: independentPortForwardsKey),
+        if let data = workspaceDefaults.data(forKey: independentPortForwardsKey),
            let decoded = try? JSONDecoder().decode(
                [IndependentPortForward].self,
                from: data
@@ -615,15 +616,15 @@ final class AppModel: NSObject, ObservableObject {
         }
 
         profiles = savedProfiles
-        let savedSort = UserDefaults.standard.string(forKey: sortModeKey)
+        let savedSort = workspaceDefaults.string(forKey: sortModeKey)
         profileSortMode = ProfileSortMode(rawValue: savedSort ?? "") ?? .favoritesAndName
-        let savedDisplayMode = UserDefaults.standard.string(
+        let savedDisplayMode = workspaceDefaults.string(
             forKey: profileCollectionDisplayModeKey
         )
         profileCollectionDisplayMode = ProfileCollectionDisplayMode(
             rawValue: savedDisplayMode ?? ""
         ) ?? .list
-        if let rawID = UserDefaults.standard.string(forKey: selectedProfileKey),
+        if let rawID = workspaceDefaults.string(forKey: selectedProfileKey),
            let savedID = UUID(uuidString: rawID),
            savedProfiles.contains(where: { $0.id == savedID }) {
             selectedProfileID = savedID
@@ -634,29 +635,31 @@ final class AppModel: NSObject, ObservableObject {
         super.init()
         lastSuccessfulUpdateCheckDate = storedUpdateCheckDate
         passwordStoredProfileIDs = Set(
-            UserDefaults.standard.stringArray(forKey: storedPasswordProfilesKey) ?? []
+            workspaceDefaults.stringArray(forKey: storedPasswordProfilesKey) ?? []
         )
         gatewayPasswordStoredProfileIDs = Set(
-            UserDefaults.standard.stringArray(forKey: storedGatewayPasswordProfilesKey) ?? []
+            workspaceDefaults.stringArray(forKey: storedGatewayPasswordProfilesKey) ?? []
         )
         sshPasswordStoredProfileIDs = Set(
-            UserDefaults.standard.stringArray(forKey: storedSSHPasswordProfilesKey) ?? []
+            workspaceDefaults.stringArray(forKey: storedSSHPasswordProfilesKey) ?? []
         )
         sshPasswordUserPresenceProfileIDs = Set(
-            UserDefaults.standard.stringArray(forKey: sshPasswordUserPresenceProfilesKey) ?? []
+            workspaceDefaults.stringArray(forKey: sshPasswordUserPresenceProfilesKey) ?? []
         )
         sshKeyUserPresenceProfileIDs = Set(
-            UserDefaults.standard.stringArray(forKey: sshKeyUserPresenceProfilesKey) ?? []
+            workspaceDefaults.stringArray(forKey: sshKeyUserPresenceProfilesKey) ?? []
         )
         forwardingPasswordStoredIDs = Set(
-            UserDefaults.standard.stringArray(forKey: storedForwardingPasswordIDsKey) ?? []
+            workspaceDefaults.stringArray(forKey: storedForwardingPasswordIDsKey) ?? []
         )
         forwardingPasswordUserPresenceIDs = Set(
-            UserDefaults.standard.stringArray(forKey: forwardingPasswordUserPresenceIDsKey) ?? []
+            workspaceDefaults.stringArray(forKey: forwardingPasswordUserPresenceIDsKey) ?? []
         )
-        sshKeyPassphraseStoredIDs = Set(
-            UserDefaults.standard.stringArray(forKey: storedSSHKeyPassphrasesKey) ?? []
-        )
+        if NativeCloudWorkspace.current.isLegacy {
+            sshKeyPassphraseStoredIDs = Set(
+                workspaceDefaults.stringArray(forKey: storedSSHKeyPassphrasesKey) ?? []
+            )
+        }
         refreshDisplays(configureEmptyProfile: true)
         refreshCameras(announce: false)
         installNotifications()
@@ -842,7 +845,7 @@ final class AppModel: NSObject, ObservableObject {
     }
 
     func hasSavedSSHKeyPassphrase(keyID: UUID) -> Bool {
-        sshKeyPassphraseStoredIDs.contains(keyID.uuidString)
+        NativeCloudWorkspace.current.isLegacy && sshKeyPassphraseStoredIDs.contains(keyID.uuidString)
     }
 
     func isSSHTunnelRunning(ruleID: UUID) -> Bool {
@@ -2308,7 +2311,7 @@ final class AppModel: NSObject, ObservableObject {
         sshTerminalObservers.removeValue(forKey: id)
         terminalWorkspaces.removeValue(forKey: id)
         terminalWorkspaceObservers.removeValue(forKey: id)
-        UserDefaults.standard.removeObject(
+        workspaceDefaults.removeObject(
             forKey: NativeStorageMigration.workspaceKey(for: id)
         )
         profiles.removeAll { $0.id == id }
@@ -2583,7 +2586,7 @@ final class AppModel: NSObject, ObservableObject {
         let key = profileID.uuidString
         if enabled { sshKeyUserPresenceProfileIDs.insert(key) }
         else { sshKeyUserPresenceProfileIDs.remove(key) }
-        UserDefaults.standard.set(
+        workspaceDefaults.set(
             sshKeyUserPresenceProfileIDs.sorted(),
             forKey: sshKeyUserPresenceProfilesKey
         )
@@ -2604,7 +2607,7 @@ final class AppModel: NSObject, ObservableObject {
             try KeychainService.deletePassword(profileID: profileID, kind: .ssh)
             setPasswordStored(false, profileID: profileID, kind: .ssh)
             sshPasswordUserPresenceProfileIDs.remove(profileID.uuidString)
-            UserDefaults.standard.set(
+            workspaceDefaults.set(
                 sshPasswordUserPresenceProfileIDs.sorted(),
                 forKey: sshPasswordUserPresenceProfilesKey
             )
@@ -2628,7 +2631,7 @@ final class AppModel: NSObject, ObservableObject {
             try KeychainService.repairPasswordAccess(profileID: profileID, kind: .ssh)
             setPasswordStored(false, profileID: profileID, kind: .ssh)
             sshPasswordUserPresenceProfileIDs.remove(profileID.uuidString)
-            UserDefaults.standard.set(
+            workspaceDefaults.set(
                 sshPasswordUserPresenceProfileIDs.sorted(),
                 forKey: sshPasswordUserPresenceProfilesKey
             )
@@ -2647,7 +2650,7 @@ final class AppModel: NSObject, ObservableObject {
             try KeychainService.repairPasswordAccess(profileID: tunnelID, kind: .forwarding)
             setForwardingPasswordStored(false, tunnelID: tunnelID)
             forwardingPasswordUserPresenceIDs.remove(tunnelID.uuidString)
-            UserDefaults.standard.set(
+            workspaceDefaults.set(
                 forwardingPasswordUserPresenceIDs.sorted(),
                 forKey: forwardingPasswordUserPresenceIDsKey
             )
@@ -5051,31 +5054,29 @@ final class AppModel: NSObject, ObservableObject {
 
     func rdpCapturePermissionEvidence() -> RDPCapturePermissionEvidence {
         let fileManager = FileManager.default
+        let workspace = NativeCloudWorkspace.current
+        let logsDirectory = workspace.supportDirectory.appendingPathComponent("Logs", isDirectory: true)
         var candidates = sessions.values.map(\.logURL)
             + Array(lastSessionLogURLs.values)
 
-        if let base = try? fileManager.url(
-            for: .applicationSupportDirectory,
-            in: .userDomainMask,
-            appropriateFor: nil,
-            create: false
+        let scopedPath = logsDirectory.standardizedFileURL.path
+        if workspace.isLegacy || logsDirectory.resolvingSymlinksInPath().path == scopedPath,
+           let persisted = try? fileManager.contentsOfDirectory(
+            at: logsDirectory,
+            includingPropertiesForKeys: [
+                .contentModificationDateKey,
+                .isRegularFileKey
+            ],
+            options: [.skipsHiddenFiles]
         ) {
-            let logsDirectory = base.appendingPathComponent(
-                "SelectiveRemote/Logs",
-                isDirectory: true
-            )
-            if let persisted = try? fileManager.contentsOfDirectory(
-                at: logsDirectory,
-                includingPropertiesForKeys: [
-                    .contentModificationDateKey,
-                    .isRegularFileKey
-                ],
-                options: [.skipsHiddenFiles]
-            ) {
-                candidates += persisted.filter { url in
-                    url.lastPathComponent.hasPrefix("session-")
-                        && url.pathExtension.lowercased() == "log"
-                }
+            candidates += persisted.filter { url in
+                url.lastPathComponent.hasPrefix("session-")
+                    && url.pathExtension.lowercased() == "log"
+            }
+        }
+        if !workspace.isLegacy {
+            candidates = candidates.filter { url in
+                url.resolvingSymlinksInPath().deletingLastPathComponent().path == scopedPath
             }
         }
 
@@ -6625,7 +6626,7 @@ final class AppModel: NSObject, ObservableObject {
             case .ssh:
                 sshPassword = ""
                 sshPasswordUserPresenceProfileIDs.remove(selectedProfile.id.uuidString)
-                UserDefaults.standard.set(
+                workspaceDefaults.set(
                     sshPasswordUserPresenceProfileIDs.sorted(),
                     forKey: sshPasswordUserPresenceProfilesKey
                 )
@@ -6649,21 +6650,21 @@ final class AppModel: NSObject, ObservableObject {
         case .rdp:
             if stored { passwordStoredProfileIDs.insert(key) }
             else { passwordStoredProfileIDs.remove(key) }
-            UserDefaults.standard.set(
+            workspaceDefaults.set(
                 passwordStoredProfileIDs.sorted(),
                 forKey: storedPasswordProfilesKey
             )
         case .gateway:
             if stored { gatewayPasswordStoredProfileIDs.insert(key) }
             else { gatewayPasswordStoredProfileIDs.remove(key) }
-            UserDefaults.standard.set(
+            workspaceDefaults.set(
                 gatewayPasswordStoredProfileIDs.sorted(),
                 forKey: storedGatewayPasswordProfilesKey
             )
         case .ssh:
             if stored { sshPasswordStoredProfileIDs.insert(key) }
             else { sshPasswordStoredProfileIDs.remove(key) }
-            UserDefaults.standard.set(
+            workspaceDefaults.set(
                 sshPasswordStoredProfileIDs.sorted(),
                 forKey: storedSSHPasswordProfilesKey
             )
@@ -6703,7 +6704,7 @@ final class AppModel: NSObject, ObservableObject {
         }
         if enabled { sshPasswordUserPresenceProfileIDs.insert(key) }
         else { sshPasswordUserPresenceProfileIDs.remove(key) }
-        UserDefaults.standard.set(
+        workspaceDefaults.set(
             sshPasswordUserPresenceProfileIDs.sorted(),
             forKey: sshPasswordUserPresenceProfilesKey
         )
@@ -6741,7 +6742,7 @@ final class AppModel: NSObject, ObservableObject {
         }
         if enabled { forwardingPasswordUserPresenceIDs.insert(key) }
         else { forwardingPasswordUserPresenceIDs.remove(key) }
-        UserDefaults.standard.set(
+        workspaceDefaults.set(
             forwardingPasswordUserPresenceIDs.sorted(),
             forKey: forwardingPasswordUserPresenceIDsKey
         )
@@ -6755,7 +6756,7 @@ final class AppModel: NSObject, ObservableObject {
         let key = tunnelID.uuidString
         if stored { forwardingPasswordStoredIDs.insert(key) }
         else { forwardingPasswordStoredIDs.remove(key) }
-        UserDefaults.standard.set(
+        workspaceDefaults.set(
             forwardingPasswordStoredIDs.sorted(),
             forKey: storedForwardingPasswordIDsKey
         )
@@ -7190,36 +7191,37 @@ final class AppModel: NSObject, ObservableObject {
 
     private func saveProfiles() {
         guard let data = try? JSONEncoder().encode(profiles) else { return }
-        UserDefaults.standard.set(data, forKey: profilesKey)
+        workspaceDefaults.set(data, forKey: profilesKey)
     }
 
     private func saveIndependentPortForwards() {
         guard let data = try? JSONEncoder().encode(independentPortForwards) else {
             return
         }
-        UserDefaults.standard.set(data, forKey: independentPortForwardsKey)
+        workspaceDefaults.set(data, forKey: independentPortForwardsKey)
     }
 
     private func saveSSHKeys() {
         guard let data = try? JSONEncoder().encode(sshKeys) else { return }
-        UserDefaults.standard.set(data, forKey: sshKeysKey)
+        workspaceDefaults.set(data, forKey: sshKeysKey)
     }
 
     private func setSSHKeyPassphraseStored(_ stored: Bool, keyID: UUID) {
+        guard NativeCloudWorkspace.current.isLegacy else { return }
         let key = keyID.uuidString
         if stored {
             sshKeyPassphraseStoredIDs.insert(key)
         } else {
             sshKeyPassphraseStoredIDs.remove(key)
         }
-        UserDefaults.standard.set(
+        workspaceDefaults.set(
             sshKeyPassphraseStoredIDs.sorted(),
             forKey: storedSSHKeyPassphrasesKey
         )
     }
 
     private func saveSelectedProfileID() {
-        UserDefaults.standard.set(selectedProfileID?.uuidString, forKey: selectedProfileKey)
+        workspaceDefaults.set(selectedProfileID?.uuidString, forKey: selectedProfileKey)
     }
 
     private func safeFilename(_ value: String) -> String {

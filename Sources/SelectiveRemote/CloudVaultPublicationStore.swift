@@ -14,7 +14,13 @@ final class SelectiveRemoteVaultPublicationStore: @unchecked Sendable {
     private let directory: URL
     private let protected: any SelectiveRemotePublicationProtectedStorage
     init(directory: URL? = nil, protected: any SelectiveRemotePublicationProtectedStorage = SelectiveRemotePublicationKeychainStorage()) throws {
-        self.directory = directory ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appending(path: "SelectiveRemote/PublicationCache")
+        self.directory = directory ?? {
+            let workspace = NativeCloudWorkspace.current
+            let support = workspace.isLegacy
+                ? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appending(path: "SelectiveRemote")
+                : workspace.supportDirectory
+            return support.appending(path: "PublicationCache")
+        }()
         self.protected = protected
         try FileManager.default.createDirectory(at: self.directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
     }

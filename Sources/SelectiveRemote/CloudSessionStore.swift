@@ -45,6 +45,7 @@ struct SelectiveRemoteCloudKeychainTokenStore: SelectiveRemoteCloudTokenStore {
             return token
         }
         if existing?.legacySessionRetired == true { return nil }
+        guard UnifiedCredentialVault.shared.allowsLegacyKeychainFallback else { return nil }
         var selected: String?
         var migrated = false
         try envelopeStore.update(for: endpoint) { envelope in
@@ -95,6 +96,7 @@ struct SelectiveRemoteCloudKeychainTokenStore: SelectiveRemoteCloudTokenStore {
     }
 
     private func removeLegacyToken(for endpoint: URL) throws {
+        guard UnifiedCredentialVault.shared.allowsLegacyKeychainFallback else { return }
         if let legacyRemover { return try legacyRemover(endpoint) }
         let status = SecItemDelete(legacyQuery(for: endpoint) as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else {

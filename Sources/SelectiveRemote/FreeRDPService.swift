@@ -1000,13 +1000,12 @@ final class FreeRDPService {
     }
 
     private func makeLogURL(profileID: UUID) throws -> URL {
-        let base = try fileManager.url(
-            for: .applicationSupportDirectory,
-            in: .userDomainMask,
-            appropriateFor: nil,
-            create: true
-        )
-        let directory = base.appendingPathComponent("SelectiveRemote/Logs", isDirectory: true)
+        let workspace = NativeCloudWorkspace.current
+        let support = workspace.isLegacy
+            ? try fileManager.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+                .appendingPathComponent("SelectiveRemote", isDirectory: true)
+            : workspace.supportDirectory
+        let directory = support.appendingPathComponent("Logs", isDirectory: true)
         try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
         return directory.appendingPathComponent(
             "session-\(profileID.uuidString)-\(UUID().uuidString).log"

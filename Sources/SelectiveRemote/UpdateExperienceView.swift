@@ -5,8 +5,8 @@ struct AppSettingsView: View {
     @ObservedObject var model: AppModel
     @ObservedObject var appearance: AppAppearanceStore
     @ObservedObject var appLock: AppLockStore
-    @AppStorage("SelectiveRemote.settings.selected-tab.v1") private var selectedTab = "appearance"
-    @AppStorage("SelectiveRemote.sidebar-host-quick-access-visible.v1")
+    @AppStorage("SelectiveRemote.settings.selected-tab.v1", store: NativeCloudWorkspace.current.defaults) private var selectedTab = "appearance"
+    @AppStorage("SelectiveRemote.sidebar-host-quick-access-visible.v1", store: NativeCloudWorkspace.current.defaults)
     private var showsHostShelf = true
 
     var body: some View {

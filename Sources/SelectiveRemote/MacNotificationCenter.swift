@@ -19,7 +19,7 @@ final class MacNotificationCenter: ObservableObject {
     var attentionCount: Int { items.count { $0.resolvedAt == nil } }
     var unreadCount: Int { items.count { $0.resolvedAt == nil && $0.readAt == nil } }
 
-    init(defaults: UserDefaults = .standard, installationID: UUID? = nil) {
+    init(defaults: UserDefaults = NativeCloudWorkspace.current.defaults, installationID: UUID? = nil) {
         self.defaults = defaults
         let localID: UUID
         if let installationID {

@@ -136,7 +136,7 @@ private struct SFTPMenuBarTransferControls: View {
 private struct SelectiveRemoteCloudCommands: Commands {
     @ObservedObject var appLock: AppLockStore
     @Environment(\.openSettings) private var openSettings
-    @AppStorage("SelectiveRemote.cloud.endpoint.v1")
+    @AppStorage("SelectiveRemote.cloud.endpoint.v1", store: NativeCloudWorkspace.current.defaults)
     private var endpoint = SelectiveRemoteCloudEndpoint.production
 
     var body: some Commands {
@@ -146,7 +146,7 @@ private struct SelectiveRemoteCloudCommands: Commands {
                 UpdateLocalization.key("menu.cloud.settings"),
                 systemImage: "cloud"
             ) {
-                UserDefaults.standard.set("cloud", forKey: "SelectiveRemote.settings.selected-tab.v1")
+                NativeCloudWorkspace.current.defaults.set("cloud", forKey: "SelectiveRemote.settings.selected-tab.v1")
                 openSettings()
             }
             .disabled(appLock.isLocked)
@@ -185,10 +185,12 @@ struct SelectiveRemoteApp: App {
     private static func acquireStorageLease() -> NativeStorageLease {
         do {
             let lease = try NativeStorageLease()
-            try NativeStorageMigration.prepare(UserDefaults.standard)
-            try NativeStorageMigration.prepareWorkspaces(UserDefaults.standard)
-            try NativeStorageValidation.validate(UserDefaults.standard)
-            try NativeStorageValidation.finishLegacyProfileMigration(UserDefaults.standard)
+            try NativeCloudWorkspace.prepareLaunch()
+            let workspace = NativeCloudWorkspace.current
+            try NativeStorageMigration.prepare(workspace.defaults)
+            try NativeStorageMigration.prepareWorkspaces(workspace.defaults)
+            try NativeStorageValidation.validate(workspace.defaults)
+            try NativeStorageValidation.finishLegacyProfileMigration(workspace.defaults)
             return lease
         }
         catch {
@@ -291,7 +293,7 @@ struct SelectiveRemoteApp: App {
             .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)) { _ in
                 syncPresentation.setAccount(
                     endpoint: cloudEndpointPreference,
-                    deviceID: UserDefaults.standard.string(forKey: "SelectiveRemote.cloud.device-id.v1")
+                    deviceID: NativeCloudWorkspace.current.defaults.string(forKey: "SelectiveRemote.cloud.device-id.v1")
                 )
             }
         }
@@ -542,7 +544,7 @@ struct SelectiveRemoteApp: App {
     private func configureSyncPresentation() {
         syncPresentation.setAccount(
             endpoint: cloudEndpointPreference,
-            deviceID: UserDefaults.standard.string(forKey: "SelectiveRemote.cloud.device-id.v1")
+            deviceID: NativeCloudWorkspace.current.defaults.string(forKey: "SelectiveRemote.cloud.device-id.v1")
         )
         Task {
             await teamVaultAutoSync.observePresentation { event in
@@ -568,7 +570,7 @@ struct SelectiveRemoteApp: App {
     }
 
     private var cloudEndpointPreference: String {
-        UserDefaults.standard.string(forKey: "SelectiveRemote.cloud.endpoint.v1")
+        NativeCloudWorkspace.current.defaults.string(forKey: "SelectiveRemote.cloud.endpoint.v1")
             ?? SelectiveRemoteCloudEndpoint.production
     }
 
@@ -595,14 +597,14 @@ struct SelectiveRemoteApp: App {
             syncPresentation.setPrerequisite(.personal, lifecycle: .locked)
             return nil
         }
-        guard UserDefaults.standard.object(
+        guard NativeCloudWorkspace.current.defaults.object(
             forKey: "SelectiveRemote.cloud.personal-vault-sync-enabled.v1"
         ) as? Bool ?? true else {
             syncPresentation.setPrerequisite(.personal, lifecycle: .disabled)
             return nil
         }
         guard let endpoint = try? SelectiveRemoteCloudEndpoint.normalized(cloudEndpointPreference),
-              let deviceText = UserDefaults.standard.string(forKey: "SelectiveRemote.cloud.device-id.v1"),
+              let deviceText = NativeCloudWorkspace.current.defaults.string(forKey: "SelectiveRemote.cloud.device-id.v1"),
               let deviceID = UUID(uuidString: deviceText), deviceID.isSelectiveRemoteCloudUUID
         else {
             syncPresentation.setPrerequisite(.personal, lifecycle: .signedOut)
@@ -622,7 +624,7 @@ struct SelectiveRemoteApp: App {
            ![.setupRequired, .initialDownloadRequired, .signedOut].contains(syncPresentation.personal.lifecycle) {
             syncPresentation.recordPersonalPending()
         }
-        let legacyAppliedRevision = UserDefaults.standard.integer(
+        let legacyAppliedRevision = NativeCloudWorkspace.current.defaults.integer(
             forKey: SelectiveRemotePersonalVaultSyncStatus.revisionKey
         )
         return Task {
@@ -672,14 +674,14 @@ struct SelectiveRemoteApp: App {
             syncPresentation.setPrerequisite(.personal, lifecycle: .locked)
             return
         }
-        guard UserDefaults.standard.object(
+        guard NativeCloudWorkspace.current.defaults.object(
             forKey: "SelectiveRemote.cloud.personal-vault-sync-enabled.v1"
         ) as? Bool ?? true else {
             syncPresentation.setPrerequisite(.personal, lifecycle: .disabled)
             return
         }
         guard let endpoint = try? SelectiveRemoteCloudEndpoint.normalized(cloudEndpointPreference),
-              let deviceText = UserDefaults.standard.string(
+              let deviceText = NativeCloudWorkspace.current.defaults.string(
                   forKey: "SelectiveRemote.cloud.device-id.v1"
               ),
               let deviceID = UUID(uuidString: deviceText), deviceID.isSelectiveRemoteCloudUUID
@@ -687,7 +689,7 @@ struct SelectiveRemoteApp: App {
             syncPresentation.setPrerequisite(.personal, lifecycle: .signedOut)
             return
         }
-        UserDefaults.standard.set(
+        NativeCloudWorkspace.current.defaults.set(
             true,
             forKey: SelectiveRemotePersonalVaultSyncStatus.isSyncingKey
         )
@@ -699,7 +701,7 @@ struct SelectiveRemoteApp: App {
             syncPresentation.begin(.personal)
         }
         defer {
-            UserDefaults.standard.set(
+            NativeCloudWorkspace.current.defaults.set(
                 false,
                 forKey: SelectiveRemotePersonalVaultSyncStatus.isSyncingKey
             )
@@ -730,7 +732,7 @@ struct SelectiveRemoteApp: App {
                     let snapshot = try SelectiveRemotePersonalVaultImporter.decode(initialDownload.document)
                     let (_, differences) = await SelectiveRemotePersonalVaultImporter.compare(snapshot, with: model)
                     guard !appLock.isLocked,
-                          UserDefaults.standard.object(
+                          NativeCloudWorkspace.current.defaults.object(
                               forKey: "SelectiveRemote.cloud.personal-vault-sync-enabled.v1"
                           ) as? Bool ?? true,
                           personalUploadGeneration == uploadGeneration else { return }
