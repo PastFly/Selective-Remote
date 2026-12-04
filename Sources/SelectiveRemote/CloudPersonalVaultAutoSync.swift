@@ -217,6 +217,7 @@ struct SelectiveRemotePersonalVaultAccountEnrollment {
         fileprivate let wrappingKey: SelectiveRemotePersonalVaultCrypto.InitialWrappingKey
         fileprivate let session: SelectiveRemoteCloudSessionBinding
         fileprivate let deviceID: UUID
+        fileprivate let accountID: UUID
     }
 
     let client: SelectiveRemoteCloudAPIClient
@@ -245,15 +246,16 @@ struct SelectiveRemotePersonalVaultAccountEnrollment {
         ) = { ([], []) },
         deferIfUnavailable: Bool = false
     ) async throws -> Int {
+        guard session.endpoint == endpoint else { throw CancellationError() }
+        try await client.checkPersonalVaultSession(session, deviceID: deviceID, accountID: accountID)
         let expectedMaterial = try keyStore.material(endpoint: endpoint, deviceID: deviceID)
         let passphrase = try SelectiveRemotePersonalVaultCrypto.accountPassphrase(password)
-        guard session.endpoint == endpoint else { throw CancellationError() }
         let remote = try await client.personalVault(endpoint: endpoint, session: session)
         if remote.revision == 0 {
             let wrappingKey = try await Task.detached(priority: .userInitiated) {
                 try SelectiveRemotePersonalVaultCrypto.InitialWrappingKey(accountID: accountID, vaultID: remote.id, passphrase: passphrase)
             }.value
-            let initial = DeferredEnrollment(wrappingKey: wrappingKey, session: session, deviceID: deviceID)
+            let initial = DeferredEnrollment(wrappingKey: wrappingKey, session: session, deviceID: deviceID, accountID: accountID)
             do {
                 return try await completeInitialEnrollment(
                     initial, remote: remote, expectedMaterial: expectedMaterial,
@@ -262,7 +264,7 @@ struct SelectiveRemotePersonalVaultAccountEnrollment {
                 )
             } catch let error as SelectiveRemoteCloudError
                         where deferIfUnavailable && error == .serviceError(503, "vault_write_temporarily_unavailable") {
-                try await client.checkSession(session)
+                try await client.checkPersonalVaultSession(session, deviceID: deviceID, accountID: accountID)
                 throw initial
             }
         }
@@ -282,6 +284,7 @@ struct SelectiveRemotePersonalVaultAccountEnrollment {
             sshKeys: [SelectiveRemotePersonalVaultSSHKeyInput]
         ) = { ([], []) }
     ) async throws -> Int {
+        try await client.checkPersonalVaultSession(initial.session, deviceID: initial.deviceID, accountID: initial.accountID)
         let remote = try await client.personalVault(endpoint: initial.session.endpoint, session: initial.session)
         let expected = try keyStore.material(endpoint: initial.session.endpoint, deviceID: initial.deviceID)
         return try await completeInitialEnrollment(
@@ -312,9 +315,9 @@ struct SelectiveRemotePersonalVaultAccountEnrollment {
         } else {
             guard expectedMaterial == nil else { throw SelectiveRemotePersonalVaultError.invalidEnvelope }
             try await client.requireV1WriteFence(endpoint: session.endpoint, session: session, personal: true)
+            try await client.checkPersonalVaultSession(session, deviceID: initial.deviceID, accountID: initial.accountID)
             let secrets = try await collectUploadSecrets()
-            try Task.checkCancellation()
-            try await client.checkSession(session)
+            try await client.checkPersonalVaultSession(session, deviceID: initial.deviceID, accountID: initial.accountID)
             let exported = try SelectiveRemotePersonalVaultExporter.makeExport(
                 profiles: profiles, credentials: secrets.credentials, snippets: snippets,
                 forwarding: forwarding, sshKeys: secrets.sshKeys, deviceID: initial.deviceID, allowEmpty: true
@@ -356,7 +359,7 @@ struct SelectiveRemotePersonalVaultAccountEnrollment {
            expectedMaterial.revision <= material.revision,
            expectedMaterial.revision < material.revision || expectedMaterial.documentHash == material.documentHash {
             // Keep the last applied revision so the normal sync can fetch any newer data.
-            try await client.checkSession(session)
+            try await client.checkPersonalVaultSession(session, deviceID: deviceID)
             return expectedMaterial.revision
         }
         try await client.savePersonalVaultMaterial(material, session: session, deviceID: deviceID, keyStore: keyStore, replacing: expectedMaterial)
@@ -380,6 +383,7 @@ struct SelectiveRemotePersonalVaultAccountEnrollment {
             passphrase = secret
         }
         let endpoint = session.endpoint
+        try await client.checkPersonalVaultSession(session, deviceID: deviceID)
         let expectedMaterial = try keyStore.material(endpoint: endpoint, deviceID: deviceID)
         let remote = try await client.personalVault(endpoint: endpoint, session: session)
         let material = try await Self.unlockedMaterial(remote) { wrapped in
@@ -500,7 +504,9 @@ actor SelectiveRemotePersonalVaultAutoSync {
         legacyAppliedRevision: Int? = nil,
         onFailure: (@Sendable (SyncIssue) async -> Void)? = nil
     ) -> Task<Void, Never> {
-        guard SelectiveRemotePublicationLifecycle.epoch(endpoint: endpoint) == expectedSessionEpoch else {
+        guard (try? client.checkScheduledPersonalVaultDevice(
+            endpoint: endpoint, epoch: expectedSessionEpoch, deviceID: deviceID
+        )) != nil else {
             return Task { }
         }
         pending?.cancel()
@@ -568,6 +574,7 @@ actor SelectiveRemotePersonalVaultAutoSync {
             return sessionEpoch == SelectiveRemotePublicationLifecycle.epoch(endpoint: endpoint)
                 ? .signedOut : .unavailable
         }
+        try await client.checkPersonalVaultSession(session, deviceID: deviceID)
         guard let material = try keyStore.material(endpoint: endpoint, deviceID: deviceID)
         else { return .setupRequired }
         if !material.allowsUpload, !compareInitialImport { return .initialDownloadRequired(nil) }
@@ -655,9 +662,9 @@ actor SelectiveRemotePersonalVaultAutoSync {
         uploadID: UUID,
         sessionEpoch: UUID
     ) async throws -> UploadResult {
-        guard let material = try keyStore.material(endpoint: endpoint, deviceID: deviceID),
-              await client.hasStoredSession(endpoint: endpoint)
-        else { return .unavailable }
+        let session = try await client.sessionBinding(endpoint: endpoint, expectedEpoch: sessionEpoch)
+        try await client.checkPersonalVaultSession(session, deviceID: deviceID)
+        guard let material = try keyStore.material(endpoint: endpoint, deviceID: deviceID) else { return .unavailable }
         let recovering = !material.allowsUpload
         guard let baseRevision = recovering ? legacyAppliedRevision : material.revision,
               baseRevision > 0,
@@ -665,7 +672,6 @@ actor SelectiveRemotePersonalVaultAutoSync {
         else { return .unavailable }
 
         let account = Account(endpoint: endpoint, deviceID: deviceID)
-        let session = try await client.sessionBinding(endpoint: endpoint, expectedEpoch: sessionEpoch)
         try requireCurrentUpload(material, account: account, id: uploadID, epoch: sessionEpoch)
         var remote = try await client.personalVault(endpoint: endpoint, session: session)
         try requireCurrentUpload(material, account: account, id: uploadID, epoch: sessionEpoch)
@@ -690,6 +696,7 @@ actor SelectiveRemotePersonalVaultAutoSync {
         guard recovering || baseHash == material.documentHash else {
             throw SelectiveRemotePersonalVaultError.invalidEnvelope
         }
+        try await client.checkPersonalVaultSession(session, deviceID: deviceID)
         let exported = try SelectiveRemotePersonalVaultExporter.makeExport(
             profiles: profiles,
             credentials: try await SelectiveRemotePersonalVaultCredentialCollector.shared.collect(
