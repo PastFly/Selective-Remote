@@ -455,7 +455,8 @@ enum UpdateInstaller {
         retention: UpdateDMGRetention
     ) throws {
         let destination = Bundle.main.bundleURL.standardizedFileURL
-        guard destination.pathExtension.lowercased() == "app" else {
+        guard destination.pathExtension.lowercased() == "app",
+              let installedExecutable = Bundle.main.executableURL?.resolvingSymlinksInPath() else {
             try? detach(mounted.mountURL)
             throw UpdateInstallerError.applicationMissing
         }
@@ -489,6 +490,7 @@ enum UpdateInstaller {
                 mounted.dmgURL.path,
                 retention.removesDMG ? "1" : "0",
                 mounted.publisherRequirement,
+                installedExecutable.path,
             ]
             process.standardOutput = FileHandle.nullDevice
             process.standardError = FileHandle.nullDevice

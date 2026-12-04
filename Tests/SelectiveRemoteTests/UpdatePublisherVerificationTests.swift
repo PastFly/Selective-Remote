@@ -209,6 +209,17 @@ struct UpdatePublisherVerificationTests {
         #expect(result.backupPayloads == ["original"])
     }
 
+    @Test("The installer leaves the original app in place if it was reopened during staging")
+    func reopenedOriginalIsNotReplaced() throws {
+        let result = try runInstaller(failingAt: "reopened")
+
+        #expect(result.exitCode != 0)
+        #expect(result.events == ["copy:original", "verify:original", "detach"])
+        #expect(result.installedPayload == "original")
+        #expect(result.downloadRetained)
+        #expect(result.stagingCount == 0)
+    }
+
     @Test("Mounted update verifies both the installed trust root and candidate before install")
     func installedAndCandidatePublisherVerificationIsPresent() throws {
         let root = URL(fileURLWithPath: #filePath)
@@ -314,6 +325,13 @@ struct UpdatePublisherVerificationTests {
                 [ "$2" = "$TEST_MOUNT" ]
                 printf 'detach\n' >> "$TEST_RECEIPT"
                 ;;
+            ps)
+                [ "$#" = 4 ]
+                [ "$1" = -A ] && [ "$2" = -ww ] && [ "$3" = -o ] && [ "$4" = comm= ] || exit 55
+                if [ "$TEST_FAILURE" = reopened ]; then
+                    printf '%s\n' "$TEST_EXECUTABLE"
+                fi
+                ;;
             mv)
                 if [ "$TEST_FAILURE" = promote-and-restore ] && [ "$2" = "$TEST_INSTALLED" ]; then
                     printf 'move-refused:%s\n' "$(/bin/cat "$1/payload")" >> "$TEST_RECEIPT"
@@ -324,7 +342,7 @@ struct UpdatePublisherVerificationTests {
         esac
         """#
         var script = UpdateInstallationScript.make()
-        for command in ["/usr/bin/ditto", "/usr/bin/codesign", "/usr/bin/open", "/usr/bin/hdiutil", "/bin/mv"] {
+        for command in ["/usr/bin/ditto", "/usr/bin/codesign", "/usr/bin/open", "/usr/bin/hdiutil", "/bin/mv", "/bin/ps"] {
             let name = URL(fileURLWithPath: command).lastPathComponent
             try #require(script.contains(command))
             let tool = root.appendingPathComponent(name)
@@ -339,8 +357,9 @@ struct UpdatePublisherVerificationTests {
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
         let mount = root.appendingPathComponent("Mount point")
         let requirement = expected.requirementArgument
+        let installedExecutable = installed.appendingPathComponent("Contents/MacOS/SelectiveRemote").path
         process.arguments = [scriptURL.path, "2147483647", source.path, installed.path, mount.path,
-                             download.path, "1", requirement]
+                             download.path, "1", requirement, installedExecutable]
         process.environment = [
             "PATH": "/usr/bin:/bin",
             "TEST_INSTALLED": installed.path,
@@ -348,6 +367,7 @@ struct UpdatePublisherVerificationTests {
             "TEST_MOUNT": mount.path,
             "TEST_RECEIPT": receipt.path,
             "TEST_REQUIREMENT": requirement,
+            "TEST_EXECUTABLE": installedExecutable,
             "TEST_FAILURE": failure,
         ]
         try process.run()
