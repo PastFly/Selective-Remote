@@ -10,6 +10,7 @@ enum SelectiveRemoteCloudError: LocalizedError, Equatable {
     case serviceError(Int, String?)
     case incompatibleAPI(Int)
     case personalVaultWriteUnsupported
+    case personalVaultIdentityMismatch
 
     var isAuthenticationLoss: Bool { self == .authenticationRequired || self == .logoutUnconfirmed }
 
@@ -17,6 +18,11 @@ enum SelectiveRemoteCloudError: LocalizedError, Equatable {
         switch self {
         case .personalVaultWriteUnsupported:
             UpdateLocalization.key(AppCopy.personalVaultWriteUnsupported)
+        case .personalVaultIdentityMismatch:
+            UpdateLocalization.text(
+                ru: "Сессия Cloud относится к другому аккаунту или устройству. Синхронизация Personal Vault приостановлена.",
+                en: "This Cloud session belongs to a different account or device. Personal Vault sync is paused."
+            )
         case .invalidEndpoint:
             UpdateLocalization.text(
                 ru: "Укажите корректный адрес Selective Remote Cloud.",
@@ -385,9 +391,11 @@ struct SelectiveRemoteCloudSessionBinding: Sendable {
         perform: @MainActor () throws -> T
     ) throws -> T {
         try SelectiveRemotePublicationLifecycle.withCurrent(endpoint: endpoint, expectedEpoch: epoch) {
-            guard !Task.isCancelled, try tokenStore.token(for: endpoint) == token,
-                  try keyStore.material(endpoint: endpoint, deviceID: deviceID) == expected
-            else { throw CancellationError() }
+            guard !Task.isCancelled, try tokenStore.token(for: endpoint) == token else { throw CancellationError() }
+            try SelectiveRemoteCloudAPIClient.validatePersonalVaultIdentity(
+                endpoint: endpoint, token: token, tokenStore: tokenStore, deviceID: deviceID
+            )
+            guard try keyStore.material(endpoint: endpoint, deviceID: deviceID) == expected else { throw CancellationError() }
             return try perform()
         }
     }
@@ -585,13 +593,18 @@ actor SelectiveRemoteCloudAPIClient {
               result.deviceID == device.id,
               Self.validUser(result.user)
         else { throw SelectiveRemoteCloudError.invalidResponse }
-        let session = try SelectiveRemotePublicationLifecycle.transitionIfCurrent(endpoint: endpoint, expectedEpoch: loginEpoch) { epoch in
+        let session = try SelectiveRemotePublicationLifecycle.withCurrent(endpoint: endpoint, expectedEpoch: loginEpoch) {
+            try Task.checkCancellation()
+            // Until the authenticated identity is durable, keep the previous
+            // token and epoch usable. Receipts for other tokens cannot be used.
+            try rememberPublicationAccount(result.user.id, endpoint: endpoint, token: result.token, deviceID: result.deviceID)
             try tokenStore.saveToken(result.token, for: endpoint)
-            return SelectiveRemoteCloudSessionBinding(endpoint: endpoint, epoch: epoch, token: result.token)
+            return try SelectiveRemotePublicationLifecycle.transitionIfCurrent(endpoint: endpoint, expectedEpoch: loginEpoch) { epoch in
+                SelectiveRemoteCloudSessionBinding(endpoint: endpoint, epoch: epoch, token: result.token)
+            }
         }
         await MainActor.run { SelectiveRemotePublicationPresentation.shared.clearInvalidSessions(endpoint: endpoint) }
         try checkSession(session)
-        try rememberPublicationAccount(result.user.id, endpoint: endpoint, token: result.token)
         return (result.user, session)
     }
 
@@ -614,6 +627,27 @@ actor SelectiveRemoteCloudAPIClient {
         }
     }
 
+    func checkPersonalVaultSession(
+        _ session: SelectiveRemoteCloudSessionBinding, deviceID: UUID, accountID: UUID? = nil
+    ) throws {
+        try SelectiveRemotePublicationLifecycle.withCurrent(endpoint: session.endpoint, expectedEpoch: session.epoch) {
+            guard !Task.isCancelled, try storedToken(for: session.endpoint) == session.token else { throw CancellationError() }
+            try Self.validatePersonalVaultIdentity(
+                endpoint: session.endpoint, token: session.token, tokenStore: tokenStore, deviceID: deviceID, accountID: accountID
+            )
+        }
+    }
+
+    nonisolated func checkScheduledPersonalVaultDevice(endpoint: URL, epoch: UUID, deviceID: UUID) throws {
+        try SelectiveRemotePublicationLifecycle.withCurrent(endpoint: endpoint, expectedEpoch: epoch) {
+            try Task.checkCancellation()
+            guard let token = try storedToken(for: endpoint) else {
+                throw SelectiveRemoteCloudError.authenticationRequired
+            }
+            try Self.validatePersonalVaultIdentity(endpoint: endpoint, token: token, tokenStore: tokenStore, deviceID: deviceID)
+        }
+    }
+
     func savePersonalVaultMaterial(
         _ material: SelectiveRemotePersonalVaultKeyMaterial,
         session: SelectiveRemoteCloudSessionBinding,
@@ -621,9 +655,8 @@ actor SelectiveRemoteCloudAPIClient {
         keyStore: any SelectiveRemotePersonalVaultKeyStore,
         replacing expected: SelectiveRemotePersonalVaultKeyMaterial?
     ) throws {
-        let token = try storedToken(for: session.endpoint)
         try SelectiveRemotePublicationLifecycle.withCurrent(endpoint: session.endpoint, expectedEpoch: session.epoch) {
-            guard !Task.isCancelled, token == session.token else { throw CancellationError() }
+            try checkPersonalVaultSession(session, deviceID: deviceID)
             try keyStore.saveIfCurrent(material, endpoint: session.endpoint, deviceID: deviceID, token: session.token, replacing: expected)
         }
     }
@@ -713,17 +746,43 @@ actor SelectiveRemoteCloudAPIClient {
     }
 
     func currentUser(endpoint: URL) async throws -> SelectiveRemoteCloudUser {
-        let data = try await authorizedData(endpoint: endpoint, path: "v1/me")
-        guard Self.validUserJSON(data),
+        try await currentAccount(endpoint: endpoint).user
+    }
+
+    func currentAccount(
+        endpoint: URL,
+        session expectedSession: SelectiveRemoteCloudSessionBinding? = nil
+    ) async throws -> (user: SelectiveRemoteCloudUser, deviceID: UUID, session: SelectiveRemoteCloudSessionBinding) {
+        let session: SelectiveRemoteCloudSessionBinding
+        if let boundPublicationSession {
+            let authorization = try boundPublicationSession.requestAuthorization(endpoint: endpoint)
+            if let expectedSession {
+                guard expectedSession.endpoint == endpoint, expectedSession.epoch == authorization.epoch,
+                      expectedSession.token == authorization.token else { throw CancellationError() }
+            }
+            session = .init(endpoint: endpoint, epoch: authorization.epoch, token: authorization.token)
+        } else {
+            session = try expectedSession ?? sessionBinding(endpoint: endpoint)
+        }
+        let data = try await authorizedData(
+            endpoint: endpoint, path: "v1/me", session: boundPublicationSession == nil ? session : nil
+        )
+        guard let deviceID = Self.currentUserDeviceID(data),
               let user = try? decoder.decode(SelectiveRemoteCloudUser.self, from: data),
               Self.validUser(user)
         else {
             throw SelectiveRemoteCloudError.invalidResponse
         }
-        if let token = try storedToken(for: endpoint) {
-            try rememberPublicationAccount(user.id, endpoint: endpoint, token: token)
+        try SelectiveRemotePublicationLifecycle.withCurrent(endpoint: endpoint, expectedEpoch: session.epoch) {
+            try checkSession(session)
+            if let boundPublicationSession {
+                try boundPublicationSession.check()
+                guard boundPublicationSession.accountID == user.id, boundPublicationSession.deviceID == deviceID
+                else { throw CancellationError() }
+            }
+            try rememberPublicationAccount(user.id, endpoint: endpoint, token: session.token, deviceID: deviceID)
         }
-        return user
+        return (user, deviceID, session)
     }
 
     func pendingDeviceIDs(endpoint: URL) async throws -> [UUID] {
@@ -1285,12 +1344,14 @@ actor SelectiveRemoteCloudAPIClient {
     private func authorizedData(
         endpoint: URL,
         path: String,
-        queryItems: [URLQueryItem] = []
+        queryItems: [URLQueryItem] = [],
+        session: SelectiveRemoteCloudSessionBinding? = nil
     ) async throws -> Data {
         let (data, http) = try await authorizedResponse(
             endpoint: endpoint,
             path: path,
-            queryItems: queryItems
+            queryItems: queryItems,
+            session: session
         )
         guard (200..<300).contains(http.statusCode) else {
             throw serviceError(status: http.statusCode, data: data)
@@ -1410,13 +1471,13 @@ actor SelectiveRemoteCloudAPIClient {
         return !createdAt.isEmpty && createdAt.count <= 64
     }
 
-    private static func validUserJSON(_ data: Data) -> Bool {
-        guard let object = try? JSONSerialization.jsonObject(with: data) else { return false }
+    private static func currentUserDeviceID(_ data: Data) -> UUID? {
+        guard let object = try? JSONSerialization.jsonObject(with: data) else { return nil }
         guard exactKeys(object, expected: ["id", "email", "username", "displayName", "deviceID"]),
-              let deviceID = (object as? [String: Any])?["deviceID"] as? String,
-              UUID(uuidString: deviceID)?.isSelectiveRemoteCloudUUID == true
-        else { return false }
-        return true
+              let device = (object as? [String: Any])?["deviceID"] as? String,
+              let deviceID = UUID(uuidString: device), deviceID.isSelectiveRemoteCloudUUID
+        else { return nil }
+        return deviceID
     }
 
     private static func validLoginJSON(_ data: Data) -> Bool {
@@ -1716,7 +1777,7 @@ actor SelectiveRemoteCloudAPIClient {
         }
     }
 
-    private func storedToken(for endpoint: URL) throws -> String? {
+    private nonisolated func storedToken(for endpoint: URL) throws -> String? {
         guard let token = try tokenStore.token(for: endpoint) else { return nil }
         guard (32...256).contains(token.count),
               !SelectiveRemotePublicationLifecycle.isRetiredToken(endpoint: endpoint, token: token) else {

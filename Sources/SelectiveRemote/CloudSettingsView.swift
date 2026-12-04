@@ -701,8 +701,7 @@ struct CloudSettingsView: View {
         do {
             let session = try await client.sessionBinding(endpoint: url)
             guard accountPresentationGeneration == generation else { return }
-            let user = try await client.currentUser(endpoint: url)
-            try await client.checkSession(session)
+            let user = try await client.currentAccount(endpoint: url, session: session).user
             guard accountPresentationGeneration == generation else { return }
             accountSession = session
             accountUser = user
@@ -754,6 +753,7 @@ struct CloudSettingsView: View {
                     keyStore: personalVaultKeyStore
                 )
                 do {
+                    try await client.checkPersonalVaultSession(signedIn.session, deviceID: deviceID, accountID: signedIn.user.id)
                     let profiles = model.profiles
                     let forwarding = model.independentPortForwards
                     let sshKeyRecords = model.sshKeys
@@ -857,7 +857,7 @@ struct CloudSettingsView: View {
                     guard model.personalVaultEnrollmentAllowed,
                           (try? SelectiveRemoteCloudEndpoint.normalized(endpoint)) == session.endpoint
                     else { return }
-                    try await client.checkSession(session)
+                    try await client.checkPersonalVaultSession(session, deviceID: deviceID)
                     let profiles = model.profiles
                     let forwarding = model.independentPortForwards
                     let sshKeys = model.sshKeys
@@ -965,6 +965,8 @@ struct CloudSettingsView: View {
         inventoryErrorMessage = nil
         personalVaultLoadErrorMessage = nil
         do {
+            let deviceID = resolvedDeviceID()
+            try await client.checkPersonalVaultSession(session, deviceID: deviceID)
             let personalVault = try await client.personalVault(endpoint: url, session: session)
             try await client.checkSession(session)
             guard isCurrentPresentation(generation, session: session) else { return }
@@ -973,7 +975,6 @@ struct CloudSettingsView: View {
             if personalVault.revision == 0 {
                 personalVaultSetup = .empty
             } else {
-                let deviceID = resolvedDeviceID()
                 let material = try await Task.detached { [personalVaultKeyStore] in
                     try personalVaultKeyStore.material(endpoint: url, deviceID: deviceID)
                 }.value
@@ -1130,6 +1131,8 @@ struct CloudSettingsView: View {
         endpoint url: URL, deviceID: UUID, session: SelectiveRemoteCloudSessionBinding,
         checkPresentation: Bool = true
     ) async throws {
+        guard session.endpoint == url else { throw CancellationError() }
+        try await client.checkPersonalVaultSession(session, deviceID: deviceID)
         guard let material = try personalVaultKeyStore.material(endpoint: url, deviceID: deviceID),
               material.requiresInitialDownload == true
         else { return }
@@ -1411,13 +1414,16 @@ struct CloudSettingsView: View {
         Task { @MainActor in
             do {
                 let deviceID = resolvedDeviceID()
+                try await client.checkPersonalVaultSession(session, deviceID: deviceID)
                 let expectedMaterial = try personalVaultKeyStore.material(endpoint: url, deviceID: deviceID)
                 let remote = try await client.personalVault(endpoint: url, session: session)
                 guard remote.revision == 0 else {
                     throw SelectiveRemotePersonalVaultError.remoteVaultNotEmpty(remote.revision)
                 }
                 try await client.requireV1WriteFence(endpoint: url, session: session, personal: true)
+                try await client.checkPersonalVaultSession(session, deviceID: deviceID)
                 let credentials = try await personalVaultCredentialsIfRequested()
+                try await client.checkPersonalVaultSession(session, deviceID: deviceID)
                 let exported = try SelectiveRemotePersonalVaultExporter.makeExport(
                     profiles: model.profiles,
                     credentials: credentials,
@@ -1584,6 +1590,7 @@ struct CloudSettingsView: View {
         session: SelectiveRemoteCloudSessionBinding, deviceID: UUID
     ) async throws -> SelectiveRemotePersonalVaultConflictReview {
         let url = session.endpoint
+        try await client.checkPersonalVaultSession(session, deviceID: deviceID)
         let generation = accountPresentationGeneration
         let syncGeneration = syncPresentation.generation
         guard model.personalVaultEnrollmentAllowed, personalVaultSyncEnabled,
