@@ -140,7 +140,7 @@ struct ContentView: View {
     @State private var profileTabs: [UUID: ProfileTab] = [:]
     @State private var mainArea = MainArea.hosts
     @State private var hostScope = HostScope(rawValue:
-        UserDefaults.standard.string(forKey: "SelectiveRemote.host-shelf.scope.v1") ?? ""
+        NativeCloudWorkspace.current.defaults.string(forKey: "SelectiveRemote.host-shelf.scope.v1") ?? ""
     ) ?? .personal
     @State private var columnVisibility = NavigationSplitViewVisibility.all
     @State private var terminalFocusMode = false
@@ -165,13 +165,13 @@ struct ContentView: View {
     @State private var diagnosticsCloudSyncRequestID: UUID?
     @State private var cloudSessionAvailable = false
     @State private var cloudSessionAvailabilityRequest = UUID()
-    @AppStorage("SelectiveRemote.legacy-host-warning-dismissed.v1")
+    @AppStorage("SelectiveRemote.legacy-host-warning-dismissed.v1", store: NativeCloudWorkspace.current.defaults)
     private var dismissedLegacyHostWarning = ""
     @State private var legacyHostWarning: LegacyHostWarning?
     @State private var legacyHostCheckInFlight = false
     @State private var showsLegacyHostWarning = false
     @State private var teamHostSearchText = ""
-    @State private var selectedTeamHostID = UserDefaults.standard
+    @State private var selectedTeamHostID = NativeCloudWorkspace.current.defaults
         .string(forKey: "SelectiveRemote.host-shelf.team-selection.v1")
         .flatMap(UUID.init(uuidString:))
     @State private var requestedTeamHostAction: SelectiveRemoteTeamHostActionRequest?
@@ -179,46 +179,46 @@ struct ContentView: View {
     @State private var personalHostSidebarPresentationID = UUID()
     @State private var personalHostNavigatorPresentationID = UUID()
     @State private var expandedSidebarTeamIDs = Set(
-        (UserDefaults.standard.stringArray(
+        (NativeCloudWorkspace.current.defaults.stringArray(
             forKey: "SelectiveRemote.sidebar-team-host.expanded-teams.v1"
         ) ?? []).compactMap { UUID(uuidString: $0) }
     )
     @State private var expandedSidebarTeamFolderIDs = Set(
-        UserDefaults.standard.stringArray(
+        NativeCloudWorkspace.current.defaults.stringArray(
             forKey: "SelectiveRemote.sidebar-team-host.expanded-folders.v1"
         ) ?? []
     )
-    @AppStorage("SelectiveRemote.team-host.display-mode.v1")
+    @AppStorage("SelectiveRemote.team-host.display-mode.v1", store: NativeCloudWorkspace.current.defaults)
     private var teamHostDisplayMode = ProfileCollectionDisplayMode.list
-    @AppStorage("SelectiveRemote.team-host.sort-mode.v1")
+    @AppStorage("SelectiveRemote.team-host.sort-mode.v1", store: NativeCloudWorkspace.current.defaults)
     private var teamHostSortMode = SelectiveRemoteTeamHostSortMode.manual
-    @AppStorage(SelectiveRemoteTeamHostVaultFilter.preferenceKey)
+    @AppStorage(SelectiveRemoteTeamHostVaultFilter.preferenceKey, store: NativeCloudWorkspace.current.defaults)
     private var selectedTeamVaultsRaw = ""
     @State private var personalHostDropTargetID: UUID?
     @State private var sidebarTeamDropTargetID: String?
     @State private var sidebarTeamMutationInProgress = false
-    @AppStorage("SelectiveRemote.personal-host.navigator-visible.v1")
+    @AppStorage("SelectiveRemote.personal-host.navigator-visible.v1", store: NativeCloudWorkspace.current.defaults)
     private var personalHostNavigatorVisible = true
-    @AppStorage("SelectiveRemote.team-host.navigator-visible.v1")
+    @AppStorage("SelectiveRemote.team-host.navigator-visible.v1", store: NativeCloudWorkspace.current.defaults)
     private var teamHostNavigatorVisible = true
-    @AppStorage("SelectiveRemote.personal-host.detail-visible.v1")
+    @AppStorage("SelectiveRemote.personal-host.detail-visible.v1", store: NativeCloudWorkspace.current.defaults)
     private var personalHostDetailVisible = true
-    @AppStorage("SelectiveRemote.sidebar-host-quick-access-visible.v1")
+    @AppStorage("SelectiveRemote.sidebar-host-quick-access-visible.v1", store: NativeCloudWorkspace.current.defaults)
     private var sidebarHostQuickAccessVisible = true
-    @AppStorage("SelectiveRemote.sidebar.connections-only.v1")
+    @AppStorage("SelectiveRemote.sidebar.connections-only.v1", store: NativeCloudWorkspace.current.defaults)
     private var sidebarConnectionsOnly = false
-    @AppStorage("SelectiveRemote.sidebar.workspace-expanded.v1")
+    @AppStorage("SelectiveRemote.sidebar.workspace-expanded.v1", store: NativeCloudWorkspace.current.defaults)
     private var sidebarWorkspaceExpanded = true
-    @AppStorage("SelectiveRemote.sidebar.cloud-expanded.v1")
+    @AppStorage("SelectiveRemote.sidebar.cloud-expanded.v1", store: NativeCloudWorkspace.current.defaults)
     private var sidebarCloudExpanded = true
     @State private var expandedPersonalFolderIDs = Set(
-        UserDefaults.standard.stringArray(
+        NativeCloudWorkspace.current.defaults.stringArray(
             forKey: "SelectiveRemote.personal-host.expanded-folders.v1"
         ) ?? []
     )
-    @AppStorage("SelectiveRemote.cloud.endpoint.v1")
+    @AppStorage("SelectiveRemote.cloud.endpoint.v1", store: NativeCloudWorkspace.current.defaults)
     private var cloudEndpoint = SelectiveRemoteCloudEndpoint.production
-    @AppStorage("SelectiveRemote.cloud.device-id.v1")
+    @AppStorage("SelectiveRemote.cloud.device-id.v1", store: NativeCloudWorkspace.current.defaults)
     private var cloudDeviceID = ""
 
     private let cloudClient = SelectiveRemoteCloudAPIClient()
@@ -331,12 +331,12 @@ struct ContentView: View {
             Text(profile.friendlyName)
         }
         .onChange(of: hostScope) { _, scope in
-            UserDefaults.standard.set(
+            NativeCloudWorkspace.current.defaults.set(
                 scope.rawValue, forKey: "SelectiveRemote.host-shelf.scope.v1"
             )
         }
         .onChange(of: selectedTeamHostID) { _, id in
-            UserDefaults.standard.set(
+            NativeCloudWorkspace.current.defaults.set(
                 id?.uuidString,
                 forKey: "SelectiveRemote.host-shelf.team-selection.v1"
             )
@@ -501,7 +501,7 @@ struct ContentView: View {
         }
         .onChange(of: selectedTab) { _, tab in
             profileTabs[profile.id] = tab
-            UserDefaults.standard.set(
+            NativeCloudWorkspace.current.defaults.set(
                 tab.rawValue,
                 forKey: profileTabStorageKey(profileID: profile.id)
             )
@@ -552,7 +552,7 @@ struct ContentView: View {
             guard opensCloudSettingsAfterSyncCenterDismissal else { return }
             opensCloudSettingsAfterSyncCenterDismissal = false
             // Opening Settings during sheet teardown can reenter AppKit focus layout.
-            UserDefaults.standard.set("cloud", forKey: "SelectiveRemote.settings.selected-tab.v1")
+            NativeCloudWorkspace.current.defaults.set("cloud", forKey: "SelectiveRemote.settings.selected-tab.v1")
             openSettings()
         }) {
             SyncCenterView(
@@ -582,12 +582,12 @@ struct ContentView: View {
     }
 
     private func refreshLegacyHostWarning() {
-        guard !legacyHostCheckInFlight else { return }
+        guard NativeCloudWorkspace.current.isLegacy, !legacyHostCheckInFlight else { return }
         legacyHostCheckInFlight = true
         Task {
             let result = await Task.detached(priority: .utility) { () -> LegacyHostWarning? in
                 do {
-                    return try LegacyProfileChangeDetector.hasChanges(UserDefaults.standard) ? .changed : nil
+                    return try LegacyProfileChangeDetector.hasChanges(NativeCloudWorkspace.current.defaults) ? .changed : nil
                 } catch {
                     return .unavailable
                 }
@@ -1442,7 +1442,7 @@ struct ContentView: View {
             .id(personalHostsPresentationID(for: surface))
             .onAppear { restoreOrInitializePersonalFolderExpansion() }
             .onChange(of: expandedPersonalFolderIDs) { _, value in
-                UserDefaults.standard.set(
+                NativeCloudWorkspace.current.defaults.set(
                     value.sorted(),
                     forKey: "SelectiveRemote.personal-host.expanded-folders.v1"
                 )
@@ -1959,7 +1959,7 @@ struct ContentView: View {
     }
 
     private func openTeamHostCard(_ host: SelectiveRemoteTeamHost) {
-        let detailVisible = UserDefaults.standard.bool(
+        let detailVisible = NativeCloudWorkspace.current.defaults.bool(
             forKey: "SelectiveRemote.team-host.detail-visible.v1"
         )
         guard SelectiveRemoteHostSelectionTransition.needsTransition(
@@ -1970,7 +1970,7 @@ struct ContentView: View {
         ) else { return }
         hostScope = .team
         selectedTeamHostID = host.id
-        UserDefaults.standard.set(
+        NativeCloudWorkspace.current.defaults.set(
             true,
             forKey: "SelectiveRemote.team-host.detail-visible.v1"
         )
@@ -2149,7 +2149,7 @@ struct ContentView: View {
             set: { expanded in
                 if expanded { expandedSidebarTeamIDs.insert(teamID) }
                 else { expandedSidebarTeamIDs.remove(teamID) }
-                UserDefaults.standard.set(
+                NativeCloudWorkspace.current.defaults.set(
                     expandedSidebarTeamIDs.map(\.canonicalCloudString).sorted(),
                     forKey: "SelectiveRemote.sidebar-team-host.expanded-teams.v1"
                 )
@@ -2162,7 +2162,7 @@ struct ContentView: View {
             get: { expandedSidebarTeamFolderIDs },
             set: { value in
                 expandedSidebarTeamFolderIDs = value
-                UserDefaults.standard.set(
+                NativeCloudWorkspace.current.defaults.set(
                     value.sorted(),
                     forKey: "SelectiveRemote.sidebar-team-host.expanded-folders.v1"
                 )
@@ -2171,7 +2171,7 @@ struct ContentView: View {
     }
 
     private func restoreOrInitializeSidebarTeamExpansion() {
-        let defaults = UserDefaults.standard
+        let defaults = NativeCloudWorkspace.current.defaults
         let teamKey = "SelectiveRemote.sidebar-team-host.expanded-teams.v1"
         let folderKey = "SelectiveRemote.sidebar-team-host.expanded-folders.v1"
         if defaults.object(forKey: teamKey) == nil {
@@ -4650,7 +4650,7 @@ struct ContentView: View {
         if let cached = profileTabs[profileID] {
             return cached
         }
-        guard let rawValue = UserDefaults.standard.string(
+        guard let rawValue = NativeCloudWorkspace.current.defaults.string(
             forKey: profileTabStorageKey(profileID: profileID)
         ), let stored = ProfileTab(rawValue: rawValue) else {
             return .general
@@ -4856,7 +4856,7 @@ struct ContentView: View {
     }
 
     private func restoreOrInitializePersonalFolderExpansion() {
-        let defaults = UserDefaults.standard
+        let defaults = NativeCloudWorkspace.current.defaults
         let key = "SelectiveRemote.personal-host.expanded-folders.v1"
         guard defaults.object(forKey: key) == nil else {
             sanitizePersonalFolderExpansion()

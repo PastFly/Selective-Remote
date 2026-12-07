@@ -111,7 +111,7 @@ struct SSHProxyCommandMain {
         if args.count >= 4, args[1] == "mosh-launch" {
             runMosh(args)
         }
-        if args.count == 11, args[1] == "jump" {
+        if args.count == 11 || (args.count == 12 && args[11] == "workspace"), args[1] == "jump" {
             runJump(args)
         }
         // mode proxyHost proxyPort targetHost targetPort username secretFile
@@ -191,14 +191,28 @@ struct SSHProxyCommandMain {
             "-o", "ClearAllForwardings=yes",
             "-W", "\(args[4]):\(targetPort)"
         ]
+        let isolatedWorkspace = args.count == 12
+        if isolatedWorkspace {
+            guard args[10].hasPrefix("/") else { die("workspace jump trust file unavailable") }
+            childArguments += ["-F", "/dev/null", "-o", "IdentityFile=none", "-o", "UseKeychain=no"]
+        }
         if !args[10].isEmpty {
+            let knownHostsPath: String
+            if isolatedWorkspace {
+                let path = args[10].replacingOccurrences(of: "\\", with: "\\\\")
+                    .replacingOccurrences(of: "\"", with: "\\\"")
+                    .replacingOccurrences(of: "%", with: "%%")
+                knownHostsPath = "\"\(path)\""
+            } else {
+                knownHostsPath = args[10]
+            }
             childArguments += [
                 "-S", "none",
                 "-o", "ControlMaster=no",
                 "-o", "GlobalKnownHostsFile=/dev/null",
                 "-o", "CheckHostIP=no",
                 "-o", "UpdateHostKeys=no",
-                "-o", "UserKnownHostsFile=\(args[10])"
+                "-o", "UserKnownHostsFile=\(knownHostsPath)"
             ]
         }
         if !args[6].isEmpty {

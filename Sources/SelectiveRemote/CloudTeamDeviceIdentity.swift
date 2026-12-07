@@ -37,11 +37,12 @@ actor SelectiveRemoteTeamDeviceIdentityManager {
         self.store = store
     }
 
-    func identity(endpoint: URL, deviceID: UUID) throws -> SelectiveRemoteTeamDeviceIdentity {
+    func identity(endpoint: URL, deviceID: UUID, requireExisting: Bool = false) throws -> SelectiveRemoteTeamDeviceIdentity {
         let endpoint = try SelectiveRemoteCloudEndpoint.normalized(endpoint.absoluteString)
         if let stored = try store.privateKeyRepresentation(for: endpoint, deviceID: deviceID) {
             return try SelectiveRemoteTeamDeviceIdentity(deviceID: deviceID, privateKeyRepresentation: stored)
         }
+        guard !requireExisting else { throw NativeCloudWorkspace.RegistryError.missingDeviceKey }
         let generated = P256.KeyAgreement.PrivateKey()
         let committed = try store.savePrivateKeyIfAbsent(
             generated.rawRepresentation,
@@ -109,6 +110,7 @@ struct SelectiveRemoteTeamDeviceKeychainStore: SelectiveRemoteTeamDeviceKeyStore
     }
 
     private func legacyPrivateKey(for endpoint: URL, deviceID: UUID) throws -> Data? {
+        guard UnifiedCredentialVault.shared.allowsLegacyKeychainFallback else { return nil }
         var query = legacyQuery(endpoint: endpoint, deviceID: deviceID)
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -125,6 +127,7 @@ struct SelectiveRemoteTeamDeviceKeychainStore: SelectiveRemoteTeamDeviceKeyStore
     }
 
     private func removeLegacyPrivateKey(for endpoint: URL, deviceID: UUID) throws {
+        guard UnifiedCredentialVault.shared.allowsLegacyKeychainFallback else { return }
         let status = SecItemDelete(
             legacyQuery(endpoint: endpoint, deviceID: deviceID) as CFDictionary
         )

@@ -70,15 +70,15 @@ struct TerminalSnippetsLibraryView: View {
     @State private var showsDisconnectConfirmation = false
     @State private var teamCreateRequest = 0
     @State private var teamCreateFolderRequest = 0
-    @AppStorage("SelectiveRemote.snippets.libraryViewMode.v1")
+    @AppStorage("SelectiveRemote.snippets.libraryViewMode.v1", store: NativeCloudWorkspace.current.defaults)
     private var viewModeRaw = SnippetLibraryViewMode.list.rawValue
-    @AppStorage("SelectiveRemote.snippets.selectedGroupID.v1")
+    @AppStorage("SelectiveRemote.snippets.selectedGroupID.v1", store: NativeCloudWorkspace.current.defaults)
     private var persistedGroupID = ""
-    @AppStorage("SelectiveRemote.snippets.selectedSnippetID.v1")
+    @AppStorage("SelectiveRemote.snippets.selectedSnippetID.v1", store: NativeCloudWorkspace.current.defaults)
     private var persistedSnippetID = ""
-    @AppStorage("SelectiveRemote.snippets.sort.v1") private var sortRaw = SnippetLibrarySort.name.rawValue
-    @AppStorage("SelectiveRemote.snippets.sortAscending.v1") private var sortAscending = true
-    @AppStorage("SelectiveRemote.snippets.scope.v1") private var scopeRaw = SelectiveRemoteSnippetScope.personal.rawValue
+    @AppStorage("SelectiveRemote.snippets.sort.v1", store: NativeCloudWorkspace.current.defaults) private var sortRaw = SnippetLibrarySort.name.rawValue
+    @AppStorage("SelectiveRemote.snippets.sortAscending.v1", store: NativeCloudWorkspace.current.defaults) private var sortAscending = true
+    @AppStorage("SelectiveRemote.snippets.scope.v1", store: NativeCloudWorkspace.current.defaults) private var scopeRaw = SelectiveRemoteSnippetScope.personal.rawValue
 
     private var scope: SelectiveRemoteSnippetScope {
         get { SelectiveRemoteSnippetScope(rawValue: scopeRaw) ?? .personal }

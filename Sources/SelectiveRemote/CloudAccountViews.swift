@@ -80,10 +80,12 @@ struct SelectiveRemoteCloudSignInView: View {
     let onCancel: () -> Void
     let onCreateAccount: () -> Void
     let onSignIn: (String, String) -> Void
+    var requiresLocalDataConsent = false
 
     @State private var email = ""
     @State private var password = ""
     @State private var revealsPassword = false
+    @State private var allowsLocalDataSync = false
 
     var body: some View {
         NavigationStack {
@@ -137,6 +139,19 @@ struct SelectiveRemoteCloudSignInView: View {
                         }
                     }
 
+                    if let errorMessage {
+                        Section {
+                            Label {
+                                Text(errorMessage)
+                                    .foregroundStyle(.primary)
+                            } icon: {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .foregroundStyle(.orange)
+                            }
+                            .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+
                     Section {
                         LabeledContent(UpdateLocalization.text(ru: "Сервер", en: "Server")) {
                             Text(endpoint.host ?? endpoint.absoluteString)
@@ -153,6 +168,15 @@ struct SelectiveRemoteCloudSignInView: View {
                         )
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                    }
+
+                    if requiresLocalDataConsent {
+                        Toggle(UpdateLocalization.text(
+                            ru: "Подключить данные этого локального профиля к аккаунту, указанному выше",
+                            en: "Connect the data in this local profile to the account above"
+                        ), isOn: $allowsLocalDataSync)
+                        .disabled(isSigningIn)
+                        .onChange(of: email) { _, _ in allowsLocalDataSync = false }
                     }
 
                     Section {
@@ -187,19 +211,6 @@ struct SelectiveRemoteCloudSignInView: View {
                             .foregroundStyle(.secondary)
                         }
                     }
-
-                    if let errorMessage {
-                        Section {
-                            Label {
-                                Text(errorMessage)
-                                    .foregroundStyle(.primary)
-                            } icon: {
-                                Image(systemName: "exclamationmark.triangle.fill")
-                                    .foregroundStyle(.orange)
-                            }
-                            .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
                 }
                 .formStyle(.grouped)
             }
@@ -222,6 +233,7 @@ struct SelectiveRemoteCloudSignInView: View {
     private var canSubmit: Bool {
         !email.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && (12...1_024).contains(password.count)
+            && (!requiresLocalDataConsent || allowsLocalDataSync)
     }
 
     private func submit() {

@@ -109,9 +109,9 @@ struct CredentialVaultView: View {
     @State private var selection: VaultSelection?
     @State private var filter: VaultFilter = .all
     @State private var searchText = ""
-    @AppStorage("SelectiveRemote.keychain.sort.v1")
+    @AppStorage("SelectiveRemote.keychain.sort.v1", store: NativeCloudWorkspace.current.defaults)
     private var sortModeRaw = VaultSortMode.name.rawValue
-    @AppStorage("SelectiveRemote.credentials.scope.v1")
+    @AppStorage("SelectiveRemote.credentials.scope.v1", store: NativeCloudWorkspace.current.defaults)
     private var credentialScopeRaw = CredentialVaultScope.personal.rawValue
     @State private var showsKeyGenerator = false
     @State private var touchIDGenerator = false

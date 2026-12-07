@@ -9,6 +9,19 @@ struct BackupSettingsView: View {
     @State private var message: String?
 
     var body: some View {
+        if NativeCloudWorkspace.current.isLegacy {
+            backupForm
+        } else {
+            ContentUnavailableView(
+                UpdateLocalization.text(ru: "Резервное копирование", en: "Backup"),
+                systemImage: "archivebox",
+                description: Text(SelectiveRemoteBackupError.workspaceUnavailable.localizedDescription)
+                    .foregroundStyle(.primary)
+            )
+        }
+    }
+
+    private var backupForm: some View {
         Form {
             Section("Полная резервная копия") {
                 Label(

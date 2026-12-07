@@ -414,7 +414,7 @@ struct TerminalWorkspaceTab: Identifiable {
         isPinned: Bool,
         colorIndex: Int,
         isEphemeral: Bool = false,
-        appearanceDefaults: UserDefaults = .standard
+        appearanceDefaults: UserDefaults = NativeCloudWorkspace.current.defaults
     ) {
         self.id = id
         self.title = title
@@ -506,7 +506,7 @@ final class TerminalWorkspaceModel: ObservableObject {
         profileID: UUID,
         primarySession: TerminalSessionModel,
         primaryConnection: TerminalTabConnection? = nil,
-        defaults: UserDefaults = .standard,
+        defaults: UserDefaults = NativeCloudWorkspace.current.defaults,
         language: AppLanguageStore = .shared
     ) {
         self.profileID = profileID

@@ -253,7 +253,7 @@ final class SSHGroupConfigurationStore: ObservableObject {
     private let defaults: UserDefaults
     private let key = "SelectiveRemote.ssh.groupConfigurations.v1"
 
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = NativeCloudWorkspace.current.defaults) {
         self.defaults = defaults
         if let data = defaults.data(forKey: key),
            let decoded = try? JSONDecoder().decode([SSHGroupConfiguration].self, from: data) {
@@ -634,7 +634,7 @@ final class TerminalNamedWorkspaceStore: ObservableObject {
     private let defaults: UserDefaults
     private let key = NativeStorageMigration.newKey(for: "SelectiveRemote.terminal.namedWorkspaces.v1")!
 
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = NativeCloudWorkspace.current.defaults) {
         self.defaults = defaults
         if let data = defaults.data(forKey: key),
            let decoded = try? JSONDecoder().decode([NamedTerminalWorkspace].self, from: data) {

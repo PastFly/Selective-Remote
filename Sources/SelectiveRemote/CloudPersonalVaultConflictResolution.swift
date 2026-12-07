@@ -235,11 +235,13 @@ struct SelectiveRemotePersonalVaultConflictCopies: Codable {
     let cloud: SelectiveRemotePersonalVaultEnvelope
 
     static func folder() throws -> URL {
-        let support = try FileManager.default.url(
-            for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true
-        )
-        return support.appendingPathComponent("Selective Remote", isDirectory: true)
-            .appendingPathComponent("Personal Vault Conflict Copies", isDirectory: true)
+        let workspace = NativeCloudWorkspace.current
+        let support = workspace.isLegacy
+            ? try FileManager.default.url(
+                for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true
+            ).appendingPathComponent("Selective Remote", isDirectory: true)
+            : workspace.supportDirectory
+        return support.appendingPathComponent("Personal Vault Conflict Copies", isDirectory: true)
     }
 
     static func save(

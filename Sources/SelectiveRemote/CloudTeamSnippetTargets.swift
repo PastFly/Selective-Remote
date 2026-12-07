@@ -12,7 +12,7 @@ final class SelectiveRemoteTeamSnippetTargetStore: ObservableObject {
     private let defaultsKey: String
 
     init(
-        defaults: UserDefaults = .standard,
+        defaults: UserDefaults = NativeCloudWorkspace.current.defaults,
         defaultsKey: String = "SelectiveRemote.teamSnippetTargets.v1"
     ) {
         self.defaults = defaults

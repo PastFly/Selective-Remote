@@ -666,7 +666,7 @@ final class TerminalAppearanceStore: ObservableObject {
     private var customPalette: TerminalPalette
 
     init(
-        defaults: UserDefaults = .standard,
+        defaults: UserDefaults = NativeCloudWorkspace.current.defaults,
         storageNamespace: String? = nil,
         cloneGlobalIfMissing: Bool = false
     ) {

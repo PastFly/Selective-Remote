@@ -1221,28 +1221,28 @@ struct SelectiveRemoteTeamHostsView: View {
     @State private var selectedFolder = ""
     @State private var newFolderName = ""
     @State private var showsFolderCreator = false
-    @AppStorage("SelectiveRemote.team-host.navigator-visible.v1")
+    @AppStorage("SelectiveRemote.team-host.navigator-visible.v1", store: NativeCloudWorkspace.current.defaults)
     private var hostNavigatorVisible = true
-    @AppStorage("SelectiveRemote.team-host.detail-visible.v1")
+    @AppStorage("SelectiveRemote.team-host.detail-visible.v1", store: NativeCloudWorkspace.current.defaults)
     private var hostDetailVisible = true
-    @AppStorage("SelectiveRemote.team-host.display-mode.v1")
+    @AppStorage("SelectiveRemote.team-host.display-mode.v1", store: NativeCloudWorkspace.current.defaults)
     private var displayMode = ProfileCollectionDisplayMode.list
-    @AppStorage("SelectiveRemote.team-host.sort-mode.v1")
+    @AppStorage("SelectiveRemote.team-host.sort-mode.v1", store: NativeCloudWorkspace.current.defaults)
     private var sortMode = SelectiveRemoteTeamHostSortMode.manual
-    @AppStorage(SelectiveRemoteTeamHostVaultFilter.preferenceKey)
+    @AppStorage(SelectiveRemoteTeamHostVaultFilter.preferenceKey, store: NativeCloudWorkspace.current.defaults)
     private var selectedVaultsRaw = ""
     @State private var expandedTeamIDs = Set(
-        (UserDefaults.standard.stringArray(
+        (NativeCloudWorkspace.current.defaults.stringArray(
             forKey: "SelectiveRemote.team-host.expanded-teams.v1"
         ) ?? []).compactMap { UUID(uuidString: $0) }
     )
     @State private var expandedFolderKeys = Set(
-        UserDefaults.standard.stringArray(
+        NativeCloudWorkspace.current.defaults.stringArray(
             forKey: "SelectiveRemote.team-host.expanded-folders.v1"
         ) ?? []
     )
-    @AppStorage("SelectiveRemote.cloud.endpoint.v1") private var endpoint = SelectiveRemoteCloudEndpoint.production
-    @AppStorage("SelectiveRemote.cloud.device-id.v1") private var storedDeviceID = ""
+    @AppStorage("SelectiveRemote.cloud.endpoint.v1", store: NativeCloudWorkspace.current.defaults) private var endpoint = SelectiveRemoteCloudEndpoint.production
+    @AppStorage("SelectiveRemote.cloud.device-id.v1", store: NativeCloudWorkspace.current.defaults) private var storedDeviceID = ""
 
     private let identityManager = SelectiveRemoteTeamDeviceIdentityManager()
 
@@ -1560,13 +1560,13 @@ struct SelectiveRemoteTeamHostsView: View {
             sanitizeExpansion()
         }
         .onChange(of: expandedTeamIDs) { _, value in
-            UserDefaults.standard.set(
+            NativeCloudWorkspace.current.defaults.set(
                 value.map(\.canonicalCloudString).sorted(),
                 forKey: "SelectiveRemote.team-host.expanded-teams.v1"
             )
         }
         .onChange(of: expandedFolderKeys) { _, value in
-            UserDefaults.standard.set(
+            NativeCloudWorkspace.current.defaults.set(
                 value.sorted(),
                 forKey: "SelectiveRemote.team-host.expanded-folders.v1"
             )
@@ -2741,7 +2741,7 @@ struct SelectiveRemoteTeamHostsView: View {
     }
 
     private func restoreOrInitializeExpansion() {
-        let defaults = UserDefaults.standard
+        let defaults = NativeCloudWorkspace.current.defaults
         let teamKey = "SelectiveRemote.team-host.expanded-teams.v1"
         let folderKey = "SelectiveRemote.team-host.expanded-folders.v1"
         if defaults.object(forKey: teamKey) == nil {

@@ -371,6 +371,211 @@ struct CloudMacOSFoundationTests {
         #expect(store.token(for: endpoint) == nil)
     }
 
+    @Test("An account-binding write failure leaves the prior login usable")
+    func failedAccountBindingWritePreservesExistingSession() async throws {
+        let endpoint = try SelectiveRemoteCloudEndpoint.normalized("https://binding-failure-\(UUID()).example.invalid")
+        let firstToken = String(repeating: "a", count: 43)
+        let secondToken = String(repeating: "b", count: 43)
+        let secondUserID = UUID()
+        let secondDeviceID = UUID()
+        let store = CloudFailingAccountBindingStore()
+        store.saveToken(firstToken, for: endpoint)
+        let client = SelectiveRemoteCloudAPIClient(tokenStore: store, dataLoader: { request in
+            switch (request.httpMethod, request.url?.path) {
+            case ("POST", "/v1/auth/login"):
+                return Self.response(request, status: 200, json: [
+                    "token": secondToken,
+                    "user": [
+                        "id": secondUserID.canonicalCloudString,
+                        "email": "second@example.invalid",
+                        "username": "second",
+                        "displayName": "Second",
+                        "createdAt": "2026-09-10T00:00:00.000Z",
+                    ],
+                    "deviceID": secondDeviceID.canonicalCloudString,
+                ])
+            case ("POST", "/v1/auth/logout"):
+                #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer \(secondToken)")
+                return Self.response(request, status: 204, json: nil)
+            default:
+                Issue.record("Unexpected request while saving the new login")
+                return Self.response(request, status: 500, json: nil)
+            }
+        }, publicationStore: { throw CancellationError() })
+        let existingSession = try await client.sessionBinding(endpoint: endpoint)
+
+        do {
+            _ = try await client.loginWithSession(
+                endpoint: endpoint, email: "second@example.invalid", password: "synthetic-password",
+                device: .thisMac(id: secondDeviceID, name: "Synthetic Mac")
+            )
+            Issue.record("The new login must fail when its account binding cannot be stored")
+        } catch let error as CloudFailingAccountBindingStore.Failure {
+            #expect(error == .bindingWrite)
+        }
+
+        #expect(store.token(for: endpoint) == firstToken)
+        #expect(SelectiveRemotePublicationLifecycle.epoch(endpoint: endpoint) == existingSession.epoch)
+        try await client.checkSession(existingSession)
+    }
+
+    @Test("A rejected workspace login leaves the prior session usable and ignores HTTP cookies")
+    func rejectedWorkspaceLoginPreservesExistingSession() async throws {
+        let endpoint = URL(string: "https://workspace-login-\(UUID()).example.invalid")!
+        let firstToken = String(repeating: "a", count: 43)
+        let rejectedToken = String(repeating: "b", count: 43)
+        let userID = UUID()
+        let deviceID = UUID()
+        // Using this store makes the test fail if any account receipt is written
+        // before the workspace decides whether to accept the identity.
+        let store = CloudFailingAccountBindingStore()
+        store.saveToken(firstToken, for: endpoint)
+        let client = SelectiveRemoteCloudAPIClient(tokenStore: store, dataLoader: { request in
+            #expect(!request.httpShouldHandleCookies)
+            #expect(request.value(forHTTPHeaderField: "Cookie") == nil)
+            switch (request.httpMethod, request.url?.path) {
+            case ("POST", "/v1/auth/login"):
+                return Self.response(request, status: 200, json: [
+                    "token": rejectedToken,
+                    "user": [
+                        "id": userID.canonicalCloudString,
+                        "email": "foreign@example.invalid",
+                        "username": "foreign",
+                        "displayName": "Foreign",
+                        "createdAt": "2026-09-10T00:00:00.000Z",
+                    ],
+                    "deviceID": deviceID.canonicalCloudString,
+                ])
+            case ("POST", "/v1/auth/logout"):
+                #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer \(rejectedToken)")
+                return Self.response(request, status: 204, json: nil)
+            default:
+                Issue.record("Unexpected request for a rejected workspace login")
+                return Self.response(request, status: 500, json: nil)
+            }
+        }, publicationStore: { throw CancellationError() })
+        let existingSession = try await client.sessionBinding(endpoint: endpoint)
+
+        await #expect(throws: NativeCloudWorkspace.RegistryError.differentIdentity) {
+            try await client.loginWithSession(
+                endpoint: endpoint, email: "foreign@example.invalid", password: "synthetic-password",
+                device: .thisMac(id: deviceID, name: "Synthetic Mac"),
+                adoptIdentity: { account, device in
+                    #expect(account == userID)
+                    #expect(device == deviceID)
+                    throw NativeCloudWorkspace.RegistryError.differentIdentity
+                }
+            )
+        }
+
+        #expect(store.token(for: endpoint) == firstToken)
+        #expect(SelectiveRemotePublicationLifecycle.epoch(endpoint: endpoint) == existingSession.epoch)
+        try await client.checkSession(existingSession)
+    }
+
+    @Test("The current account uses the server device ID and rejects an earlier account's delayed response", .timeLimit(.minutes(1)))
+    func currentAccountBindsServerDeviceToCurrentSession() async throws {
+        let endpoint = try SelectiveRemoteCloudEndpoint.normalized("https://account-device-\(UUID()).example.invalid")
+        let firstToken = String(repeating: "a", count: 43)
+        let secondToken = String(repeating: "b", count: 43)
+        let firstUserID = UUID()
+        let firstDeviceID = UUID()
+        let secondUserID = UUID()
+        let secondDeviceID = UUID()
+        let store = SelectiveRemoteCloudMemoryTokenStore()
+        store.saveToken(firstToken, for: endpoint)
+        let barrier = CloudLoginResponseBarrier()
+        let client = SelectiveRemoteCloudAPIClient(tokenStore: store, dataLoader: { request in
+            guard request.httpMethod == "GET", request.url?.path == "/v1/me" else {
+                Issue.record("Expected an authenticated account lookup")
+                return Self.response(request, status: 500, json: nil)
+            }
+            let userID: UUID
+            let deviceID: UUID
+            let username: String
+            switch request.value(forHTTPHeaderField: "Authorization") {
+            case "Bearer \(firstToken)":
+                await barrier.suspendResponse()
+                (userID, deviceID, username) = (firstUserID, firstDeviceID, "first")
+            case "Bearer \(secondToken)":
+                (userID, deviceID, username) = (secondUserID, secondDeviceID, "second")
+            default:
+                Issue.record("Account lookup used an unexpected session")
+                return Self.response(request, status: 401, json: nil)
+            }
+            return Self.response(request, status: 200, json: [
+                "id": userID.canonicalCloudString,
+                "email": "\(username)@example.invalid",
+                "username": username,
+                "displayName": username,
+                "deviceID": deviceID.canonicalCloudString,
+            ])
+        }, publicationStore: { throw CancellationError() })
+        let firstSession = try await client.sessionBinding(endpoint: endpoint)
+        let pending = Task { try await client.currentAccount(endpoint: endpoint, session: firstSession) }
+        guard await barrier.waitForRequest() else {
+            await barrier.resumeResponse()
+            Issue.record("Timed out waiting for the first account lookup")
+            return
+        }
+
+        let secondEpoch = try SelectiveRemotePublicationLifecycle.transitionIfCurrent(
+            endpoint: endpoint, expectedEpoch: firstSession.epoch
+        ) { epoch in
+            store.saveToken(secondToken, for: endpoint)
+            return epoch
+        }
+        await barrier.resumeResponse()
+
+        await #expect(throws: CancellationError.self) { try await pending.value }
+        #expect(store.token(for: endpoint) == secondToken)
+        let secondSession = try await client.sessionBinding(endpoint: endpoint)
+        let account = try await client.currentAccount(endpoint: endpoint, session: secondSession)
+        #expect(account.user.id == secondUserID)
+        #expect(account.deviceID == secondDeviceID)
+        #expect(account.session.endpoint == endpoint)
+        #expect(store.token(for: endpoint) == secondToken)
+        #expect(account.session.epoch == secondEpoch)
+        try await client.checkSession(account.session)
+    }
+
+    @Test("A restored binding rejects a different publication device before reading local data")
+    func restoredAccountRejectsWrongPublicationDevice() async throws {
+        let endpoint = try SelectiveRemoteCloudEndpoint.normalized("https://publication-device-\(UUID()).example.invalid")
+        let token = String(repeating: "a", count: 43)
+        let userID = UUID()
+        let deviceID = UUID()
+        let store = SelectiveRemoteCloudMemoryTokenStore()
+        store.saveToken(token, for: endpoint)
+
+        try await confirmation("only the initial identity request", expectedCount: 1) { requested in
+            let client = SelectiveRemoteCloudAPIClient(tokenStore: store, dataLoader: { request in
+                requested()
+                #expect(request.url?.path == "/v1/me")
+                return Self.response(request, status: 200, json: [
+                    "id": userID.canonicalCloudString,
+                    "email": "bound@example.invalid",
+                    "username": "bound",
+                    "displayName": "Bound account",
+                    "deviceID": deviceID.canonicalCloudString,
+                ])
+            })
+            let account = try await client.currentAccount(endpoint: endpoint)
+            #expect(account.deviceID == deviceID)
+        }
+
+        let restoredClient = SelectiveRemoteCloudAPIClient(tokenStore: store, dataLoader: { request in
+            Issue.record("A mismatched publication device must not send a request")
+            return Self.response(request, status: 500, json: nil)
+        }, publicationStore: {
+            Issue.record("A mismatched publication device must not open the local catalog")
+            throw CancellationError()
+        })
+        await #expect(throws: CancellationError.self) {
+            try await restoredClient.publicationSession(endpoint: endpoint, deviceID: UUID())
+        }
+    }
+
     @Test("A different account's device conflict preserves the current Cloud session")
     func accountSwitchDeviceConflictKeepsExistingSession() async throws {
         let endpoint = try SelectiveRemoteCloudEndpoint.normalized("https://device-conflict-\(UUID()).example.invalid")
@@ -414,11 +619,11 @@ struct CloudMacOSFoundationTests {
         }
     }
 
-    @Test("Native device conflict explains that each Cloud account needs a separate macOS user")
+    @Test("Native device conflict explains how to switch to a local Cloud profile")
     func deviceConflictExplainsHowToSignIn() {
         let guidance = UpdateLocalization.text(
-            ru: "Этот профиль macOS уже связан с другим аккаунтом Cloud. Используйте отдельную учётную запись macOS для каждого аккаунта Cloud.",
-            en: "This macOS profile is already linked to another Cloud account. Use a separate macOS user account for each Cloud account."
+            ru: "Это устройство уже привязано к другому аккаунту Cloud. Добавьте локальный профиль в настройках Cloud и перезапустите приложение, чтобы войти с другим аккаунтом.",
+            en: "This device already belongs to another Cloud account. Add a local profile in Cloud settings and restart the app to sign in to a different account."
         )
 
         #expect(SelectiveRemoteCloudError.serviceError(409, "device_conflict").errorDescription == guidance)
@@ -2505,6 +2710,18 @@ private final class CloudHTTPStub: @unchecked Sendable {
     func data(for request: URLRequest) throws -> (Data, URLResponse) {
         try handler(request)
     }
+}
+
+private struct CloudFailingAccountBindingStore: SelectiveRemoteCloudTokenStore {
+    enum Failure: Error, Equatable { case bindingWrite }
+
+    private let memory = SelectiveRemoteCloudMemoryTokenStore()
+
+    func token(for endpoint: URL) -> String? { memory.token(for: endpoint) }
+    func saveToken(_ token: String, for endpoint: URL) { memory.saveToken(token, for: endpoint) }
+    func removeToken(for endpoint: URL) { memory.removeToken(for: endpoint) }
+
+    func savePublicationAccountBinding(_ data: Data, key: String) throws { throw Failure.bindingWrite }
 }
 
 private enum TeamVaultRemoteStubFailure: Error, Equatable, Sendable {

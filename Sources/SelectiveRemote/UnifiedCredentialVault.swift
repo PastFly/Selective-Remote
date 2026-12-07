@@ -32,12 +32,27 @@ final class UnifiedCredentialVault: @unchecked Sendable {
     private var cachedIndex: Set<String>?
     private let defaults: UserDefaults
     private let lockDirectory: URL?
+    private let credentialNamespace: String?
     private let indexKey = "SelectiveRemote.keychain.unifiedVault.index.v2"
     private let suppressedLegacyKey = "SelectiveRemote.keychain.unifiedVault.suppressedLegacy.v1"
 
-    init(defaults: UserDefaults = .standard, lockDirectory: URL? = nil) {
+    init(
+        defaults: UserDefaults = NativeCloudWorkspace.current.defaults,
+        lockDirectory: URL? = nil,
+        credentialNamespace: String? = NativeCloudWorkspace.current.credentialNamespace
+    ) {
         self.defaults = defaults
-        self.lockDirectory = lockDirectory
+        self.lockDirectory = lockDirectory ?? credentialNamespace.map { _ in
+            NativeCloudWorkspace.current.supportDirectory.appendingPathComponent("CredentialLocks", isDirectory: true)
+        }
+        self.credentialNamespace = credentialNamespace
+    }
+
+    var allowsLegacyKeychainFallback: Bool { credentialNamespace == nil }
+
+    func serviceName(for service: String) -> String {
+        guard let credentialNamespace else { return service }
+        return "\(service).workspace.\(credentialNamespace)"
     }
 
     private func acquireInterprocessLock() throws -> Int32 {
@@ -297,6 +312,7 @@ final class UnifiedCredentialVault: @unchecked Sendable {
     /// legacy item; once imported, future app builds use the single vault item.
     @discardableResult
     func importLegacyItems(services: [String]) throws -> CredentialVaultMigrationReport {
+        guard allowsLegacyKeychainFallback else { return CredentialVaultMigrationReport() }
         lock.lock()
         defer { lock.unlock() }
         let fileLock = try acquireInterprocessLock()
@@ -441,6 +457,7 @@ final class UnifiedCredentialVault: @unchecked Sendable {
     }
 
     private func legacySnapshot() throws -> Data {
+        guard allowsLegacyKeychainFallback else { return Data("{}".utf8) }
         let data = try readItem(service: Self.legacyUnifiedService) ?? Data("{}".utf8)
         guard var entries = try? JSONDecoder().decode([String: String].self, from: data) else { throw KeychainError.invalidData }
         let suppressed = suppressedLegacy
@@ -460,7 +477,7 @@ final class UnifiedCredentialVault: @unchecked Sendable {
 
     private func itemQuery(service: String) -> [String: Any] {
         [kSecClass as String: kSecClassGenericPassword,
-         kSecAttrService as String: service, kSecAttrAccount as String: Self.account]
+         kSecAttrService as String: serviceName(for: service), kSecAttrAccount as String: Self.account]
     }
 
     private func readItem(service: String) throws -> Data? {
@@ -491,11 +508,7 @@ final class UnifiedCredentialVault: @unchecked Sendable {
 
     private func persist(_ secrets: [String: String]) throws {
         let data = try JSONEncoder().encode(secrets)
-        let key: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: Self.service,
-            kSecAttrAccount as String: Self.account
-        ]
+        let key = itemQuery(service: Self.service)
         // The existing login Keychain item keeps its access control list.
         // Save the payload once to avoid asking for access a second time.
         let updateStatus = SecItemUpdate(

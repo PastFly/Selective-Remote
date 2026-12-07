@@ -73,7 +73,8 @@ struct UXReliability02110Tests {
 
         #expect(model.contains("lastPostUpgradeHealthCheckVersionKey"))
         #expect(model.contains("runPostUpgradeHealthCheckIfNeeded"))
-        #expect(model.contains("SelectiveRemote/Logs"))
+        #expect(model.contains("workspace.supportDirectory.appendingPathComponent(\"Logs\""))
+        #expect(model.contains("url.resolvingSymlinksInPath().deletingLastPathComponent().path == scopedPath"))
         #expect(checks.contains("runPostUpgradeCriticalChecks"))
         #expect(content.contains("postUpgradeHealthWarning"))
         #expect(content.contains("Открыть диагностику"))

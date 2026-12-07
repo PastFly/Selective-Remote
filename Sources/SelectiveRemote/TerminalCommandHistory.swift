@@ -250,7 +250,7 @@ final class TerminalCommandHistoryStore: ObservableObject {
         didSet { defaults.set(isEnabled, forKey: Key.enabled) }
     }
 
-    init(defaults: UserDefaults = .standard, maximumEntries: Int = 1_000) {
+    init(defaults: UserDefaults = NativeCloudWorkspace.current.defaults, maximumEntries: Int = 1_000) {
         let recoveryFailed: Bool
         do {
             try NativeStorageMigration.recoverPendingSnippets(defaults)

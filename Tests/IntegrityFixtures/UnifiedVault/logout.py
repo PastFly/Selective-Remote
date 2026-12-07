@@ -20,11 +20,32 @@ main = (fixture / 'main.swift').read_text().split('let first = KeychainCredentia
 main += '''
 struct SelectiveRemoteDeviceTrustPin: Codable, Equatable, Sendable {}
 struct SelectiveRemoteDeviceTrustBootstrapBundle: Codable, Equatable, Sendable {}
+var deletedQueries: [String] = []
 func SecItemDelete(_ query: CFDictionary) -> OSStatus {
  if FakeKeychain.failWrite { return injectedFailure }
- return FakeKeychain.records.removeValue(forKey: FakeKeychain.key(query)) == nil ? errSecItemNotFound : errSecSuccess
+ let key = FakeKeychain.key(query)
+ deletedQueries.append(key)
+ return FakeKeychain.records.removeValue(forKey: key) == nil ? errSecItemNotFound : errSecSuccess
 }
 let endpoint = URL(string: "https://test-only.invalid")!
+if let namespace = NativeCloudWorkspace.current.credentialNamespace {
+ let directTokenKey = "local.selectiveremote.cloud.session.v1|" + endpoint.absoluteString
+ let cloudEnvelopeKey = "local.selectiveremote.cloud.secure-envelope.v1|" + endpoint.absoluteString
+ let oldToken = Data("synthetic-legacy-token".utf8)
+ let oldEnvelope = try JSONEncoder().encode(SelectiveRemoteCloudSecureEnvelope(sessionToken: "synthetic-legacy-envelope"))
+ FakeKeychain.records = [directTokenKey: oldToken, cloudEnvelopeKey: oldEnvelope]
+ let store = SelectiveRemoteCloudKeychainTokenStore()
+ let initiallyEmpty = try store.token(for: endpoint) == nil
+ try store.saveToken("synthetic-workspace-token", for: endpoint)
+ let workspaceToken = try SelectiveRemoteCloudKeychainTokenStore().token(for: endpoint)
+ try store.removeToken(for: endpoint)
+ let signedOut = try SelectiveRemoteCloudKeychainTokenStore().token(for: endpoint) == nil
+ let readsScoped = FakeKeychain.copyQueries.allSatisfy { $0.contains(".workspace.\\(namespace)|") }
+ let legacyUnchanged = FakeKeychain.records[directTokenKey] == oldToken && FakeKeychain.records[cloudEnvelopeKey] == oldEnvelope
+ let passed = initiallyEmpty && workspaceToken == "synthetic-workspace-token" && signedOut && readsScoped && deletedQueries.isEmpty && legacyUnchanged
+ print("WORKSPACE_CLOUD_LOGIN_AND_LOGOUT_NEVER_TOUCH_LEGACY=" + (passed ? "PASS" : "FAIL"))
+ exit(passed ? 0 : 1)
+}
 let legacyKey = "local.selectiveremote.credentials.unified.v1|credential-vault"
 let protectedKey = "\\u{1E}protected-data\\u{1F}cloud-secure-envelope.v1\\u{1F}" + endpoint.absoluteString
 let envelope = try JSONEncoder().encode(SelectiveRemoteCloudSecureEnvelope(sessionToken: "synthetic-token"))
@@ -61,4 +82,5 @@ with tempfile.TemporaryDirectory(prefix='sr-logout-fixture-', dir='/private/tmp'
     env = dict(os.environ, CLANG_MODULE_CACHE_PATH=str(work / 'cache'), SR_FIXTURE_DIR=str(work))
     subprocess.run(['swiftc', '-module-cache-path', str(work / 'cache'), '-o', str(work / 'fixture'),
                     *[str(work / name) for name in ['main.swift', 'Vault.swift', 'Cloud.swift', 'Session.swift']]], check=True, env=env)
-    raise SystemExit(subprocess.run([str(work / 'fixture')], env=env).returncode)
+    subprocess.run([str(work / 'fixture')], check=True, env=env)
+    raise SystemExit(subprocess.run([str(work / 'fixture'), '--secondary-workspace'], env=env).returncode)
