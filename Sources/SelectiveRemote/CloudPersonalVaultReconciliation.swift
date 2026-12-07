@@ -70,7 +70,8 @@ enum SelectiveRemotePersonalVaultReconciliation {
         data.removeValue(forKey: "favorite")
         switch record.type {
         case .host:
-            try normalize(&data, field: "profile", dropping: ["lastConnectedAt"])
+            // Importing a browser Host without a native profile assigns a local creation date.
+            try normalize(&data, field: "profile", dropping: ["createdAt", "lastConnectedAt"])
         case .sshKey:
             try normalize(&data, field: "record", dropping: ["privateKeyPath", "publicKeyPath"])
         case .credential:
