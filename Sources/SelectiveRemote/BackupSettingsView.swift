@@ -16,6 +16,7 @@ struct BackupSettingsView: View {
                 UpdateLocalization.text(ru: "Резервное копирование", en: "Backup"),
                 systemImage: "archivebox",
                 description: Text(SelectiveRemoteBackupError.workspaceUnavailable.localizedDescription)
+                    .foregroundStyle(.primary)
             )
         }
     }

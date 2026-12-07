@@ -139,6 +139,19 @@ struct SelectiveRemoteCloudSignInView: View {
                         }
                     }
 
+                    if let errorMessage {
+                        Section {
+                            Label {
+                                Text(errorMessage)
+                                    .foregroundStyle(.primary)
+                            } icon: {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .foregroundStyle(.orange)
+                            }
+                            .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+
                     Section {
                         LabeledContent(UpdateLocalization.text(ru: "Сервер", en: "Server")) {
                             Text(endpoint.host ?? endpoint.absoluteString)
@@ -196,19 +209,6 @@ struct SelectiveRemoteCloudSignInView: View {
                             )
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                        }
-                    }
-
-                    if let errorMessage {
-                        Section {
-                            Label {
-                                Text(errorMessage)
-                                    .foregroundStyle(.primary)
-                            } icon: {
-                                Image(systemName: "exclamationmark.triangle.fill")
-                                    .foregroundStyle(.orange)
-                            }
-                            .fixedSize(horizontal: false, vertical: true)
                         }
                     }
                 }
