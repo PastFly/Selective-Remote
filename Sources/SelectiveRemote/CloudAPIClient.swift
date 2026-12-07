@@ -64,6 +64,11 @@ enum SelectiveRemoteCloudError: LocalizedError, Equatable {
                     ru: "Неверная электронная почта или пароль.",
                     en: "The email or password is incorrect."
                 )
+            case "device_conflict" where status == 409:
+                UpdateLocalization.text(
+                    ru: "Этот профиль macOS уже связан с другим аккаунтом Cloud. Используйте отдельную учётную запись macOS для каждого аккаунта Cloud.",
+                    en: "This macOS profile is already linked to another Cloud account. Use a separate macOS user account for each Cloud account."
+                )
             case "email_not_verified":
                 UpdateLocalization.text(
                     ru: "Сначала подтвердите электронную почту по ссылке из письма.",
