@@ -363,9 +363,14 @@ struct SelectiveRemoteCloudRegistrationView: View {
 
                 if let errorMessage {
                     Section {
-                        Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
-                            .foregroundStyle(.orange)
-                            .fixedSize(horizontal: false, vertical: true)
+                        Label {
+                            Text(errorMessage)
+                                .foregroundStyle(.primary)
+                        } icon: {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundStyle(.orange)
+                        }
+                        .fixedSize(horizontal: false, vertical: true)
                     }
                 }
             }
