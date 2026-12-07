@@ -565,7 +565,7 @@ struct CloudSettingsView: View {
             if nextLocalProfile != NativeCloudWorkspace.current.profile.id {
                 Text(UpdateLocalization.text(ru: "Закройте и снова откройте приложение, чтобы перейти в выбранный профиль.", en: "Quit and reopen the app to use the selected profile."))
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.primary)
             }
             if let localProfileError {
                 Text(localProfileError).foregroundStyle(.red)
