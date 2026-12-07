@@ -2577,6 +2577,52 @@ struct PersonalVaultInitialDownloadDecoderTests {
         #expect(decoded.snippets.first?.id == snippetID)
     }
 
+    @Test("Browser Host reconciliation only publishes a user edit", arguments: [false, true])
+    func reconcileBrowserHost(editPort: Bool) throws {
+        let browserDevice = UUID()
+        let macDevice = UUID()
+        let hostID = UUID()
+        let browserHost = try SelectiveRemoteVaultRecord(
+            id: hostID, type: .host, version: SelectiveRemoteVaultVersion([browserDevice: 1]),
+            modifiedAt: "2026-09-10T00:00:00.000Z",
+            data: .object([
+                "title": .string("Browser Host"), "address": .string("web.example"),
+                "connectionType": .string("ssh"), "port": .number(2_222), "favorite": .boolean(true)
+            ])
+        )
+        let browserDocument = try SelectiveRemoteVaultDocument(records: [browserHost])
+        var localHost = try #require(SelectiveRemotePersonalVaultImporter.decode(browserDocument).profiles.first)
+        #expect(localHost.sshPort == 2_222)
+        // Simulate a Host saved by an earlier Mac process.
+        localHost.createdAt = Date(timeIntervalSince1970: 1_700_000_000)
+        if editPort { localHost.sshPort = 2_223 }
+
+        let exported = try SelectiveRemotePersonalVaultExporter.makeExport(
+            profiles: [localHost], credentials: [], snippets: [], forwarding: [], deviceID: macDevice
+        )
+        let result = try SelectiveRemotePersonalVaultReconciliation.reconcile(
+            local: exported.document, base: browserDocument, current: browserDocument,
+            deviceID: macDevice, editDates: [:]
+        )
+
+        if editPort {
+            let changed = try #require(result.records.first)
+            #expect(changed.id == hostID)
+            let expectedVersion = try browserHost.version.incrementing(macDevice)
+            #expect(changed.version == expectedVersion)
+            guard case let .object(changedData) = changed.data else {
+                Issue.record("Expected Host data after editing the port")
+                return
+            }
+            #expect(changedData["favorite"] == .boolean(true))
+            let profile = try #require(SelectiveRemotePersonalVaultImporter.decode(result).profiles.first)
+            #expect(profile.sshPort == 2_223)
+            #expect(profile.createdAt == localHost.createdAt)
+        } else {
+            #expect(result == browserDocument)
+        }
+    }
+
     @Test("standalone browser Credential does not block native Vault materialization")
     func standaloneBrowserCredential() throws {
         let version = try SelectiveRemoteVaultVersion([
