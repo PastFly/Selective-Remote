@@ -6672,6 +6672,12 @@ export function initializePortalNavigation({
   }
   commandOpen?.addEventListener("click", () => openCommandPalette());
   commandSearch?.addEventListener("input", renderCommands);
+  commandSearch?.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" || event.defaultPrevented || event.isComposing) return;
+    event.preventDefault();
+    if (event.repeat || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    commandResults?.querySelector('button[role="option"]:enabled:not([hidden]):not([aria-disabled="true"])')?.click();
+  });
   commandDialog?.addEventListener("keydown", (event) => {
     if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
     const results = [...commandResults.querySelectorAll("button")];

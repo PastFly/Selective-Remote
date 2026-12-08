@@ -222,6 +222,50 @@ test("workspace navigation keeps the selected scope and record creation visible"
         await page.keyboard.press("Enter");
         assert.equal(new URL(page.url()).pathname, "/app/settings");
         assert.equal(await page.locator("#workspace-settings").isVisible(), true);
+
+        await page.keyboard.press("Control+k");
+        const commandDialog = page.locator("#workspace-command-dialog");
+        const commandOptions = commandDialog.getByRole("option");
+        await search.fill(locale === "ru" ? "команд" : "team");
+        assert.ok(await commandOptions.count() > 1);
+        assert.equal(await commandOptions.first().locator("strong").textContent(), locale === "ru" ? "Команды" : "Teams");
+        await search.press("Enter");
+        assert.equal(new URL(page.url()).pathname, "/app/teams", "search Enter runs the first result");
+        assert.equal(await team.isVisible(), true);
+        assert.equal(await commandDialog.isHidden(), true);
+
+        await page.keyboard.press("Control+k");
+        const unmatchedQuery = "TEST-ONLY-CODEX-NO-MATCH";
+        await search.fill(unmatchedQuery);
+        assert.equal(await commandOptions.count(), 0);
+        assert.match(await commandDialog.innerText(), locale === "ru" ? /Ничего не найдено/u : /Nothing found/u);
+        const historyLength = await page.evaluate(() => history.length);
+        await search.press("Enter");
+        assert.equal(await commandDialog.isVisible(), true, "search Enter with no results keeps the dialog open");
+        assert.equal(await search.inputValue(), unmatchedQuery);
+        assert.equal(await search.evaluate(node => node === document.activeElement), true);
+        assert.equal(new URL(page.url()).pathname, "/app/teams");
+        assert.equal(await page.evaluate(() => history.length), historyLength);
+
+        await search.fill(locale === "ru" ? "Настройки" : "Settings");
+        await search.press("Shift+Enter");
+        assert.equal(await commandDialog.isVisible(), true);
+        assert.equal(new URL(page.url()).pathname, "/app/teams");
+        const composingEnterAccepted = await search.evaluate(node => node.dispatchEvent(new KeyboardEvent("keydown", {
+          key: "Enter", bubbles: true, cancelable: true, isComposing: true,
+        })));
+        assert.equal(composingEnterAccepted, true, "Enter is reserved for composing text");
+        assert.equal(await commandDialog.isVisible(), true);
+        await search.press("Escape");
+        if (await commandDialog.isVisible()) {
+          // Search inputs can consume the first Escape to clear their text.
+          assert.equal(await search.inputValue(), "");
+          assert.equal(new URL(page.url()).pathname, "/app/teams");
+          assert.equal(await page.evaluate(() => history.length), historyLength);
+          await search.press("Escape");
+        }
+        assert.equal(await commandDialog.isHidden(), true);
+        assert.equal(new URL(page.url()).pathname, "/app/teams");
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), true);
         assert.deepEqual(errors, []);
       } finally { await page.close(); }
