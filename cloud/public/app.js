@@ -6806,9 +6806,7 @@ export function initializePortalNavigation({
   const requestedAuthMode = new URLSearchParams(locationValue.search).get("auth");
   if (requestedAuthMode === "login" || requestedAuthMode === "registration") {
     showAuthentication(requestedAuthMode, { replace: true });
-    return view;
-  }
-  if (initialPath === "/login" || Object.hasOwn(workspaceRoutes, initialPath)) {
+  } else if (initialPath === "/login" || Object.hasOwn(workspaceRoutes, initialPath)) {
     if (Object.hasOwn(workspaceRoutes, initialPath)) requestedWorkspaceRoute = initialPath;
     showAuthentication("login", { replace: false });
   } else {

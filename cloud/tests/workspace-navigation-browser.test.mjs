@@ -229,6 +229,65 @@ test("workspace navigation keeps the selected scope and record creation visible"
   } finally { await browser.close(); }
 });
 
+test("Back and Forward restore Cloud workspace panels after an auth-link entry", {
+  skip: !process.env.PLAYWRIGHT_MODULE || !process.env.CHROMIUM_PATH,
+  timeout: 45000,
+}, async () => {
+  const { chromium } = await import(pathToFileURL(process.env.PLAYWRIGHT_MODULE));
+  const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_PATH, args: ["--no-sandbox"] });
+  try {
+    for (const [mode, width, theme, locale] of [
+      ["login", 1440, "graphite", "en"],
+      ["registration", 390, "light", "ru"],
+    ]) {
+      const page = await browser.newPage({ viewport: { width, height: 900 } });
+      try {
+        await page.route("**/*", async route => {
+          const url = new URL(route.request().url());
+          if (url.origin !== origin) return route.abort();
+          await fulfillWorkspaceAsset(route, url);
+        });
+        await page.goto(`${origin}/?auth=${mode}`);
+        await page.evaluate(async ({ mode, theme, locale }) => {
+          document.documentElement.classList.remove("app-booting");
+          document.documentElement.dataset.theme = theme;
+          window.SelectiveRemoteI18n.setLocale(locale);
+          const { initializePortalNavigation } = await import("/app.js");
+          const nav = initializePortalNavigation({
+            showAuthMode(value) {
+              if (value !== mode) throw new Error("unexpected_auth_mode");
+            },
+          });
+          nav.sessionChanged({ id: "synthetic-fixture", username: "synthetic" });
+        }, { mode, theme, locale });
+
+        const menu = width > 880 ? ".workspace-sidebar" : ".workspace-mobile-nav";
+        const personalLink = page.locator(`${menu} [data-workspace-target="local-vault"]`);
+        const teamLink = page.locator(`${menu} [data-workspace-target="team-vault"]`);
+        const personalPanel = page.locator("#local-vault");
+        const teamPanel = page.locator("#team-vault");
+
+        await personalLink.click();
+        await teamLink.click();
+        assert.equal(new URL(page.url()).pathname, "/app/teams", mode);
+        assert.equal(await teamPanel.isVisible(), true, mode);
+
+        await page.goBack();
+        assert.equal(new URL(page.url()).pathname, "/app/personal-vault", mode);
+        assert.equal(await personalPanel.isVisible(), true, `Back restores Personal Vault after ${mode}`);
+        assert.equal(await teamPanel.isHidden(), true, mode);
+        assert.equal(await personalLink.getAttribute("aria-current"), "page", mode);
+
+        await page.goForward();
+        assert.equal(new URL(page.url()).pathname, "/app/teams", mode);
+        assert.equal(await teamPanel.isVisible(), true, `Forward restores Teams after ${mode}`);
+        assert.equal(await personalPanel.isHidden(), true, mode);
+        assert.equal(await teamLink.getAttribute("aria-current"), "page", mode);
+      } finally { await page.close(); }
+    }
+  } finally { await browser.close(); }
+});
+
 test("Personal Vault opens a Cloud copy only after explicit recovery in the signed-in workspace", {
   skip: !process.env.PLAYWRIGHT_MODULE || !process.env.CHROMIUM_PATH,
   timeout: 45000,
