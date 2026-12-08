@@ -257,6 +257,13 @@ test("workspace navigation keeps the selected scope and record creation visible"
         assert.equal(composingEnterAccepted, true, "Enter is reserved for composing text");
         assert.equal(await commandDialog.isVisible(), true);
         await search.press("Escape");
+        if (await commandDialog.isVisible()) {
+          // Search inputs can consume the first Escape to clear their text.
+          assert.equal(await search.inputValue(), "");
+          assert.equal(new URL(page.url()).pathname, "/app/teams");
+          assert.equal(await page.evaluate(() => history.length), historyLength);
+          await search.press("Escape");
+        }
         assert.equal(await commandDialog.isHidden(), true);
         assert.equal(new URL(page.url()).pathname, "/app/teams");
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), true);
