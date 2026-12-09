@@ -491,8 +491,12 @@ final class AppModel: NSObject, ObservableObject {
     @Published private(set) var sshTunnels: [UUID: SSHTunnelSummary] = [:]
     @Published private(set) var sshTunnelLastErrors: [UUID: String] = [:]
 
+    var updatePreventsClosingSettings: Bool {
+        isDownloadingUpdate || updateDownloadStage == .installing
+    }
+
     var isUpdateOperationInProgress: Bool {
-        isCheckingForUpdates || isDownloadingUpdate || updateDownloadStage == .installing
+        isCheckingForUpdates || updatePreventsClosingSettings
     }
     @Published private(set) var sshTunnelReconnectProgress: [UUID: SmartReconnectProgress] = [:]
     @Published private(set) var rdpReconnectProgress: [UUID: SmartReconnectProgress] = [:]

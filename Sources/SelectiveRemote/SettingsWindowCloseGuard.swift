@@ -9,68 +9,78 @@ struct SettingsWindowCloseGuard: NSViewRepresentable {
         Coordinator()
     }
 
-    func makeNSView(context: Context) -> NSView {
-        NSView(frame: .zero)
+    func makeNSView(context: Context) -> WindowView {
+        let view = WindowView(frame: .zero)
+        view.coordinator = context.coordinator
+        return view
     }
 
-    func updateNSView(_ nsView: NSView, context: Context) {
-        context.coordinator.update(
-            window: nsView.window,
-            preventsClosing: preventsClosing
-        )
-        if nsView.window == nil {
-            DispatchQueue.main.async { [weak nsView, weak coordinator = context.coordinator] in
-                guard let nsView, let coordinator else { return }
-                coordinator.update(
-                    window: nsView.window,
-                    preventsClosing: preventsClosing
-                )
+    func updateNSView(_ nsView: WindowView, context: Context) {
+        nsView.preventsClosing = preventsClosing
+    }
+
+    static func dismantleNSView(_ nsView: WindowView, coordinator: Coordinator) {
+        nsView.coordinator = nil
+        coordinator.restore()
+    }
+
+    final class WindowView: NSView {
+        weak var coordinator: Coordinator?
+        var preventsClosing = false {
+            didSet { coordinator?.update(window: window, preventsClosing: preventsClosing) }
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            let center = NotificationCenter.default
+            center.removeObserver(self, name: NSWindow.didBecomeKeyNotification, object: nil)
+            if let window {
+                enableResizing(in: window)
+                center.addObserver(self, selector: #selector(windowBecameKey(_:)),
+                                   name: NSWindow.didBecomeKeyNotification, object: window)
+            }
+            coordinator?.update(window: window, preventsClosing: preventsClosing)
+        }
+
+        @objc private func windowBecameKey(_ notification: Notification) {
+            // Settings can reapply its fixed style as SwiftUI first presents the window.
+            DispatchQueue.main.async { [weak self, weak window = notification.object as? NSWindow] in
+                guard let self, let window, self.window === window else { return }
+                self.enableResizing(in: window)
+                self.coordinator?.update(window: window, preventsClosing: self.preventsClosing)
             }
         }
-    }
 
-    static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
-        coordinator.restore()
+        private func enableResizing(in window: NSWindow) {
+            if !window.styleMask.contains(.resizable) { window.styleMask.insert(.resizable) }
+        }
     }
 
     @MainActor
     final class Coordinator {
-        private weak var window: NSWindow?
-        private var originallyClosable = true
-        private var capturedWindow = false
+        private weak var blockedWindow: NSWindow?
+        private var preserveDisabledButton = false
 
         func update(window: NSWindow?, preventsClosing: Bool) {
-            guard let window else { return }
-            if self.window !== window {
-                restore()
-                self.window = window
-                originallyClosable = window.styleMask.contains(.closable)
-                capturedWindow = true
-            }
+            if blockedWindow !== window || !preventsClosing { restore() }
+            guard preventsClosing, let window, window.styleMask.contains(.closable) else { return }
 
-            if preventsClosing {
-                window.styleMask.remove(.closable)
-                window.standardWindowButton(.closeButton)?.isEnabled = false
-            } else {
-                if originallyClosable {
-                    window.styleMask.insert(.closable)
-                }
-                window.standardWindowButton(.closeButton)?.isEnabled = originallyClosable
+            if blockedWindow == nil {
+                blockedWindow = window
+                // AppKit manages the parent button while a sheet is attached.
+                preserveDisabledButton = window.attachedSheet == nil
+                    && window.standardWindowButton(.closeButton)?.isEnabled == false
             }
+            window.styleMask.remove(.closable)
         }
 
         func restore() {
-            guard capturedWindow, let window else {
-                self.window = nil
-                capturedWindow = false
-                return
+            guard let window = blockedWindow else { return }
+            blockedWindow = nil
+            window.styleMask.insert(.closable)
+            if preserveDisabledButton {
+                window.standardWindowButton(.closeButton)?.isEnabled = false
             }
-            if originallyClosable {
-                window.styleMask.insert(.closable)
-            }
-            window.standardWindowButton(.closeButton)?.isEnabled = originallyClosable
-            self.window = nil
-            capturedWindow = false
         }
     }
 }

@@ -1,3 +1,4 @@
+import AppKit
 import CryptoKit
 import Foundation
 import Testing
@@ -10,6 +11,108 @@ struct UpdateExperienceTests {
             .deletingLastPathComponent()
             .deletingLastPathComponent()
         return try String(contentsOf: root.appendingPathComponent(relativePath), encoding: .utf8)
+    }
+
+    @Test @MainActor func settingsCloseGuardRestoresOnlyItsOwnChanges() throws {
+        _ = NSApplication.shared
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 100),
+                              styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        let coordinator = SettingsWindowCloseGuard.Coordinator()
+        for enabled in [true, false] {
+            let closeButton = try #require(window.standardWindowButton(.closeButton))
+            closeButton.isEnabled = enabled
+            coordinator.update(window: window, preventsClosing: false)
+            #expect(closeButton.isEnabled == enabled)
+            coordinator.update(window: window, preventsClosing: true)
+            coordinator.update(window: window, preventsClosing: true)
+            #expect(!window.styleMask.contains(.closable))
+            coordinator.update(window: window, preventsClosing: false)
+            #expect(window.styleMask.contains(.closable))
+            #expect(window.standardWindowButton(.closeButton)?.isEnabled == enabled)
+        }
+        window.styleMask.remove(.closable)
+        coordinator.update(window: window, preventsClosing: true)
+        coordinator.restore()
+        #expect(!window.styleMask.contains(.closable))
+    }
+
+    @Test @MainActor func settingsCloseGuardFollowsTheAttachedWindow() async {
+        func finishPendingMainQueueWork() async {
+            await withCheckedContinuation { continuation in
+                DispatchQueue.main.async { continuation.resume() }
+            }
+        }
+
+        _ = NSApplication.shared
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 100),
+                              styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        window.standardWindowButton(.closeButton)?.isEnabled = false
+        let view = SettingsWindowCloseGuard.WindowView(frame: .zero)
+        let coordinator = SettingsWindowCloseGuard.Coordinator()
+        view.coordinator = coordinator
+        view.preventsClosing = true
+        #expect(!window.styleMask.contains(.resizable))
+        window.contentView?.addSubview(view)
+        #expect(window.styleMask.contains(.resizable))
+        #expect(!window.styleMask.contains(.closable))
+
+        let center = NotificationCenter.default
+        window.styleMask.remove(.resizable)
+        window.styleMask.insert(.closable)
+        window.standardWindowButton(.closeButton)?.isEnabled = true
+        center.post(name: NSWindow.didBecomeKeyNotification, object: window)
+        // SwiftUI can reset both flags before first presentation finishes.
+        window.styleMask.remove(.resizable)
+        window.styleMask.insert(.closable)
+        await finishPendingMainQueueWork()
+        #expect(window.styleMask.contains(.resizable))
+        #expect(!window.styleMask.contains(.closable))
+
+        view.preventsClosing = false
+        #expect(window.styleMask.contains([.resizable, .closable]))
+        #expect(window.standardWindowButton(.closeButton)?.isEnabled == false)
+
+        view.preventsClosing = true
+        center.post(name: NSWindow.didBecomeKeyNotification, object: window)
+        view.removeFromSuperview()
+        #expect(window.styleMask.contains([.resizable, .closable]))
+
+        let otherWindow = NSWindow(contentRect: window.frame, styleMask: [.titled, .closable],
+                                   backing: .buffered, defer: false)
+        view.preventsClosing = false
+        #expect(!otherWindow.styleMask.contains(.resizable))
+        otherWindow.contentView?.addSubview(view)
+        #expect(otherWindow.styleMask.contains([.resizable, .closable]))
+
+        window.styleMask.remove(.resizable)
+        otherWindow.styleMask.remove(.resizable)
+        center.post(name: NSWindow.didBecomeKeyNotification, object: window)
+        await finishPendingMainQueueWork()
+        #expect(!window.styleMask.contains(.resizable))
+        #expect(!otherWindow.styleMask.contains(.resizable))
+
+        center.post(name: NSWindow.didBecomeKeyNotification, object: otherWindow)
+        await finishPendingMainQueueWork()
+        #expect(otherWindow.styleMask.contains([.resizable, .closable]))
+        #expect(!window.styleMask.contains(.resizable))
+    }
+
+    @Test @MainActor func settingsCloseGuardRespectsNativeSheetState() {
+        _ = NSApplication.shared
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 100),
+                              styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        let sheet = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 100, height: 80),
+                             styleMask: [.titled], backing: .buffered, defer: false)
+        window.beginSheet(sheet)
+        let coordinator = SettingsWindowCloseGuard.Coordinator()
+        coordinator.update(window: window, preventsClosing: false)
+        #expect(window.standardWindowButton(.closeButton)?.isEnabled == false)
+        coordinator.update(window: window, preventsClosing: true)
+        coordinator.restore()
+        #expect(window.attachedSheet === sheet)
+        #expect(window.standardWindowButton(.closeButton)?.isEnabled == false)
+        window.endSheet(sheet)
+        #expect(window.standardWindowButton(.closeButton)?.isEnabled == true)
     }
 
     @Test func notificationPolicyNotifiesForANewVersion() {
@@ -80,7 +183,7 @@ struct UpdateExperienceTests {
         #expect(view.contains("Использовать системный каталог"))
         #expect(model.contains("retention: downloadedUpdateUsesCustomDestination"))
         #expect(installationScript.contains("if [ \"$CLEANUP_DMG\" = \"1\" ]; then"))
-        #expect(app.contains("preventsClosing: model.isUpdateOperationInProgress"))
+        #expect(app.contains("preventsClosing: model.updatePreventsClosingSettings"))
         for key in [
             "Автоматически загружать найденные обновления",
             "Место автоматической загрузки",
