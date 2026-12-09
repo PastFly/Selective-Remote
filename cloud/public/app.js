@@ -1021,6 +1021,7 @@ export async function initializeLocalVault({
   const conflictForm = documentValue.querySelector("#local-vault-conflicts-form");
   const conflictList = documentValue.querySelector("#local-vault-conflicts-list");
   const hostDetail = documentValue.querySelector("#host-detail-dialog");
+  const hostDetailEyebrow = documentValue.querySelector("#host-detail-eyebrow");
   const hostDetailTitle = documentValue.querySelector("#host-detail-title");
   const hostDetailAddress = documentValue.querySelector("#host-detail-address");
   const hostDetailModified = documentValue.querySelector("#host-detail-modified");
@@ -1446,6 +1447,7 @@ export async function initializeLocalVault({
         recentRecordIDs.unshift(record.id);
         recentRecordIDs.splice(24);
         if (record.type === "host") {
+          setText(hostDetailEyebrow, "HOST · PERSONAL VAULT");
           setText(hostDetailTitle, String(record.data.title ?? "Host"));
           setText(hostDetailAddress, String(record.data.address ?? "—"));
           setText(hostDetailModified, formatVaultTimestamp(record.modifiedAt));
@@ -2016,6 +2018,7 @@ export function initializeTeamWorkspace({
   const hostSearch = documentValue.querySelector("#team-host-search");
   const hostFolderFilter = documentValue.querySelector("#team-host-folder-filter");
   const hostDetail = documentValue.querySelector("#host-detail-dialog");
+  const hostDetailEyebrow = documentValue.querySelector("#host-detail-eyebrow");
   const hostDetailTitle = documentValue.querySelector("#host-detail-title");
   const hostDetailAddress = documentValue.querySelector("#host-detail-address");
   const hostDetailProtocol = documentValue.querySelector("#host-detail-protocol");
@@ -2635,6 +2638,7 @@ export function initializeTeamWorkspace({
           const organization = teamHostOrganizationValues(record);
           const credentials = hostCredentials(record.id);
           detailedHostID = record.id;
+          setText(hostDetailEyebrow, "HOST · TEAM VAULT");
           setText(hostDetailTitle, String(record.data.title ?? "Host"));
           setText(hostDetailAddress, String(record.data.address ?? "—"));
           setText(hostDetailModified, formatVaultTimestamp(record.modifiedAt));
