@@ -18,6 +18,13 @@ export function createTeamVaultController({ scope }) {
  const bucket=window.qaData[scope.vaultID] ??= [];
  return {document:()=>({records:structuredClone(bucket)}),lock(){},
  async syncState(){return {keyGeneration:1};},
+ async applyBatch(operations) {
+   for (const operation of operations) {
+     if (operation.op==='upsert') await this.upsert(operation.record);
+     else if (operation.op==='delete') await this.delete(operation.id);
+     else throw Error('unexpected test operation');
+   }
+ },
  async upsert({id=crypto.randomUUID(),type,data}) {const record={id,type,data,modifiedAt:new Date().toISOString()}; const i=bucket.findIndex(v=>v.id===id);if(i>=0)bucket[i]=record;else bucket.push(record);window.qaWrites++;return id;},
  async delete(id){const i=bucket.findIndex(v=>v.id===id);if(i>=0)bucket.splice(i,1);window.qaWrites++;}
  };
@@ -40,11 +47,16 @@ setup='''async () => {
  window.qaWrites=0;
  const s=(id,folder,title=id,body='printf hello')=>({id,type:'snippet',data:{title,body,folder},modifiedAt:'2026-09-01T00:00:00.000Z'});
  window.qaData={'vault-1':[s('root',''),s('parent','Prod'),s('a','Prod/Deploy','Deploy 10'),s('b','Prod/Deploy','Deploy 2','kubectl rollout'),s('c','Prod/Logs','Logs'),s('other','Production','Other')], 'vault-2':[s('second','OtherTeam','Isolated')]};
+ window.qaData['vault-1'].push({id:'team-host',type:'host',data:{title:'Team Host',address:'team.example.test'},modifiedAt:'2026-09-01T00:00:00.000Z'});
  window.qaRole='editor';
  const teams=()=>[{id:'team-1',membershipID:'member-1',name:'Demo Team',role:window.qaRole},{id:'team-2',membershipID:'member-2',name:'Other Team',role:window.qaRole}];
- const client={listDevices:async()=>[],listPendingTeamInvitations:async()=>[],listTeams:async()=>teams(), listTeamMembersPage:async()=>({members:[],total:0,nextCursor:null}),listSharedVaults:async(id)=>[{id:id==='team-1'?'vault-1':'vault-2',name:'Shared Commands',revision:1,keyGeneration:1,rotationRequired:false}],getTeamDeviceAdmissionPolicy:async()=>({automaticDeviceAdmission:true,editable:false}),listTeamInvitations:async()=>[]};
+ const identity={endpoint:'https://team-fixture.example.test',accountID:'demo-account',deviceID:'demo-device',sessionEpoch:'demo-session'};
+ const client={session:()=>({id:identity.accountID}),deviceID:()=>identity.deviceID,sessionGeneration:()=>identity.sessionEpoch,
+ publicationIdentity:()=>identity,accessClient:()=>({getContext:async()=>({formatState:'V1_ACTIVE'})}),
+ listDevices:async()=>[],listPendingTeamInvitations:async()=>[],listTeams:async()=>teams(), listTeamMembersPage:async()=>({members:[],total:0,nextCursor:null}),listSharedVaults:async(id)=>[{id:id==='team-1'?'vault-1':'vault-2',name:'Shared Commands',revision:1,keyGeneration:1,rotationRequired:false}],getTeamDeviceAdmissionPolicy:async()=>({automaticDeviceAdmission:true,editable:false}),listTeamInvitations:async()=>[]};
  const {initializeModernSelects}=await import('qa/modern-select.js');initializeModernSelects();
- const {initializeTeamWorkspace,finishPortalBootstrap}=await import('qa/app.js');
+ const {initializeLocalVault,initializeTeamWorkspace,finishPortalBootstrap}=await import('qa/app.js');
+ await initializeLocalVault();
  window.qa=initializeTeamWorkspace({documentValue:document,client,backgroundSyncIntervalMilliseconds:0,workspaceRefreshIntervalMilliseconds:0,setIntervalValue:()=>0,clearIntervalValue:()=>{}});
  document.querySelector('#cloud-workspace').hidden=false;
  document.querySelector('#team-vault').hidden=false;
@@ -65,6 +77,12 @@ with sync_playwright() as p:
  page.add_script_tag(content=(ROOT/'i18n.js').read_text())
  page.evaluate("document.dispatchEvent(new Event('DOMContentLoaded')); if(!crypto.randomUUID)crypto.randomUUID=()=>String(Math.random()).slice(2)")
  page.evaluate(setup)
+ page.evaluate("qa.setView('hosts','host')")
+ page.locator('#team-vault-records .resource-card-host h4').click()
+ host_dialog=page.locator('#host-detail-dialog:modal')
+ assert host_dialog.locator('.eyebrow').inner_text()=='HOST · TEAM VAULT'
+ host_dialog.locator('button[type="submit"]').click()
+ page.evaluate("qa.setView('hosts','snippet')")
  page.locator('#team-snippet-browser').wait_for(state='visible')
  assert page.locator('#team-vault-records article').count()==6
  assert page.locator('#team-vault-records article:visible').count()==6
@@ -138,5 +156,5 @@ with sync_playwright() as p:
  page.set_viewport_size({'width':390,'height':844})
  page.locator('#team-vault').screenshot(path=str(OUT/'mobile.png'))
  assert not errors, errors
- print(json.dumps({'status':'passed','checks':['nested folders','search/reveal/restore','collapse survives rerender','checkbox hitbox/card details','edit/move/extension preservation','new child/first snippet','folder descendants','empty results','section reset','team isolation/draft cleanup','viewer read-only navigation','three themes/mobile'],'writes':page.evaluate('qaWrites'),'errors':errors},ensure_ascii=False))
+ print(json.dumps({'status':'passed','checks':['shared Host dialog scope','nested folders','search/reveal/restore','collapse survives rerender','checkbox hitbox/card details','edit/move/extension preservation','new child/first snippet','folder descendants','empty results','section reset','team isolation/draft cleanup','viewer read-only navigation','three themes/mobile'],'writes':page.evaluate('qaWrites'),'errors':errors},ensure_ascii=False))
  browser.close()
