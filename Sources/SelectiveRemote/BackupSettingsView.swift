@@ -3,6 +3,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct BackupSettingsView: View {
+    @Environment(\.locale) private var locale
     @ObservedObject var model: AppModel
     @State private var showsExport = false
     @State private var importRequest: BackupImportRequest?
@@ -67,6 +68,7 @@ struct BackupSettingsView: View {
                 showsExport = false
                 message = result
             }
+            .environment(\.locale, locale)
         }
         .sheet(item: $importRequest) { request in
             BackupImportSheet(request: request) { result in
@@ -117,8 +119,14 @@ private struct BackupExportSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Label("Зашифрованная резервная копия", systemImage: "lock.doc.fill")
-                .font(.title2.bold())
+            HStack {
+                Label("Зашифрованная резервная копия", systemImage: "lock.doc.fill")
+                    .font(.title2.bold())
+                Spacer()
+                Button("Отмена", systemImage: "xmark.circle") { dismiss() }
+                    .keyboardShortcut("w", modifiers: .command)
+                    .disabled(busy)
+            }
             Text("Придумайте отдельный пароль длиной не менее 12 символов. Он потребуется на другом Mac и не сохраняется в Keychain.")
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -150,8 +158,6 @@ private struct BackupExportSheet: View {
             }
 
             HStack {
-                Button("Отмена") { dismiss() }
-                    .disabled(busy)
                 Spacer()
                 if busy { ProgressView().controlSize(.small) }
                 Button("Создать архив…", systemImage: "archivebox") {
@@ -162,7 +168,8 @@ private struct BackupExportSheet: View {
             }
         }
         .padding(22)
-        .frame(width: 590)
+        .frame(minWidth: 500, idealWidth: 590, maxWidth: .infinity)
+        .interactiveDismissDisabled(busy)
     }
 
     @ViewBuilder

@@ -18,14 +18,27 @@ struct TerminalUX0250Tests {
         )
     }
 
-    @Test("Update check from Settings stays inline and keeps close guard")
+    @Test("The native Settings scene resizes above its content minimum")
+    func settingsSceneSupportsResizing() throws {
+        let app = try source("Sources/SelectiveRemote/SelectiveRemoteApp.swift")
+        let start = try #require(app.range(of: "\n        Settings {\n"))
+        let nextScene = try #require(app.range(of: "\n        MenuBarExtra {", range: start.upperBound..<app.endIndex))
+        let settings = app[start.upperBound..<nextScene.lowerBound]
+        let endOfContent = try #require(settings.range(of: "\n        }\n", options: .backwards))
+        let modifiers = settings[endOfContent.upperBound...]
+        #expect(modifiers.contains(".windowResizability(.contentMinSize)"))
+    }
+
+    @Test("Checking metadata stays inline and leaves Settings closable")
     func settingsUpdateCheckDoesNotPublishMainWindowAlert() throws {
         let app = try source("Sources/SelectiveRemote/SelectiveRemoteApp.swift")
         let model = try source("Sources/SelectiveRemote/AppModel.swift")
         let view = try source("Sources/SelectiveRemote/UpdateExperienceView.swift")
         let guardSource = try source("Sources/SelectiveRemote/SettingsWindowCloseGuard.swift")
 
-        #expect(app.contains("preventsClosing: model.isUpdateOperationInProgress"))
+        #expect(app.contains("preventsClosing: model.updatePreventsClosingSettings"))
+        #expect(model.contains("isCheckingForUpdates || updatePreventsClosingSettings"))
+        #expect(model.contains("isDownloadingUpdate || updateDownloadStage == .installing"))
         #expect(model.contains("func checkForUpdatesFromSettings()"))
         #expect(model.contains("checkForUpdates(announcesUpToDate: false)"))
         #expect(view.contains("model.checkForUpdatesFromSettings()"))

@@ -423,13 +423,14 @@ struct SelectiveRemoteApp: App {
                 .toggleStyle(SelectiveRemoteCheckboxToggleStyle())
                 .background(
                     SettingsWindowCloseGuard(
-                        preventsClosing: model.isUpdateOperationInProgress
+                        preventsClosing: model.updatePreventsClosingSettings
                     )
                 )
             }
                 .environmentObject(language)
                 .environment(\.locale, language.locale)
         }
+        .windowResizability(.contentMinSize)
 
         MenuBarExtra {
             if appLock.isLocked {

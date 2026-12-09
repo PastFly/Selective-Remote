@@ -217,7 +217,9 @@ struct SelectiveRemoteCloudSignInView: View {
             .navigationTitle(UpdateLocalization.text(ru: "Вход", en: "Sign In"))
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(UpdateLocalization.text(ru: "Отмена", en: "Cancel"), action: onCancel)
+                    Button(UpdateLocalization.text(ru: "Отмена", en: "Cancel"), systemImage: "xmark.circle", action: onCancel)
+                        .labelStyle(.titleAndIcon)
+                        .keyboardShortcut("w", modifiers: .command)
                         .disabled(isSigningIn)
                 }
                 ToolbarItem(placement: .confirmationAction) {
@@ -227,7 +229,7 @@ struct SelectiveRemoteCloudSignInView: View {
                 }
             }
         }
-        .frame(width: 540, height: 470)
+        .frame(minWidth: 500, idealWidth: 540, maxWidth: .infinity, minHeight: 390, idealHeight: 470, maxHeight: .infinity)
     }
 
     private var canSubmit: Bool {
