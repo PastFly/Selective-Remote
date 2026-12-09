@@ -55,9 +55,10 @@ setup='''async () => {
  publicationIdentity:()=>identity,accessClient:()=>({getContext:async()=>({formatState:'V1_ACTIVE'})}),
  listDevices:async()=>[],listPendingTeamInvitations:async()=>[],listTeams:async()=>teams(), listTeamMembersPage:async()=>({members:[],total:0,nextCursor:null}),listSharedVaults:async(id)=>[{id:id==='team-1'?'vault-1':'vault-2',name:'Shared Commands',revision:1,keyGeneration:1,rotationRequired:false}],getTeamDeviceAdmissionPolicy:async()=>({automaticDeviceAdmission:true,editable:false}),listTeamInvitations:async()=>[]};
  const {initializeModernSelects}=await import('qa/modern-select.js');initializeModernSelects();
- const {initializeLocalVault,initializeTeamWorkspace,finishPortalBootstrap}=await import('qa/app.js');
- await initializeLocalVault();
+ const {initializeLocalVault,initializeTeamWorkspace,initializePortalNavigation,finishPortalBootstrap}=await import('qa/app.js');
+ const personal=await initializeLocalVault();
  window.qa=initializeTeamWorkspace({documentValue:document,client,backgroundSyncIntervalMilliseconds:0,workspaceRefreshIntervalMilliseconds:0,setIntervalValue:()=>0,clearIntervalValue:()=>{}});
+ initializePortalNavigation({vaultUI:personal,teamUI:qa}).sessionChanged({id:identity.accountID});
  document.querySelector('#cloud-workspace').hidden=false;
  document.querySelector('#team-vault').hidden=false;
  document.body.dataset.portalView='workspace';
@@ -71,7 +72,9 @@ with sync_playwright() as p:
  page=browser.new_page(viewport={'width':1440,'height':1100},locale='ru-RU')
  errors=[]; page.on('pageerror',lambda e:errors.append(str(e)))
  page.set_default_timeout(8000)
- page.set_content(html)
+ page.route("**/*",lambda route:route.fulfill(content_type="text/html",body=html)
+            if route.request.url=="https://team-fixture.example.test/app/teams" else route.abort())
+ page.goto("https://team-fixture.example.test/app/teams")
  page.add_style_tag(content=(ROOT/'styles.css').read_text())
  page.add_script_tag(type='importmap',content=json.dumps({'imports':mapping}))
  page.add_script_tag(content=(ROOT/'i18n.js').read_text())
@@ -141,6 +144,24 @@ with sync_playwright() as p:
  page.locator('#team-snippet-browser').wait_for(state='visible')
  assert page.locator('#team-snippet-create').is_disabled()
  assert page.locator('#team-snippet-group-create').is_disabled()
+ # Use the normal locale switch with Personal Vault locked while Team stays available.
+ team_select=page.locator('#team-select')
+ team_picker=team_select.locator('..').locator('.modern-select-trigger')
+ team_summary=page.locator('#team-role')
+ for language,role in [('en','Viewer'),('ru','Просмотр')]:
+  page.locator(f'[data-locale-switch="workspace"] button[data-locale="{language}"]').click()
+  expected=f'Demo Team · {role}'
+  actual=team_select.locator('option:checked').text_content()
+  assert actual==expected, (language,actual,expected,errors)
+  assert team_picker.inner_text().strip()==expected
+  assert team_summary.inner_text()==expected
+  expected_options=[expected,f'Other Team · {role}']
+  assert team_select.locator('option').all_text_contents()==expected_options
+  team_picker.click()
+  team_options=page.locator('#'+team_picker.get_attribute('aria-controls'))
+  for name in expected_options:
+   assert team_options.get_by_role('option',name=name,exact=True).is_visible()
+  page.keyboard.press('Escape')
  assert page.locator('#team-vault-records .record-edit').first.is_disabled()
  assert page.locator('#team-vault-records .vault-folder-heading').first.is_enabled()
  page.locator('#team-vault-records .vault-folder-heading').first.click()
@@ -156,5 +177,5 @@ with sync_playwright() as p:
  page.set_viewport_size({'width':390,'height':844})
  page.locator('#team-vault').screenshot(path=str(OUT/'mobile.png'))
  assert not errors, errors
- print(json.dumps({'status':'passed','checks':['shared Host dialog scope','nested folders','search/reveal/restore','collapse survives rerender','checkbox hitbox/card details','edit/move/extension preservation','new child/first snippet','folder descendants','empty results','section reset','team isolation/draft cleanup','viewer read-only navigation','three themes/mobile'],'writes':page.evaluate('qaWrites'),'errors':errors},ensure_ascii=False))
+ print(json.dumps({'status':'passed','checks':['shared Host dialog scope','nested folders','search/reveal/restore','collapse survives rerender','checkbox hitbox/card details','edit/move/extension preservation','new child/first snippet','folder descendants','empty results','section reset','team isolation/draft cleanup','viewer role RU/EN with locked Personal Vault','viewer read-only navigation','three themes/mobile'],'writes':page.evaluate('qaWrites'),'errors':errors},ensure_ascii=False))
  browser.close()

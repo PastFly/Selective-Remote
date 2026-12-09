@@ -177,7 +177,8 @@ func secondarySelectorValueCatalogIsComplete() throws {
 func teamAndTransportValuesFollowRuntimeLanguage() throws {
     #expect(SelectiveRemoteCloudTeamRole.owner.displayRoleTitle(english: false) == "Владелец")
     #expect(SelectiveRemoteCloudTeamRole.owner.displayRoleTitle(english: true) == "Owner")
-    #expect(SelectiveRemoteCloudTeamRole.viewer.displayRoleTitle(english: false) == "Наблюдатель")
+    #expect(SelectiveRemoteCloudTeamRole.viewer.displayRoleTitle(english: false) == "Просмотр")
+    #expect(SelectiveRemoteCloudTeamRole.viewer.displayRoleTitle(english: true) == "Viewer")
     #expect(SerialParity.none.localizedTitle(english: false) == "Нет")
     #expect(SerialParity.none.localizedTitle(english: true) == "None")
     #expect(SerialFlowControl.none.localizedTitle(english: true) == "None")
