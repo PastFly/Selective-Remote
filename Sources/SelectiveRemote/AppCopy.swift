@@ -14,7 +14,7 @@ enum AppCopy {
         "cloud.team.role.owner": ("Владелец", "Owner"),
         "cloud.team.role.admin": ("Администратор", "Admin"),
         "cloud.team.role.editor": ("Редактор", "Editor"),
-        "cloud.team.role.viewer": ("Наблюдатель", "Viewer"),
+        "cloud.team.role.viewer": ("Просмотр", "Viewer"),
         "cloud.vault.recordType.host": ("Host", "Host"),
         "cloud.vault.recordType.credential": ("Учётные данные", "Credential"),
         "cloud.vault.recordType.snippet": ("Snippet", "Snippet"),
