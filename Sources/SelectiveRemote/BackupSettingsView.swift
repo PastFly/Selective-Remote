@@ -119,14 +119,8 @@ private struct BackupExportSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            HStack {
-                Label("Зашифрованная резервная копия", systemImage: "lock.doc.fill")
-                    .font(.title2.bold())
-                Spacer()
-                Button("Отмена", systemImage: "xmark.circle") { dismiss() }
-                    .keyboardShortcut("w", modifiers: .command)
-                    .disabled(busy)
-            }
+            Label("Зашифрованная резервная копия", systemImage: "lock.doc.fill")
+                .font(.title2.bold())
             Text("Придумайте отдельный пароль длиной не менее 12 символов. Он потребуется на другом Mac и не сохраняется в Keychain.")
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -158,6 +152,9 @@ private struct BackupExportSheet: View {
             }
 
             HStack {
+                Button("Отмена", systemImage: "xmark.circle") { dismiss() }
+                    .keyboardShortcut("w", modifiers: .command)
+                    .disabled(busy)
                 Spacer()
                 if busy { ProgressView().controlSize(.small) }
                 Button("Создать архив…", systemImage: "archivebox") {
