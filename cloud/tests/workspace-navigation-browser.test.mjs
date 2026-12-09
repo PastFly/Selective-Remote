@@ -149,7 +149,10 @@ test("workspace navigation keeps the selected scope and record creation visible"
         if (screenshotDir) await page.screenshot({ path: join(screenshotDir, `editor-${width}-${locale}-${theme}.png`) });
         await editor.locator("#local-record-save").click();
         await editor.waitFor({ state: "hidden" });
-        await personal.getByText("TEST-ONLY-CODEX-UX", { exact: true }).first().waitFor();
+        await personal.getByText("TEST-ONLY-CODEX-UX", { exact: true }).first().click();
+        const hostDialog = page.locator("#host-detail-dialog");
+        assert.equal(await hostDialog.locator(".eyebrow").innerText(), "HOST · PERSONAL VAULT");
+        await hostDialog.locator('button[type="submit"]').click();
 
         await personal.locator('#personal-vault-filters [data-record-filter="all"]').click();
         await create.click();
@@ -199,6 +202,7 @@ test("workspace navigation keeps the selected scope and record creation visible"
         assert.equal(new URL(page.url()).pathname, "/app/team-credentials");
         assert.equal(await personalNav.getAttribute("aria-current"), null);
         assert.equal(await page.locator("#team-record-create").isVisible(), true);
+        assert.equal(await team.locator('label[for="team-select"]').innerText(), locale === "ru" ? "Команда" : "Team");
 
         await page.locator('#team-resource-navigation [data-workspace-target="local-vault"]').click();
         assert.equal(new URL(page.url()).pathname, "/app/credentials");

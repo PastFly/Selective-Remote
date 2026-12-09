@@ -245,6 +245,7 @@
     "Создать папку": "Create folder",
     "Название папки": "Folder name",
     "Например, Работа/Production": "For example, Work/Production",
+    "Команда": "Team",
     "Командные": "Team",
     "Личные": "Personal",
     "Командные хосты": "Team hosts",
