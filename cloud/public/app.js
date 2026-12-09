@@ -6781,7 +6781,7 @@ export function initializePortalNavigation({
   documentValue.addEventListener("selective-remote:locale-changed", () => {
     updateSyncState();
     notificationCenter.render();
-    vaultUI?.render?.();
+    if (vaultUI?.state === "unlocked") vaultUI.render();
     teamUI?.renderLocaleSensitive?.();
     refreshVaultSynchronizationLocale();
     if (commandDialog?.open) renderCommands();
