@@ -145,6 +145,19 @@ test("workspace navigation keeps the selected scope and record creation visible"
         const personalNav = page.locator(`${menu} [data-workspace-target="local-vault"]`);
         const teamNav = page.locator(`${menu} [data-workspace-target="team-vault"]`);
         assert.match(await overviewCreate.innerText(), locale === "ru" ? /личную/u : /personal/iu);
+        if (width <= 560) {
+          const layout = await overviewCreate.evaluate(button => {
+            const { left, right } = button.getBoundingClientRect();
+            const toolbar = button.parentElement.getBoundingClientRect();
+            const search = document.querySelector("#workspace-command-open").getBoundingClientRect();
+            return { left, right, toolbarLeft: toolbar.left, toolbarRight: toolbar.right,
+              searchRight: search.right, labelFits: button.scrollWidth <= button.clientWidth + 1 };
+          });
+          assert.ok(layout.left >= layout.toolbarLeft - 1 && layout.right <= layout.toolbarRight + 1,
+            `the create button must fit the toolbar at ${width}px (${locale}): ${JSON.stringify(layout)}`);
+          assert.ok(layout.searchRight <= layout.left + 1 && layout.labelFits,
+            `the search button and full create label must fit side by side at ${width}px (${locale})`);
+        }
         if (theme === "light") await checkButtonContrast(overviewCreate, contrastFailures, width);
         await overviewCreate.click();
         assert.equal(new URL(page.url()).pathname, "/app/personal-vault");
