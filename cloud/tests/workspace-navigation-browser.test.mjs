@@ -21,12 +21,52 @@ async function fulfillWorkspaceAsset(route, url) {
   return route.fulfill({ contentType: type, body });
 }
 
+// Resolve translucent foregrounds, backgrounds and group opacity in the browser's sRGB canvas.
+async function checkButtonContrast(buttons, failures, width) {
+  assert.ok(await buttons.count() > 0, "expected visible controls to measure");
+  const results = await buttons.evaluateAll(controls => Promise.all(controls.map(async button => {
+    const transitions = button.getAnimations().filter(animation => animation instanceof CSSTransition);
+    await Promise.all(transitions.map(animation => animation.finished));
+    const context = new OffscreenCanvas(2, 1).getContext("2d", { willReadFrequently: true });
+    context.fillStyle = getComputedStyle(button).color;
+    context.fillRect(0, 0, 1, 1); // Text sample; the adjacent pixel has only the background.
+    for (let node = button; node; node = node.parentElement) {
+      const style = getComputedStyle(node);
+      if (style.backgroundImage !== "none" && context.getImageData(1, 0, 1, 1).data[3] !== 255) {
+        throw new Error("Expected a flat background behind " + button.textContent);
+      }
+      context.globalCompositeOperation = "destination-over";
+      context.fillStyle = style.backgroundColor;
+      context.fillRect(0, 0, 2, 1);
+      context.globalCompositeOperation = "destination-in";
+      context.fillStyle = "rgba(0,0,0," + style.opacity + ")";
+      context.fillRect(0, 0, 2, 1);
+    }
+    const pixels = context.getImageData(0, 0, 2, 1).data;
+    if (pixels[7] !== 255) throw new Error("Unresolved background behind " + button.textContent);
+    const luminance = offset => {
+      const [r, g, b] = Array.from(pixels.slice(offset, offset + 3), value => {
+        const s = value / 255;
+        return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+      });
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    };
+    const text = luminance(0), background = luminance(4);
+    return { label: button.innerText, active: button.classList.contains("active"),
+      ratio: (Math.max(text, background) + 0.05) / (Math.min(text, background) + 0.05) };
+  })));
+  for (const { label, active, ratio } of results) {
+    if (ratio < 4.5) failures.push(`${width}px ${label} (active=${active}): ${ratio.toFixed(2)}:1`);
+  }
+}
+
 test("workspace navigation keeps the selected scope and record creation visible", {
   skip: !process.env.PLAYWRIGHT_MODULE || !process.env.CHROMIUM_PATH,
   timeout: 60000,
 }, async () => {
   const { chromium } = await import(pathToFileURL(process.env.PLAYWRIGHT_MODULE));
   const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_PATH, args: ["--no-sandbox"] });
+  const contrastFailures = [];
   const screenshotDir = process.env.SR_UX_SCREENSHOTS_DIR;
   if (screenshotDir) await mkdir(screenshotDir, { recursive: true });
 
@@ -44,12 +84,18 @@ test("workspace navigation keeps the selected scope and record creation visible"
           if (url.origin !== origin) return route.abort();
           await fulfillWorkspaceAsset(route, url);
         });
+        await page.context().addCookies([{ name: "sr_theme", value: theme, url: origin }]);
         await page.goto(origin);
-        await page.evaluate(async ({ theme, locale }) => {
+        await page.evaluate(locale => {
           document.documentElement.classList.remove("app-booting");
-          document.documentElement.dataset.theme = theme;
           window.SelectiveRemoteI18n.setLocale(locale);
-          const { initializeLocalVault, initializePortalNavigation } = await import("/app.js");
+        }, locale);
+        assert.equal(await page.locator("html").getAttribute("data-theme"), theme);
+        if (theme === "light") {
+          await checkButtonContrast(page.locator('.access-actions [data-open-auth="registration"]:visible'), contrastFailures, width);
+        }
+        await page.evaluate(async () => {
+          const { initializeLocalVault, initializePortalNavigation, initializeTeamWorkspace } = await import("/app.js");
           const { initializeModernSelects } = await import("/modern-select.js");
           const vault = await initializeLocalVault();
           const records = [];
@@ -65,11 +111,12 @@ test("workspace navigation keeps the selected scope and record creation visible"
               else records[index] = record;
             },
           });
+          const teamWorkspace = initializeTeamWorkspace({ client: { session: () => null } });
           const nav = initializePortalNavigation({
             vaultUI: vault,
             teamUI: { setView: (view, filter) => {
               const team = document.querySelector("#team-vault");
-              team.dataset.teamView = view;
+              teamWorkspace.setView(view, filter);
               document.querySelector("#team-selected").hidden = false;
               document.querySelector("#team-vault-workspace").hidden = view !== "hosts";
               document.querySelector("#team-record-create").hidden = view !== "hosts";
@@ -83,7 +130,7 @@ test("workspace navigation keeps the selected scope and record creation visible"
           await vault.restoreModeFromLocalStatus();
           vault.render();
           initializeModernSelects();
-        }, { theme, locale });
+        });
 
         const overviewCreate = page.locator("#workspace-create");
         const personal = page.locator("#local-vault");
@@ -98,6 +145,7 @@ test("workspace navigation keeps the selected scope and record creation visible"
         const personalNav = page.locator(`${menu} [data-workspace-target="local-vault"]`);
         const teamNav = page.locator(`${menu} [data-workspace-target="team-vault"]`);
         assert.match(await overviewCreate.innerText(), locale === "ru" ? /личную/u : /personal/iu);
+        if (theme === "light") await checkButtonContrast(overviewCreate, contrastFailures, width);
         await overviewCreate.click();
         assert.equal(new URL(page.url()).pathname, "/app/personal-vault");
         assert.equal(await editor.isVisible(), true);
@@ -204,6 +252,17 @@ test("workspace navigation keeps the selected scope and record creation visible"
         assert.equal(await page.locator("#team-record-create").isVisible(), true);
         assert.equal(await team.locator('label[for="team-select"]').innerText(), locale === "ru" ? "Команда" : "Team");
 
+        if (theme === "light") {
+          const filters = team.locator("#team-resource-navigation nav button:visible");
+          assert.equal(await filters.count(), 9, "both scopes, five resource types and two smart filters");
+          await checkButtonContrast(filters, contrastFailures, width);
+          for (const name of ["favorites", "recent"]) {
+            const filter = team.locator(`[data-team-smart-filter="${name}"]`);
+            await filter.click();
+            assert.equal(await filter.evaluate(element => element.classList.contains("active")), true);
+            await checkButtonContrast(filter, contrastFailures, width);
+          }
+        }
         await page.locator('#team-resource-navigation [data-workspace-target="local-vault"]').click();
         assert.equal(new URL(page.url()).pathname, "/app/credentials");
 
@@ -274,6 +333,7 @@ test("workspace navigation keeps the selected scope and record creation visible"
         assert.deepEqual(errors, []);
       } finally { await page.close(); }
     }
+    assert.deepEqual(contrastFailures, [], "light controls require at least 4.5:1 text contrast");
   } finally { await browser.close(); }
 });
 
