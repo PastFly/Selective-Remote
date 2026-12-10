@@ -1029,12 +1029,12 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
   .brand-actions .site-more-menu > [data-locale-switch="public-mobile"] button { min-width:44px; min-height:44px; }
   .hero { padding:34px 0; }.hero-ambient { overflow:hidden; }.hero-ribbon-one { right:-390px; top:210px; }.hero-ribbon-two { right:-320px; top:430px; }.hero-glow { right:-280px; top:28%; }
   .workspace-header>div:first-child { display:none; }
-  .workspace-global-actions { display:grid; grid-template-columns:auto minmax(0,1fr) auto; }
+  .workspace-global-actions { display:grid; grid-template-columns:auto minmax(0,1fr) minmax(0,max-content); }
   .workspace-global-actions .workspace-notification-details { grid-column:1; grid-row:1; }
   .workspace-global-actions .workspace-sync-details { grid-column:2 / -1; grid-row:1; }
-  .workspace-global-actions #workspace-command-open { grid-column:2; grid-row:2; justify-self:end; margin:0; font-size:0; }
+  .workspace-global-actions #workspace-command-open { grid-column:1 / 3; grid-row:2; justify-self:end; margin:0; font-size:0; }
   .workspace-global-actions #workspace-command-open::after { content:"⌘K"; font-size:12px; }
-  .workspace-global-actions #workspace-create { grid-column:3; grid-row:2; white-space:nowrap; }
+  .workspace-global-actions #workspace-create { grid-column:3; grid-row:2; white-space:normal; overflow-wrap:anywhere; }
   .workspace-sync-panel { left:auto; right:0; }
   .workspace-team-metrics { width:100%; }.workspace-team-metrics button { min-width:0; }
   .bulk-actions { display:grid; grid-template-columns:1fr 1fr; }.bulk-actions strong { grid-column:1/-1; }
