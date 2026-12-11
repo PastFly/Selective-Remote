@@ -1,5 +1,11 @@
 import SwiftUI
 
+extension SelectiveRemoteCloudTeamInvitation {
+    func displayTeamName(english: Bool = UpdateLocalization.usesEnglish) -> String {
+        teamName ?? (english ? "Team" : "Команда")
+    }
+}
+
 struct SelectiveRemoteCloudTeamInvitationPrompt: ViewModifier {
     @AppStorage("SelectiveRemote.cloud.endpoint.v1", store: NativeCloudWorkspace.current.defaults)
     private var endpoint = SelectiveRemoteCloudEndpoint.production
@@ -44,7 +50,7 @@ struct SelectiveRemoteCloudTeamInvitationPrompt: ViewModifier {
             }
 
             VStack(alignment: .leading, spacing: 8) {
-                Text(value.teamName ?? "Team")
+                Text(value.displayTeamName())
                     .font(.headline)
                 Text(UpdateLocalization.text(
                     ru: "Вас пригласили с ролью «\(roleTitle(value.role))». После принятия общие хосты и Vaults появятся в приложении автоматически.",

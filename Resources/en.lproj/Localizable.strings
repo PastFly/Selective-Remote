@@ -669,7 +669,7 @@
 "Журнал подключений" = "Connection Activity";
 "Локальная история без паролей, ключей и содержимого терминала" = "Local history without passwords, keys, or terminal contents";
 "Журнал пуст" = "Activity Is Empty";
-"Здесь появятся безопасные метаданные RDP- и SSH-подключений." = "Safe RDP and SSH connection metadata will appear here.";
+"Здесь появятся безопасные метаданные RDP-, SSH-, Mosh-, Telnet- и Serial-подключений." = "Safe metadata from RDP, SSH, Mosh, Telnet, and Serial connections will appear here.";
 "Измените поиск или фильтры." = "Change the search or filters.";
 "Поиск по профилю или адресу" = "Search by profile or address";
 "Протокол" = "Protocol";
@@ -1072,7 +1072,7 @@
 "Показать пароль" = "Show Password";
 "Проверить архив" = "Verify Archive";
 "Архив защищён отдельным паролем и содержит выбранные локальные данные." = "The archive has its own password and contains the selected local data.";
-"По умолчанию включены профили, настройки, Snippets, Keychain, приватные SSH/CA-ключи, Session Logs и журнал подключений." = "By default, profiles, settings, Snippets, Keychain, private SSH/CA keys, Session Logs, and connection history are included.";
+"По умолчанию включены профили, настройки, Snippets, Keychain, приватные SSH/CA-ключи, журналы сессий и журнал подключений." = "By default, profiles, settings, Snippets, Keychain, private SSH/CA keys, Session Logs, and connection history are included.";
 "Перед восстановлением Selective Remote проверяет пароль и целостность всех вложений, а затем создаёт зашифрованный rollback-архив текущего состояния." = "Before restoring, Selective Remote verifies the password and integrity of every item, then creates an encrypted rollback archive of the current state.";
 "Перед восстановлением закройте активные RDP, SSH, SFTP, Terminal и туннели." = "Close active RDP, SSH, SFTP, Terminal, and tunnel sessions before restoring.";
 "Пароль архива не сохраняется. Без него восстановить Keychain и приватные ключи невозможно." = "The archive password is not saved. Without it, Keychain items and private keys cannot be restored.";
@@ -1170,7 +1170,7 @@
 "Команды не найдены" = "No Teams Found";
 "Приглашения" = "Invitations";
 "Новая команда" = "New Team";
-"Создать Team" = "Create Team";
+"Создать команду" = "Create Team";
 "Участники" = "Members";
 "Хосты" = "Hosts";
 "Роль" = "Role";

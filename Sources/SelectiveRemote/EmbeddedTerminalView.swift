@@ -910,7 +910,7 @@ struct SSHTerminalView: View {
             .frame(width: 38, height: 38)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text("BROADCAST · ГРУППОВОЙ ВВОД")
+                Text("BROADCAST")
                     .font(.headline.weight(.bold))
                     .foregroundStyle(.orange)
                 Text(

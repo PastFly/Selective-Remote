@@ -38,14 +38,18 @@ struct TerminalHostInsights: Codable, Equatable, Sendable {
             || loggedInUsers != nil
     }
 
-    var uptimeLabel: String? {
+    func uptimeLabel(english: Bool) -> String? {
         guard let uptimeSeconds else { return nil }
         let days = uptimeSeconds / 86_400
         let hours = (uptimeSeconds % 86_400) / 3_600
         let minutes = (uptimeSeconds % 3_600) / 60
-        if days > 0 { return "\(days)d \(hours)h" }
-        if hours > 0 { return "\(hours)h \(minutes)m" }
-        return "\(minutes)m"
+        if days > 0 {
+            return english ? "\(days)d \(hours)h" : "\(days) д \(hours) ч"
+        }
+        if hours > 0 {
+            return english ? "\(hours)h \(minutes)m" : "\(hours) ч \(minutes) мин"
+        }
+        return english ? "\(minutes)m" : "\(minutes) мин"
     }
 
     var loadLabel: String? {
@@ -71,12 +75,14 @@ struct TerminalHostInsights: Codable, Equatable, Sendable {
 }
 
 struct HostInsightsSummaryView: View {
+    @Environment(\.locale) private var locale
+
     let insights: TerminalHostInsights
     var onRun: ((String) -> Void)? = nil
 
     private struct Metric: Identifiable {
         let id: String
-        let title: String
+        let title: LocalizedStringKey
         let value: String
         let systemImage: String
         let command: String?
@@ -84,7 +90,8 @@ struct HostInsightsSummaryView: View {
 
     private var metrics: [Metric] {
         var result: [Metric] = []
-        if let value = insights.uptimeLabel {
+        let english = locale.language.languageCode?.identifier == "en"
+        if let value = insights.uptimeLabel(english: english) {
             result.append(.init(id: "uptime", title: "Uptime", value: value, systemImage: "clock", command: "uptime"))
         }
         if let value = insights.loadLabel {
@@ -168,7 +175,7 @@ struct HostInsightsSummaryView: View {
         if let command = metric.command, let onRun {
             Button { onRun(command) } label: { content }
                 .buttonStyle(.plain)
-                .help("Выполнить: \(command)")
+                .help("Run \(command)")
         } else {
             content
         }

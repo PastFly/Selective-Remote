@@ -31,12 +31,12 @@ struct AppHelpView: View {
             title: UpdateLocalization.text(ru: "Подключения", en: "Connections"),
             systemImage: "rectangle.connected.to.line.below",
             text: UpdateLocalization.text(
-                ru: "Создавайте RDP и SSH-профили в левом меню. Для SSH доступны Terminal, SFTP, Forwarding, SSH-ключи, Touch ID и диагностика. Правый клик по профилю открывает быстрые действия.",
+                ru: "Создавайте RDP и SSH-профили в левом меню. Для SSH доступны «\(MainArea.terminal.title)», SFTP, «\(MainArea.forwarding.title)», SSH-ключи, Touch ID и диагностика. Правый клик по профилю открывает быстрые действия.",
                 en: "Create RDP and SSH profiles from the sidebar. SSH profiles provide Terminal, SFTP, Forwarding, SSH keys, Touch ID, and diagnostics. Right-click a profile for quick actions."
             )
         ),
         .init(
-            title: "Terminal Workspace",
+            title: MainArea.terminal.title,
             systemImage: "terminal",
             text: UpdateLocalization.text(
                 ru: "Терминал поддерживает независимые вкладки и несколько панелей. ⌘K открывает палитру действий. Групповой ввод включайте только когда нужно отправлять одну команду в несколько активных панелей.",
@@ -52,15 +52,15 @@ struct AppHelpView: View {
             )
         ),
         .init(
-            title: "Keychain",
+            title: MainArea.keychain.title,
             systemImage: "key.viewfinder",
             text: UpdateLocalization.text(
-                ru: "Приватные SSH-ключи остаются файлами в ~/.ssh. Keychain используется для паролей и passphrase. В разделе Keychain можно управлять SSH ID, Touch ID Key, OpenSSH certificates и Known Hosts.",
+                ru: "Приватные SSH-ключи остаются файлами в ~/.ssh. Keychain используется для паролей и passphrase. В разделе «\(MainArea.keychain.title)» можно управлять SSH ID, Touch ID Key, OpenSSH certificates и Known Hosts.",
                 en: "Private SSH keys remain files in ~/.ssh. Keychain stores passwords and passphrases. The Keychain section manages SSH IDs, Touch ID keys, OpenSSH certificates, and known hosts."
             )
         ),
         .init(
-            title: "Forwarding",
+            title: MainArea.forwarding.title,
             systemImage: "arrow.left.arrow.right",
             text: UpdateLocalization.text(
                 ru: "Поддерживаются Local, Remote и Dynamic/SOCKS туннели. Двойной клик запускает туннель, а контекстное меню позволяет остановить, перезапустить, скопировать или удалить его.",
@@ -96,7 +96,7 @@ struct AppHelpView: View {
                         Text(AppBuildInfo.fullText)
                             .font(.callout.monospacedDigit())
                             .foregroundStyle(.secondary)
-                        Text("RDP · SSH · Terminal · SFTP · Forwarding")
+                        Text("RDP · SSH · \(MainArea.terminal.title) · SFTP · \(MainArea.forwarding.title)")
                             .font(.callout)
                             .foregroundStyle(.secondary)
                     }

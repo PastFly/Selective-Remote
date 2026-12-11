@@ -121,10 +121,14 @@ struct CloudSettingsView: View {
             }
 
             Section(UpdateLocalization.text(ru: "Сервер", en: "Server")) {
-                TextField("https://cloud.pastfly.ru", text: $endpoint)
-                    .textFieldStyle(.roundedBorder)
-                    .onSubmit { checkConnection() }
-                    .disabled(localOwner != nil)
+                TextField(
+                    UpdateLocalization.text(ru: "Адрес сервера", en: "Server URL"),
+                    text: $endpoint,
+                    prompt: Text(verbatim: SelectiveRemoteCloudEndpoint.production)
+                )
+                .textFieldStyle(.roundedBorder)
+                .onSubmit { checkConnection() }
+                .disabled(localOwner != nil)
 
                 HStack {
                     statusLabel

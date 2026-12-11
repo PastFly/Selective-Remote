@@ -307,7 +307,7 @@ struct QuickConnectView: View {
                                 Image(systemName: "star.fill").foregroundStyle(.yellow).font(.caption)
                             }
                         }
-                        Text(profile.host.isEmpty ? "Hostname не указан" : profile.host)
+                        Text(profile.host.isEmpty ? UpdateLocalization.key("hosts.hostname.unset") : profile.host)
                             .font(.caption.monospaced())
                             .foregroundStyle(.secondary)
                     }

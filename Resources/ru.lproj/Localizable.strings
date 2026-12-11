@@ -87,6 +87,33 @@
 "Underline" = "Подчёркивание";
 "Bar" = "Вертикальная черта";
 
+// Host insights, terminal panes, and credential labels
+"Host Insights" = "Сводка хоста";
+"live probe" = "Текущие данные";
+"Load" = "Нагрузка";
+"RAM" = "ОЗУ";
+"Disk /" = "Диск /";
+"Updates" = "Обновления";
+"Listening" = "Порты";
+"Users" = "Пользователи";
+"Run %@" = "Выполнить %@";
+"BROADCAST" = "ГРУППОВОЙ ВВОД";
+"ACTIVE" = "АКТИВНА";
+"Hostname" = "Имя хоста";
+"Hostname или IP" = "Имя хоста или IP-адрес";
+"server.example.com или Host из ~/.ssh/config" = "server.example.com или псевдоним из ~/.ssh/config";
+"SSH password · Touch ID" = "Пароль SSH · Touch ID";
+"SSH password · Keychain" = "Пароль SSH · Связка ключей";
+"SSH password · macOS Keychain" = "Пароль SSH · Связка ключей macOS";
+"· Certificate" = "· Сертификат";
+"OpenSSH Certificate" = "Сертификат OpenSSH";
+"Key ID" = "ID ключа";
+"Serial Number" = "Серийный номер";
+"Valid from" = "Действует с";
+"Valid to" = "Действует до";
+"Principals" = "Имена";
+"Signing CA" = "Подписавший центр сертификации";
+
 // 0.21.7 UI polish
 "SSH Keys" = "SSH ID";
 "Certificates" = "Сертификаты";

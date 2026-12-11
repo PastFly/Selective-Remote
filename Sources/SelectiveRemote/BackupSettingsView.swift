@@ -29,7 +29,7 @@ struct BackupSettingsView: View {
                     "Архив защищён отдельным паролем и содержит выбранные локальные данные.",
                     systemImage: "lock.doc.fill"
                 )
-                Text("По умолчанию включены профили, настройки, Snippets, Keychain, приватные SSH/CA-ключи, Session Logs и журнал подключений.")
+                Text("По умолчанию включены профили, настройки, Snippets, Keychain, приватные SSH/CA-ключи, журналы сессий и журнал подключений.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -133,7 +133,7 @@ private struct BackupExportSheet: View {
                         .foregroundStyle(.green)
                     Label("Приватные SSH-ключи и SSH CA", systemImage: "checkmark.circle.fill")
                         .foregroundStyle(.green)
-                    Label("Session Logs", systemImage: "checkmark.circle.fill")
+                    Label(MainArea.sessionLogs.title, systemImage: "checkmark.circle.fill")
                         .foregroundStyle(.green)
                     Label("Журнал подключений", systemImage: "checkmark.circle.fill")
                         .foregroundStyle(.green)
@@ -223,7 +223,7 @@ private struct BackupExportSheet: View {
                 password = ""
                 confirmation = ""
                 onComplete(UpdateLocalization.text(
-                    ru: "Архив создан: \(url.lastPathComponent)\nПрофилей: \(summary.profileCount), секретов: \(summary.credentialCount), приватных ключей: \(summary.privateKeyCount), Session Logs: \(summary.sessionLogCount).",
+                    ru: "Архив создан: \(url.lastPathComponent)\nПрофилей: \(summary.profileCount), секретов: \(summary.credentialCount), приватных ключей: \(summary.privateKeyCount), журналов сессий: \(summary.sessionLogCount).",
                     en: "Archive created: \(url.lastPathComponent)\nProfiles: \(summary.profileCount), secrets: \(summary.credentialCount), private keys: \(summary.privateKeyCount), Session Logs: \(summary.sessionLogCount)."
                 ))
             } catch {
@@ -365,7 +365,7 @@ private struct BackupSummaryView: View {
                 row("Snippets", String(summary.snippetCount))
                 row("Секреты Keychain", String(summary.credentialCount))
                 row("Приватные ключи", String(summary.privateKeyCount))
-                row("Session Logs", String(summary.sessionLogCount))
+                row(MainArea.sessionLogs.title, String(summary.sessionLogCount))
                 row("Журнал подключений", String(summary.activityLogCount))
                 row("Размер файлов", ByteCountFormatter.string(fromByteCount: summary.totalFileBytes, countStyle: .file))
             }

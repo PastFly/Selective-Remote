@@ -36,6 +36,17 @@ struct TerminalGeneratedCopyLocalizationTests {
         }
     }
 
+    @Test("Host insights uptime uses the selected language and keeps both displayed units")
+    func hostInsightsUptime() {
+        let uptimes: [Int64?] = [nil, 0, 3 * 60, 7_200, 90_000]
+        func labels(english: Bool) -> [String?] {
+            uptimes.map { TerminalHostInsights(uptimeSeconds: $0).uptimeLabel(english: english) }
+        }
+
+        #expect(labels(english: true) == [nil, "0m", "3m", "2h 0m", "1d 1h"])
+        #expect(labels(english: false) == [nil, "0 мин", "3 мин", "2 ч 0 мин", "1 д 1 ч"])
+    }
+
     @Test("Process exit messages preserve exit code in English")
     @MainActor
     func processExitText() {

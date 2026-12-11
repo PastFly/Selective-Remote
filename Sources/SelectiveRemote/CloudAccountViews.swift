@@ -544,7 +544,7 @@ struct SelectiveRemoteCloudTeamInventoryView: View {
     let onManage: () -> Void
 
     var body: some View {
-        Section(UpdateLocalization.text(ru: "Teams и общие Vaults", en: "Teams & Shared Vaults")) {
+        Section(UpdateLocalization.text(ru: "Команды и общие хранилища", en: "Teams & Shared Vaults")) {
             HStack {
                 Text(UpdateLocalization.text(
                     ru: "Доступно команд: \(teams.count)",

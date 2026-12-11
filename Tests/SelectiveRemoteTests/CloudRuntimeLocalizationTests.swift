@@ -42,9 +42,22 @@ struct CloudRuntimeLocalizationTests {
 
     @Test("Team status re-renders after RU to EN switch")
     func teamStatusRendersCurrentLanguage() {
-        #expect(SelectiveRemoteCloudTeamStatus.teamCreated.message(english: false) == "Team создана.")
+        #expect(SelectiveRemoteCloudTeamStatus.teamCreated.message(english: false) == "Команда создана.")
         #expect(SelectiveRemoteCloudTeamStatus.teamCreated.message(english: true) == "Team created.")
         #expect(SelectiveRemoteCloudTeamStatus.synchronized(received: 2, uploaded: 1, granted: 3).message(english: false) == "Team Vaults синхронизированы: получено 2, отправлено 1, предоставлено доступов 3.")
         #expect(SelectiveRemoteCloudTeamStatus.synchronized(received: 2, uploaded: 1, granted: 3).message(english: true) == "Team Vaults synchronized: 2 received, 1 uploaded, 3 access grants.")
+    }
+
+    @Test("Only an unnamed team invitation uses the localized fallback")
+    func teamInvitationPreservesSuppliedName() {
+        var invitation = SelectiveRemoteCloudTeamInvitation(
+            id: UUID(), teamID: UUID(), teamName: nil, type: .username, targetUsername: nil,
+            role: .viewer, status: "pending", createdAt: "", expiresAt: "", acceptanceURL: nil
+        )
+        #expect(invitation.displayTeamName(english: false) == "Команда")
+        #expect(invitation.displayTeamName(english: true) == "Team")
+        invitation.teamName = "Team Север"
+        #expect(invitation.displayTeamName(english: false) == "Team Север")
+        #expect(invitation.displayTeamName(english: true) == "Team Север")
     }
 }
