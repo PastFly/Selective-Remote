@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import Testing
+import WebKit
 @testable import SelectiveRemote
 
 struct TerminalToolbarRenderedTests {
@@ -81,4 +82,77 @@ struct TerminalToolbarRenderedTests {
             }
         }
     }
+
+    @MainActor
+    @Test("Selecting a visible terminal tab moves keyboard focus to its WebView")
+    func splitTabSelectionMovesKeyboardFocus() async throws {
+        _ = NSApplication.shared
+        let suite = "SelectiveRemoteTests.TerminalFocus.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let workspace = TerminalWorkspaceModel(
+            profileID: UUID(), primarySession: TerminalSessionModel(),
+            primaryConnection: .custom(host: "pane-a.invalid", username: "synthetic"),
+            defaults: defaults
+        )
+        let first = workspace.selectedTab
+        let second = try #require(workspace.addTab(
+            connection: .custom(host: "pane-b.invalid", username: "synthetic"), select: false
+        ))
+        workspace.setLayout(.splitHorizontal)
+        let host = NSHostingView(rootView: SSHTerminalView(
+            workspace: workspace,
+            appearance: TerminalAppearanceStore(defaults: defaults),
+            appAppearance: AppAppearanceStore(defaults: defaults),
+            workspaceTitle: "Synthetic Workspace",
+            defaultProfileID: nil,
+            locksPrimaryConnection: false,
+            sshProfiles: [],
+            hasInstallableKey: false,
+            isFocusMode: false,
+            connect: { _, _ in },
+            installKey: {},
+            toggleFocusMode: {},
+            openSFTP: { _ in },
+            openSFTPPath: { _, _ in },
+            openSnippetLibrary: {},
+            executeSnippet: { _ in .inactiveSession },
+            discoverContext: { _ in .empty }
+        ))
+        let frame = NSRect(x: 0, y: 0, width: 1100, height: 650)
+        host.frame = frame
+        let window = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.close() }
+
+        func terminals(in view: NSView) -> [WKWebView] {
+            if let webView = view as? WKWebView { return [webView] }
+            return view.subviews.flatMap { terminals(in: $0) }
+        }
+        func waitUntil(_ predicate: () -> Bool) async throws -> Bool {
+            for _ in 0..<40 {
+                window.layoutIfNeeded()
+                if predicate() { return true }
+                try await Task.sleep(for: .milliseconds(25))
+            }
+            return predicate()
+        }
+        func hasKeyboardFocus(_ view: WKWebView) -> Bool {
+            guard let responder = window.firstResponder as? NSView else { return false }
+            return responder === view || responder.isDescendant(of: view)
+        }
+
+        try #require(try await waitUntil { terminals(in: host).count == 2 })
+        let panes = terminals(in: host).sorted {
+            $0.convert($0.bounds, to: nil).minX < $1.convert($1.bounds, to: nil).minX
+        }
+        workspace.selectedTabID = first.id
+        try #require(window.makeFirstResponder(panes[0]))
+        try #require(hasKeyboardFocus(panes[0]))
+        workspace.selectedTabID = second.id
+        #expect(try await waitUntil { hasKeyboardFocus(panes[1]) })
+        #expect(workspace.selectedTabID == second.id)
+    }
+
 }
