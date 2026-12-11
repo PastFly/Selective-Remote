@@ -52,6 +52,7 @@ struct EmbeddedTerminalWebView: NSViewRepresentable {
     let historyContext: TerminalHistoryContext?
     let remoteContext: TerminalRemoteContextSnapshot
     let snippetRevision: Int
+    let isSelected: Bool
     let onRemoteContextRetry: () -> Void
     let onFocus: () -> Void
     let onInput: (Data) -> Void
@@ -67,6 +68,7 @@ struct EmbeddedTerminalWebView: NSViewRepresentable {
         historyContext: TerminalHistoryContext? = nil,
         remoteContext: TerminalRemoteContextSnapshot = .empty,
         snippetRevision: Int = 0,
+        isSelected: Bool = true,
         onRemoteContextRetry: @escaping () -> Void = {},
         onFocus: @escaping () -> Void = {},
         onInput: ((Data) -> Void)? = nil,
@@ -83,6 +85,7 @@ struct EmbeddedTerminalWebView: NSViewRepresentable {
         self.historyContext = historyContext
         self.remoteContext = remoteContext
         self.snippetRevision = snippetRevision
+        self.isSelected = isSelected
         self.onRemoteContextRetry = onRemoteContextRetry
         self.onFocus = onFocus
         self.onInput = onInput ?? { _ in }
@@ -101,6 +104,7 @@ struct EmbeddedTerminalWebView: NSViewRepresentable {
             historyContext: historyContext,
             remoteContext: remoteContext,
             snippetRevision: snippetRevision,
+            isSelected: isSelected,
             onRemoteContextRetry: onRemoteContextRetry,
             onFocus: onFocus,
             onInput: onInput,
@@ -185,6 +189,7 @@ struct EmbeddedTerminalWebView: NSViewRepresentable {
         context.coordinator.updateSnippetRunHandler(onSnippetRun)
         context.coordinator.updateSession(session)
         context.coordinator.updateAppearance(appearance)
+        context.coordinator.updateSelection(isSelected)
         context.coordinator.updatePanelVisibility(
             historyVisible: historyVisible,
             snippetsVisible: snippetsVisible
@@ -242,6 +247,7 @@ struct EmbeddedTerminalWebView: NSViewRepresentable {
         private var snippetsVisible: Binding<Bool>
         private var appliedPanelMode: String?
         private var pageReady = false
+        private var isSelected: Bool
         private var pendingBase64: [String] = []
         private var writeInFlight = false
         private var navigationGeneration = 0
@@ -254,6 +260,7 @@ struct EmbeddedTerminalWebView: NSViewRepresentable {
             historyContext: TerminalHistoryContext?,
             remoteContext: TerminalRemoteContextSnapshot,
             snippetRevision: Int,
+            isSelected: Bool,
             onRemoteContextRetry: @escaping () -> Void,
             onFocus: @escaping () -> Void,
             onInput: @escaping (Data) -> Void,
@@ -269,6 +276,7 @@ struct EmbeddedTerminalWebView: NSViewRepresentable {
             self.historyContext = historyContext
             self.remoteContext = remoteContext
             self.snippetRevision = snippetRevision
+            self.isSelected = isSelected
             self.onRemoteContextRetry = onRemoteContextRetry
             self.onFocus = onFocus
             self.onInput = onInput
@@ -333,6 +341,31 @@ struct EmbeddedTerminalWebView: NSViewRepresentable {
             onFocus = updated
         }
 
+        func updateSelection(_ selected: Bool) {
+            guard isSelected != selected else { return }
+            isSelected = selected
+            focusSelectedTerminal()
+        }
+
+        private var hasKeyboardFocus: Bool {
+            guard let webView, let responder = webView.window?.firstResponder as? NSView else {
+                return false
+            }
+            return responder === webView || responder.isDescendant(of: webView)
+        }
+
+        private func focusSelectedTerminal() {
+            guard isSelected, !hasKeyboardFocus, let webView, let window = webView.window,
+                  !webView.isHiddenOrHasHiddenAncestor, window.makeFirstResponder(webView)
+            else { return }
+            restoreTerminalDOMFocus()
+        }
+
+        private func restoreTerminalDOMFocus() {
+            guard isSelected, pageReady, hasKeyboardFocus else { return }
+            webView?.evaluateJavaScript("window.selectiveTerminalFocus?.()")
+        }
+
         func updateInputHandler(_ updated: @escaping (Data) -> Void) {
             onInput = updated
         }
@@ -385,6 +418,7 @@ struct EmbeddedTerminalWebView: NSViewRepresentable {
         }
 
         func terminalBecameVisible() {
+            focusSelectedTerminal()
             guard pageReady else { return }
             requestFit()
             Task { @MainActor [weak self, weak session] in
@@ -415,6 +449,8 @@ struct EmbeddedTerminalWebView: NSViewRepresentable {
             case Self.historyMessageName:
                 handleHistoryMessage(message.body)
             case Self.focusMessageName:
+                // WebKit can deliver DOM focus messages after another pane took keyboard focus.
+                guard hasKeyboardFocus else { return }
                 onFocus()
             case Self.navigationMessageName:
                 guard let value = message.body as? NSNumber else { return }
@@ -433,6 +469,7 @@ struct EmbeddedTerminalWebView: NSViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            guard webView === self.webView else { return }
             pageReady = true
             applyAppearance()
             applyLanguage()
@@ -443,7 +480,7 @@ struct EmbeddedTerminalWebView: NSViewRepresentable {
                 historyVisible: historyVisible.wrappedValue,
                 snippetsVisible: snippetsVisible.wrappedValue
             )
-            webView.evaluateJavaScript("window.selectiveTerminalFocus?.()")
+            restoreTerminalDOMFocus()
 
             // A host switch can recreate the WebView while the PTY keeps running.
             // Replaying ANSI output is not enough to reconstruct an alternate
@@ -2036,6 +2073,7 @@ struct SSHTerminalView: View {
                     : nil,
                 remoteContext: workspace.remoteContext(for: tab.id) ?? .empty,
                 snippetRevision: snippetStore.snippetRevision,
+                isSelected: isSelected,
                 onRemoteContextRetry: {
                     selectTabIfNeeded(tab.id)
                     refreshRemoteContext(for: tab.id)
@@ -2422,7 +2460,7 @@ struct SSHTerminalView: View {
     }
 
     private func selectTabIfNeeded(_ id: UUID) {
-        guard workspace.selectedTabID != id else { return }
+        guard workspace.selectedTabID != id, workspace.tabs.contains(where: { $0.id == id }) else { return }
         workspace.selectedTabID = id
     }
 

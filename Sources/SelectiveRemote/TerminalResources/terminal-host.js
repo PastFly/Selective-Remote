@@ -1840,12 +1840,14 @@
             return false;
         }
         if (event.metaKey && /^[1-8]$/.test(event.key)) {
+            event.preventDefault();
             window.webkit?.messageHandlers?.terminalNavigation?.postMessage(
                 Number.parseInt(event.key, 10) - 1
             );
             return false;
         }
         if (event.ctrlKey && event.key === "Tab") {
+            event.preventDefault();
             window.webkit?.messageHandlers?.terminalNavigation?.postMessage(
                 event.shiftKey ? -2 : -1
             );
@@ -2448,7 +2450,13 @@
     });
 
     window.selectiveTerminalClear = () => terminal.clear();
-    window.selectiveTerminalFocus = () => terminal.focus();
+    const focusTerminalIfActive = () => {
+        if (document.hasFocus()) terminal.focus();
+    };
+    window.selectiveTerminalFocus = focusTerminalIfActive;
+    window.addEventListener("focus", () => {
+        if (document.activeElement === document.body) focusTerminalIfActive();
+    });
     window.selectiveTerminalFit = () => {
         fitAndReport();
         window.setTimeout(fitAndReport, 120);
@@ -2461,5 +2469,4 @@
     window.visualViewport?.addEventListener("resize", fitAndReport);
     document.fonts?.ready.then(fitAndReport);
     fitAndReport();
-    terminal.focus();
 })();

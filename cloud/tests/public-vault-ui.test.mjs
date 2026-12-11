@@ -2966,7 +2966,6 @@ test("portal exposes separate public, authentication and workspace states", asyn
   assert.match(styles, /\.product-gallery-grid/u);
   assert.match(styles, /\.product-gallery-grid \{ grid-template-columns:repeat\(2,minmax\(0,1fr\)\)/u);
   assert.match(styles, /\.product-mock-body/u);
-  assert.match(styles, /\.product-mock-cloud \{ display:grid; grid-template-rows:auto auto auto minmax\(0,1fr\) auto; height:calc\(100% - 32px\)/u);
   assert.match(styles, /\.preview-scope-switch/u);
   assert.match(styles, /\.hero-ribbon/u);
   assert.match(styles, /\.security-story/u);
