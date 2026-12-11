@@ -165,3 +165,78 @@ test("public account actions fit the header and support keyboard navigation and 
     }
   } finally { await browser.close(); }
 });
+
+test("email links recover from a temporary request failure in the same tab", {
+  skip: !process.env.PLAYWRIGHT_MODULE || !process.env.CHROMIUM_PATH,
+  timeout: 30000,
+}, async () => {
+  const { chromium } = await import(pathToFileURL(process.env.PLAYWRIGHT_MODULE));
+  const origin = "https://cloud-email-fixture.invalid";
+  const types = { ".html": "text/html", ".css": "text/css", ".js": "text/javascript" };
+  const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_PATH, args: ["--no-sandbox"] });
+  try {
+    const page = await browser.newPage({ viewport: { width: 320, height: 844 } });
+    page.setDefaultTimeout(8000);
+    await page.context().addCookies([{ name: "sr_theme", value: "light", url: origin }]);
+    const verification = { token: "synthetic-verification-token" };
+    const reset = { token: "synthetic-reset-token", password: "synthetic-only-new-password" };
+    const attempts = { verification: 0, reset: 0 };
+    await page.route("**/*", async route => {
+      const url = new URL(route.request().url());
+      if (url.origin !== origin) return route.abort();
+      if (url.pathname === "/v1/auth/verify-email") {
+        const payload = route.request().postDataJSON();
+        if (payload.token === "expired-verification-token") {
+          return route.fulfill({ status: 400, json: { error: "invalid_verification_token" } });
+        }
+        assert.deepEqual(payload, verification);
+        return ++attempts.verification === 1
+          ? route.abort("failed") : route.fulfill({ status: 200, json: { verified: true } });
+      }
+      if (url.pathname === "/v1/auth/reset-password") {
+        assert.deepEqual(route.request().postDataJSON(), reset);
+        return ++attempts.reset === 1
+          ? route.abort("failed") : route.fulfill({ status: 200, json: { reset: true } });
+      }
+      const file = url.pathname === "/" ? "index.html" : basename(url.pathname);
+      const type = types[extname(file)];
+      return type ? route.fulfill({ contentType: type, body: await readFile(new URL(`../public/${file}`, import.meta.url)) })
+        : route.fulfill({ status: 404 });
+    });
+
+    await page.goto(`${origin}/?lang=ru#verify-email?token=${verification.token}`);
+    const verify = page.locator("#email-verification");
+    await page.locator("#email-verification.error").waitFor();
+    assert.equal(new URL(page.url()).hash, "");
+    assert.match(await verify.locator("#verification-message").innerText(), /Повторите попытку в этой вкладке/u);
+    await verify.getByRole("button", { name: "Повторить", exact: true }).click();
+    await page.locator("#email-verification.success").waitFor();
+    assert.equal(await verify.getByRole("button").isVisible(), false);
+    assert.equal(new URL(page.url()).hash, "");
+    assert.equal(attempts.verification, 2);
+
+    await page.goto(`${origin}/?lang=en#verify-email?token=expired-verification-token`);
+    await verify.getByRole("heading", { name: "Invalid link" }).waitFor();
+    assert.equal(await verify.getByRole("button").isVisible(), false);
+
+    await page.goto(`${origin}/?lang=en&source=reset#reset-password?token=${reset.token}`);
+    const password = page.locator("#new-password");
+    const confirmation = page.locator("#confirm-password");
+    const save = page.locator("#password-reset-form button");
+    await password.fill(reset.password);
+    await confirmation.fill(reset.password);
+    await save.click();
+    await page.locator("#password-reset.error").waitFor();
+    assert.match(await page.locator("#password-reset-message").innerText(), /Try again in this tab/u);
+    assert.equal(new URL(page.url()).hash, "");
+    assert.equal(await password.inputValue(), reset.password);
+    assert.equal(await confirmation.inputValue(), reset.password);
+    await save.click();
+    await page.getByRole("heading", { name: "Password changed" }).waitFor();
+    assert.equal(await page.locator("#password-reset.error").count(), 0);
+    assert.equal(await page.evaluate(() => document.activeElement.id), "password-reset-title");
+    assert.equal(await password.inputValue(), "");
+    assert.equal(await confirmation.inputValue(), "");
+    assert.equal(attempts.reset, 2);
+  } finally { await browser.close(); }
+});

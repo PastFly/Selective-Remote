@@ -161,8 +161,10 @@ test("deferred invitation survives login and restored-session navigation", () =>
 });
 
 test("email verification remains available without opening browser Vault storage", async () => {
-  const panel = { hidden: true, classList: { add() {} } }, title = {}, message = {}, home = { hidden: true };
-  const elements = { "#email-verification": panel, "#verification-title": title,
+  const panel = { hidden: true, classList: { add() {}, remove() {} } }, title = {}, message = {}, home = { hidden: true };
+  const retry = { hidden: true, disabled: false, addEventListener() {} };
+  const announced = new Promise(resolve => { title.focus = resolve; });
+  const elements = { "#verification-retry": retry, "#email-verification": panel, "#verification-title": title,
     "#verification-message": message, "#verification-home": home };
   const documentValue = { documentElement: { dataset: {} }, querySelector: selector => elements[selector] ?? null };
   const locationValue = { hash: "#verify-email?token=synthetic", pathname: "/", search: "" };
@@ -170,6 +172,7 @@ test("email verification remains available without opening browser Vault storage
   await initializePortal({ documentValue, locationValue, historyValue: { replaceState() {} }, fetchValue: async path => {
     requests.push(path); return new Response(JSON.stringify({ verified: true }), { status: 200 });
   } });
+  await announced;
   assert.deepEqual(requests, ["/v1/auth/verify-email"]);
   assert.equal(panel.hidden, false);
   assert.equal(home.hidden, false);
@@ -179,10 +182,11 @@ test("email verification remains available without opening browser Vault storage
 
 test("password reset remains usable without opening browser Vault storage", async () => {
   let submit;
-  const panel = { hidden: true, classList: { add() {} } }, title = {}, message = {}, home = { hidden: true };
+  const panel = { hidden: true, classList: { add() {}, remove() {} } }, title = { focus() {} }, message = {}, home = { hidden: true };
   const password = { value: "synthetic new password" }, confirmation = { value: password.value };
   const button = { disabled: false }, form = { hidden: false, querySelector: () => button,
-    addEventListener(_name, handler) { submit = handler; } };
+    addEventListener(_name, handler) { submit = handler; },
+    reset() { password.value = ""; confirmation.value = ""; } };
   const elements = { "#password-reset": panel, "#password-reset-form": form, "#password-reset-title": title,
     "#password-reset-message": message, "#new-password": password, "#confirm-password": confirmation,
     "#password-reset-home": home };

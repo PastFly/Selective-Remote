@@ -54,17 +54,6 @@ test("browser submits the token only in a no-store JSON request", async () => {
   });
 });
 
-test("browser maps every rejected verification response to one local error", async () => {
-  await assert.rejects(
-    submitEmailVerification("opaque-token", async () => ({ ok: false })),
-    (error) => error.message === "invalid_verification_token",
-  );
-  await assert.rejects(
-    submitEmailVerification("opaque-token", async () => ({ ok: true, async json() { return {}; } })),
-    (error) => error.message === "invalid_verification_token",
-  );
-});
-
 test("password reset token is removed from browser history before use", () => {
   const replacements = [];
   const result = consumePasswordResetFragment(
@@ -107,16 +96,21 @@ test("browser submits password reset secrets only in a no-store JSON request", a
   });
 });
 
-test("browser maps every rejected password reset response to one local error", async () => {
-  await assert.rejects(
-    submitPasswordReset("opaque-reset-token", "a new secure password", async () => ({ ok: false })),
-    (error) => error.message === "password_reset_failed",
-  );
-  await assert.rejects(
-    submitPasswordReset("opaque-reset-token", "a new secure password", async () => ({
-      ok: true,
-      async json() { return {}; },
-    })),
-    (error) => error.message === "password_reset_failed",
-  );
-});
+for (const [name, submit, invalid] of [
+  ["verification", fetchValue => submitEmailVerification("opaque-token", fetchValue), "invalid_verification_token"],
+  ["reset", fetchValue => submitPasswordReset("opaque-reset-token", "a new secure password", fetchValue), "invalid_password_reset_token"],
+]) {
+  test(`${name} distinguishes an invalid link from an unavailable request`, async () => {
+    await assert.rejects(
+      submit(async () => ({ status: 400, ok: false, async json() { return { error: invalid }; } })),
+      { message: invalid },
+    );
+    for (const transport of [
+      async () => { throw new TypeError("network unavailable"); },
+      async () => ({ status: 429, ok: false, async json() { return { error: "rate_limited" }; } }),
+      async () => ({ status: 503, ok: false, async json() { return { error: "internal_error" }; } }),
+      async () => ({ status: 502, ok: false, async json() { throw new SyntaxError("proxy error page"); } }),
+      async () => ({ status: 200, ok: true, async json() { return {}; } }),
+    ]) await assert.rejects(submit(transport), { message: "account_link_unavailable" });
+  });
+}
