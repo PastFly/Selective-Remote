@@ -1266,6 +1266,12 @@
 "Управлять библиотекой" = "Manage Library";
 "Один клик вставляет · двойной выполняет в активной панели" = "Click once to insert · double-click to run in the active pane";
 "Последняя" = "Latest";
+"Автоматизация SSH" = "SSH Automation";
+"Переменные профиля" = "Profile Variables";
+"Используйте в Snippets как ${PROJECT_PATH}. HOST, USER, PORT, PROFILE, GROUP, OS и OS_ID подставляются автоматически." = "Use ${PROJECT_PATH} in snippets. HOST, USER, PORT, PROFILE, GROUP, OS, and OS_ID are substituted automatically.";
+"Startup Snippets группы" = "Group Startup Snippets";
+"Имя переменной" = "Variable Name";
+"Удалить переменную" = "Remove Variable";
 "Переменные хранятся как обычные настройки профиля и не предназначены для паролей, токенов и других секретов — для них используйте Keychain." = "Variables are stored as ordinary profile settings and must not contain passwords, tokens, or other secrets. Use Keychain for those.";
 "Наследование настроек группы" = "Inherit Group Settings";
 "У этого SSH-профиля пока нет группы. Назначьте группу во вкладке «Основное» — здесь сразу появятся общие username, порт, Jump Host, Keepalive, Startup Snippets и переменные группы." = "This SSH profile is not assigned to a group yet. Assign one on the General tab to use the group's username, port, Jump Host, Keepalive, Startup Snippets, and variables.";

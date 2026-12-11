@@ -3,6 +3,19 @@ import SwiftUI
 
 struct AppAboutView: View {
     @Environment(\.openURL) private var openURL
+    @ObservedObject private var syncPresentation = SyncPresentationStore.shared
+    @AppStorage(SelectiveRemotePersonalVaultSyncStatus.enabledKey, store: NativeCloudWorkspace.current.defaults)
+    private var personalVaultSyncEnabled = true
+
+    private var storageDescription: String {
+        if personalVaultSyncEnabled && syncPresentation.isPersonalVaultConnected {
+            return UpdateLocalization.text(
+                ru: "На этом Mac. Для Personal Vault включена синхронизация зашифрованной копии с Cloud.",
+                en: "On this Mac. Personal Vault is set to sync an encrypted copy to Cloud."
+            )
+        }
+        return UpdateLocalization.text(ru: "Локально на этом Mac", en: "Locally on this Mac")
+    }
 
     var body: some View {
         VStack(spacing: 18) {
@@ -43,7 +56,8 @@ struct AppAboutView: View {
                 GridRow {
                     Text(UpdateLocalization.text(ru: "Хранилище данных", en: "Data storage"))
                         .foregroundStyle(.secondary)
-                    Text(UpdateLocalization.text(ru: "Локально на этом Mac", en: "Locally on this Mac"))
+                    Text(storageDescription)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 GridRow {
                     Text("macOS")

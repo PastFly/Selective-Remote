@@ -189,10 +189,12 @@ struct SyncPresentationTests {
         #expect(store.personal.lifecycle == .unknown)
         #expect(store.aggregate == .unknown)
         #expect(store.personal.lastConfirmedAt == nil)
+        #expect(store.isPersonalVaultConnected)
         #expect(store.team.lifecycle == .synced)
 
         store.recordPersonalSetupRequired(check: store.beginPersonalSetupCheck())
         #expect(store.personal.lifecycle == .setupRequired)
+        #expect(!store.isPersonalVaultConnected)
     }
 
     @Test("Connection evidence from a different session or device keeps setup visible")
@@ -208,6 +210,7 @@ struct SyncPresentationTests {
         store.recordPersonalVaultConnected(endpoint: endpoint, deviceID: deviceID, generation: oldGeneration)
         store.recordPersonalVaultConnected(endpoint: endpoint, deviceID: UUID().uuidString, generation: store.generation)
         #expect(store.personal.lifecycle == .setupRequired)
+        #expect(!store.isPersonalVaultConnected)
     }
 
     @Test("Two initial import conflicts survive background checks beside confirmed Team Vaults")

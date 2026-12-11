@@ -3,6 +3,7 @@ import Foundation
 import Security
 
 enum SelectiveRemotePersonalVaultSyncStatus {
+    static let enabledKey = "SelectiveRemote.cloud.personal-vault-sync-enabled.v1"
     static let lastSuccessKey = "SelectiveRemote.cloud.personal-vault-sync-last-success.v1"
     static let revisionKey = "SelectiveRemote.cloud.personal-vault-sync-revision.v1"
     static let errorKey = "SelectiveRemote.cloud.personal-vault-sync-error.v1"
