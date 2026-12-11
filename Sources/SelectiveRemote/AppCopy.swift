@@ -29,6 +29,7 @@ enum AppCopy {
         "terminal.startup.mode.disabled": ("Выключено", "Off"),
         "terminal.startup.mode.ask": ("Спрашивать", "Ask"),
         "terminal.startup.mode.automatic": ("Автоматически", "Automatic"),
+        "hosts.hostname.unset": ("Имя хоста не указано", "Hostname Not Set"),
         "hosts.sort.manual": ("Вручную", "Manual"),
         "hosts.sort.favoritesAndName": ("Избранное и название", "Favorites and Name"),
         "hosts.sort.name": ("Название", "Name"),

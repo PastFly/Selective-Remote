@@ -15,7 +15,7 @@ enum SelectiveRemoteCloudTeamStatus: Equatable {
     func message(english: Bool = UpdateLocalization.usesEnglish) -> String {
         switch self {
         case .teamCreated:
-            english ? "Team created." : "Team создана."
+            english ? "Team created." : "Команда создана."
         case .usernameInvited:
             english ? "The @username invitation is active for 48 hours." : "Приглашение по @username создано на 48 часов."
         case .linkCreated:
@@ -108,6 +108,9 @@ struct SelectiveRemoteCloudTeamManagementView: View {
                             }
                             .buttonStyle(.plain)
                             .foregroundStyle(.secondary)
+                            .accessibilityLabel(Text(UpdateLocalization.text(
+                                ru: "Очистить поиск команд", en: "Clear Team Search"
+                            )))
                         }
                     }
                 }
@@ -130,7 +133,7 @@ struct SelectiveRemoteCloudTeamManagementView: View {
                                 accept(invitation)
                             } label: {
                                 VStack(alignment: .leading, spacing: 3) {
-                                    Text(invitation.teamName ?? "Team")
+                                    Text(invitation.displayTeamName())
                                     Text(roleTitle(invitation.role))
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
@@ -143,7 +146,7 @@ struct SelectiveRemoteCloudTeamManagementView: View {
 
                 Section(UpdateLocalization.text(ru: "Новая команда", en: "New Team")) {
                     TextField(UpdateLocalization.text(ru: "Название", en: "Name"), text: $newTeamName)
-                    Button(UpdateLocalization.text(ru: "Создать Team", en: "Create Team"), systemImage: "plus") {
+                    Button(UpdateLocalization.text(ru: "Создать команду", en: "Create Team"), systemImage: "plus") {
                         createTeam()
                     }
                     .disabled(isBusy || normalized(newTeamName).isEmpty)
@@ -314,6 +317,9 @@ struct SelectiveRemoteCloudTeamManagementView: View {
                         }
                         .buttonStyle(.plain)
                         .foregroundStyle(.secondary)
+                        .accessibilityLabel(Text(UpdateLocalization.text(
+                            ru: "Очистить поиск участников", en: "Clear Member Search"
+                        )))
                     }
                 }
                 .padding(.horizontal, 10)

@@ -183,7 +183,7 @@
     "Выйти": "Sign out",
     "Выйти из Cloud": "Sign out of Cloud",
     "СТАТУС": "STATUS",
-    "E2EE активно на этом устройстве": "E2EE is active on this device",
+    "Содержимое Vault шифруется на устройстве": "Vault contents are encrypted client-side",
     "Личный Vault": "Personal Vault",
     "Personal Vault заблокирован": "Personal Vault is locked",
     "Personal Vault ещё не создан для этого аккаунта": "Personal Vault has not been created for this account yet",
@@ -914,9 +914,22 @@
 
   function updateMetadata() {
     document.documentElement.lang = locale;
-    document.title = metadata[locale].title;
     const description = document.querySelector('meta[name="description"]');
     if (description) description.setAttribute("content", metadata[locale].description);
+  }
+
+  function updateDocumentTitle() {
+    const heading = document.querySelector('#cloud-workspace:not([hidden]) #workspace-title, .verification:not([hidden]) > h1');
+    const label = heading?.textContent.trim();
+    const title = label ? `${label} · Selective Remote Cloud` : metadata[locale].title;
+    if (document.title !== title) document.title = title;
+  }
+
+  function observeTranslations() {
+    observer?.observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ["aria-label", "title", "placeholder", "data-tooltip"] });
+    for (const panel of document.querySelectorAll("#cloud-workspace, #email-verification, #password-reset")) {
+      observer?.observe(panel, { attributes: true, attributeFilter: ["hidden"] });
+    }
   }
 
   function switchMarkup(scope) {
@@ -983,7 +996,8 @@
     translateElement(document.body);
     mountSwitches();
     refreshSwitches();
-    observer?.observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ["aria-label", "title", "placeholder", "data-tooltip"] });
+    updateDocumentTitle();
+    observeTranslations();
     document.dispatchEvent(new CustomEvent("selective-remote:locale-changed", { detail: { locale } }));
   }
 
@@ -1005,7 +1019,7 @@
           originalText.set(mutation.target, mutation.target.nodeValue);
           translateTextNode(mutation.target);
         }
-        if (mutation.type === "attributes") {
+        if (mutation.type === "attributes" && mutation.attributeName !== "hidden") {
           const saved = originalAttributes.get(mutation.target) ?? {};
           saved[mutation.attributeName] = mutation.target.getAttribute(mutation.attributeName);
           originalAttributes.set(mutation.target, saved);
@@ -1016,7 +1030,8 @@
           else if (node.nodeType === Node.ELEMENT_NODE) translateElement(node);
         }
       }
-      observer.observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ["aria-label", "title", "placeholder", "data-tooltip"] });
+      updateDocumentTitle();
+      observeTranslations();
     });
     apply();
   }, { once: true });

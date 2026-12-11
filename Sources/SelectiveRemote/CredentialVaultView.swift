@@ -950,7 +950,7 @@ struct CredentialVaultView: View {
                 Text(profile.friendlyName)
                     .font(.subheadline.weight(.semibold))
                     .lineLimit(1)
-                Text(protected ? "SSH password · Touch ID" : "SSH password · Keychain")
+                Text(LocalizedStringKey(protected ? "SSH password · Touch ID" : "SSH password · Keychain"))
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }
@@ -1311,7 +1311,7 @@ struct CredentialVaultView: View {
                     VStack(alignment: .leading, spacing: 8) {
                         if let value = certificateInfo.type { adaptiveMetadataRow("Type", value: value) }
                         if let value = certificateInfo.keyID { adaptiveMetadataRow("Key ID", value: value) }
-                        if let value = certificateInfo.serial { adaptiveMetadataRow("Serial", value: value) }
+                        if let value = certificateInfo.serial { adaptiveMetadataRow("Serial Number", value: value) }
                         if let value = certificateInfo.validFrom { adaptiveMetadataRow("Valid from", value: value) }
                         if let value = certificateInfo.validTo { adaptiveMetadataRow("Valid to", value: value) }
                         if !certificateInfo.principals.isEmpty {
@@ -1698,8 +1698,12 @@ struct CredentialVaultView: View {
 
     private func keySubtitle(_ key: SSHKeyRecord) -> String {
         var parts = [key.algorithm]
-        if SSHKeyService.isTouchIDCompatible(key) { parts.append("Touch ID compatible") }
-        if SSHKeyService.certificateURL(for: key) != nil { parts.append("Certificate attached") }
+        if SSHKeyService.isTouchIDCompatible(key) {
+            parts.append(UpdateLocalization.text(ru: "Совместим с Touch ID", en: "Touch ID compatible"))
+        }
+        if SSHKeyService.certificateURL(for: key) != nil {
+            parts.append(UpdateLocalization.text(ru: "Сертификат прикреплён", en: "Certificate attached"))
+        }
         return parts.joined(separator: " · ")
     }
 

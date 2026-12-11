@@ -53,7 +53,8 @@ func terminalWorkspaceTwoUIContract() throws {
         encoding: .utf8
     )
 
-    #expect(source.contains("BROADCAST · ГРУППОВОЙ ВВОД"))
+    #expect(source.contains(#"Text("BROADCAST")"#))
+    #expect(source.contains(#"Label("BROADCAST","#))
     #expect(source.contains("ACTIVE"))
     #expect(source.contains("reconnectingTabIDs"))
     #expect(source.contains("duplicateAndConnect"))

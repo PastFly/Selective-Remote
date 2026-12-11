@@ -67,6 +67,7 @@ test("workspace navigation keeps the selected scope and record creation visible"
   const { chromium } = await import(pathToFileURL(process.env.PLAYWRIGHT_MODULE));
   const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_PATH, args: ["--no-sandbox"] });
   const contrastFailures = [];
+  const contextFailures = [];
   const screenshotDir = process.env.SR_UX_SCREENSHOTS_DIR;
   if (screenshotDir) await mkdir(screenshotDir, { recursive: true });
 
@@ -78,6 +79,10 @@ test("workspace navigation keeps the selected scope and record creation visible"
       const page = await browser.newPage({ viewport: { width, height: 900 } });
       const errors = [];
       page.on("pageerror", error => errors.push(error.message));
+      const mac = locale === "ru";
+      await page.addInitScript(platform => {
+        Object.defineProperty(navigator, "userAgentData", { value: { platform } });
+      }, mac ? "macOS" : "Windows");
       try {
         await page.route("**/*", async route => {
           const url = new URL(route.request().url());
@@ -125,7 +130,7 @@ test("workspace navigation keeps the selected scope and record creation visible"
           });
           document.dispatchEvent(new KeyboardEvent("keydown", { key: "k", ctrlKey: true, bubbles: true }));
           if (document.querySelector("#workspace-command-dialog").open) throw new Error("signed_out_workspace_shortcut");
-          nav.sessionChanged({ id: "synthetic-fixture", username: "synthetic" });
+          nav.sessionChanged({ id: "11111111-1111-4111-8111-111111111111", username: "synthetic" });
           window.syntheticVault = vault;
           await vault.restoreModeFromLocalStatus();
           vault.render();
@@ -144,7 +149,46 @@ test("workspace navigation keeps the selected scope and record creation visible"
         const menu = width > 880 ? ".workspace-sidebar" : ".workspace-mobile-nav";
         const personalNav = page.locator(`${menu} [data-workspace-target="local-vault"]`);
         const teamNav = page.locator(`${menu} [data-workspace-target="team-vault"]`);
+        if (width > 880) {
+          const sidebar = page.locator(".workspace-sidebar");
+          assert.equal(await sidebar.evaluate(node => node.tagName), "DIV");
+          assert.equal(await sidebar.getByRole("navigation", { name: locale === "ru" ? "Разделы Cloud" : "Cloud sections" }).count(), 1);
+          assert.equal(await sidebar.locator(".workspace-security-status small").textContent(),
+            locale === "ru" ? "Содержимое Vault шифруется на устройстве" : "Vault contents are encrypted client-side");
+        }
         assert.match(await overviewCreate.innerText(), locale === "ru" ? /личную/u : /personal/iu);
+        const heading = page.locator("#workspace-title");
+        const context = locale === "ru" ? "Обзор" : "Overview";
+        if (await heading.evaluate(node => node.tagName) !== "H1" || !await heading.isVisible()
+            || await page.title() !== `${context} · Selective Remote Cloud`) {
+          contextFailures.push(`C9 ${width}px ${locale}: visible H1 and section-specific title`);
+        }
+        const command = page.locator("#workspace-command-open");
+        assert.equal(await page.getByRole("button", { name: locale === "ru" ? "Поиск" : "Search", exact: true }).count(), 1);
+        const hint = command.locator(".workspace-command-shortcut");
+        const icon = command.locator(".workspace-command-icon");
+        if (width <= 560 ? !await icon.isVisible() || await hint.isVisible()
+            : !await hint.isVisible() || await hint.textContent() !== (mac ? "⌘K" : "Ctrl+K")) {
+          contextFailures.push(`C7 ${width}px ${locale}: search affordance and platform hint`);
+        }
+
+        await page.evaluate(() => document.dispatchEvent(new CustomEvent("selective-remote:notification-source", {
+          detail: { recipient: "11111111-1111-4111-8111-111111111111", group: "invitations", complete: true,
+            at: new Date().toISOString(),
+            observations: [{ kind: "invitation", scopeID: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+              sourceID: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb" }] },
+        })));
+        const notifications = page.locator("#workspace-notification-summary");
+        await notifications.click();
+        await page.locator('[data-notification-filter="sync"]').click();
+        assert.equal(await page.locator("#workspace-notification-badge").innerText(), "1");
+        const empty = await page.locator(".notification-empty").innerText();
+        if (empty !== (locale === "ru" ? "В этом фильтре нет уведомлений." : "No notifications match this filter.")) {
+          contextFailures.push(`C15 ${width}px ${locale}: ${empty}`);
+        }
+        await page.locator('[data-notification-filter="all"]').click();
+        assert.match(await page.locator(".notification-card").innerText(), /Приглашение|Team invitation/u);
+        await notifications.click();
         if (width <= 560) {
           const layout = await overviewCreate.evaluate(button => {
             const { left, right } = button.getBoundingClientRect();
@@ -283,6 +327,9 @@ test("workspace navigation keeps the selected scope and record creation visible"
         await team.locator('#team-view-tabs [data-team-view="access"]').click();
         assert.equal(new URL(page.url()).pathname, "/app/team-access");
         assert.match(await page.locator("#workspace-title").textContent(), /Доступ|Access/u);
+        if (await page.title() !== `${await heading.innerText()} · Selective Remote Cloud`) {
+          contextFailures.push(`C9 ${width}px ${locale}: tab title follows Team Access`);
+        }
         await team.locator('#team-view-tabs [data-team-view="teams"]').click();
         await page.goBack();
         assert.equal(await team.getAttribute("data-team-view"), "access");
@@ -352,6 +399,7 @@ test("workspace navigation keeps the selected scope and record creation visible"
       } finally { await page.close(); }
     }
     assert.deepEqual(contrastFailures, [], "light controls require at least 4.5:1 text contrast");
+    assert.deepEqual(contextFailures, [], "workspace headings, search and filters expose their context");
   } finally { await browser.close(); }
 });
 

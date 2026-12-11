@@ -245,11 +245,10 @@ struct ConnectionActivityView: View {
                 ContentUnavailableView {
                     Label("Журнал пуст", systemImage: "clock.badge.questionmark")
                 } description: {
-                    Text(
-                        store.records.isEmpty
-                            ? "Здесь появятся безопасные метаданные RDP-, SSH-, Mosh-, Telnet- и Serial-подключений."
-                            : "Измените поиск или фильтры."
-                    )
+                    let description: LocalizedStringKey = store.records.isEmpty
+                        ? "Здесь появятся безопасные метаданные RDP-, SSH-, Mosh-, Telnet- и Serial-подключений."
+                        : "Измените поиск или фильтры."
+                    Text(description)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {

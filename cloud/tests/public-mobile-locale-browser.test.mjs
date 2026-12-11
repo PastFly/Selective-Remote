@@ -30,7 +30,16 @@ test('mobile public menu switches RU/EN in both themes without losing the page',
    }
    const desktop=await browser.newPage({viewport:{width:1440,height:900},locale:'ru-RU'});
    try{await desktop.route('**/*',route=>route.fulfill({status:200,contentType:'text/html',body:'<!doctype html><html><body></body></html>'}));await desktop.goto('https://desktop-fixture.invalid/');await desktop.setContent(html);await desktop.addStyleTag({content:css});await desktop.addScriptTag({content:i18n});await desktop.evaluate(()=>{document.documentElement.classList.remove('app-booting');document.dispatchEvent(new Event('DOMContentLoaded'));});
-    assert.equal(await desktop.locator('[data-locale-switch="public"]').isVisible(),true);
+    const desktopLocales = desktop.locator('[data-locale-switch="public"]');
+    assert.equal(await desktopLocales.isVisible(),true);
+    const gallery = desktop.locator('.product-gallery');
+    assert.equal(await gallery.getByRole('img', {name: 'Синтетический макет Selective Remote для macOS'}).count(), 1);
+    assert.equal(await gallery.getByRole('img', {name: 'Синтетический макет Selective Remote Cloud'}).count(), 1);
+    assert.equal(await gallery.locator('[role="img"] :is(button, a[href], input, select, textarea, [tabindex], aside, nav)').count(), 0);
+    await desktopLocales.getByRole('button', {name: 'EN', exact: true}).click();
+    assert.equal(await gallery.getByRole('img', {name: 'Synthetic Selective Remote mockup for macOS'}).count(), 1);
+    assert.equal(await gallery.getByRole('img', {name: 'Synthetic Selective Remote Cloud mockup'}).count(), 1);
+    assert.equal(await desktop.locator('#hero-preview-overview').getByRole('tab').count(), 4);
     await desktop.locator('.site-more summary').click();assert.equal(await desktop.locator('[data-locale-switch="public-mobile"]').isVisible(),false);
    }finally{await desktop.close();}
   }finally{await browser.close();}
@@ -93,7 +102,7 @@ test("public account actions fit the header and support keyboard navigation and 
             return route.fulfill({ status: 202, json: { accepted: true } });
           }
           if (url.pathname === "/v1/me") return route.fulfill({ status: 401, json: {} });
-          const file = url.pathname === "/" ? "index.html" : basename(url.pathname);
+          const file = ["/", "/login"].includes(url.pathname) ? "index.html" : basename(url.pathname);
           const type = types[extname(file)];
           if (!type) return route.fulfill({ status: 404 });
           let body = await readFile(new URL(`../public/${file}`, import.meta.url), "utf8");
@@ -101,17 +110,17 @@ test("public account actions fit the header and support keyboard navigation and 
           if (file === "app.js") body = body.slice(0, body.lastIndexOf('\nif (typeof document !== "undefined") {'));
           await route.fulfill({ contentType: type, body });
         });
-        await page.goto(origin);
-        await page.evaluate(async ({ locale, theme }) => {
+        const initializeFixture = () => page.evaluate(async theme => {
           document.documentElement.classList.remove("app-booting");
           document.documentElement.dataset.theme = theme;
-          window.SelectiveRemoteI18n.setLocale(locale);
           const { initializeCloudAccount, initializeLocalVault, initializePortalNavigation } = await import("/app.js");
           const vaultUI = await initializeLocalVault();
           const account = await initializeCloudAccount({ vaultUI, metadata: { registrationEnabled: true } });
           const nav = initializePortalNavigation({ vaultUI, showAuthMode: account.showAuth });
           nav.sessionChanged(account.client.session());
-        }, { locale, theme });
+        }, theme);
+        await page.goto(`${origin}/?lang=${locale}`);
+        await initializeFixture();
 
         const signIn = page.locator('#public-actions [data-open-auth="login"]');
         const signUp = page.locator('#public-actions [data-open-auth="registration"]');
@@ -147,6 +156,7 @@ test("public account actions fit the header and support keyboard navigation and 
         await page.keyboard.press("ArrowRight");
         assert.equal(await active(register), true);
         assert.equal(await register.getAttribute("aria-selected"), "true");
+        assert.equal(new URL(page.url()).searchParams.get("auth"), "registration");
         assert.equal(await register.evaluate(node => getComputedStyle(node).outlineStyle), "solid");
         if (screenshotDir && width === 320) {
           await page.locator("#cloud-account").screenshot({ path: join(screenshotDir, "public-account-320-ru-light.png") });
@@ -189,6 +199,14 @@ test("public account actions fit the header and support keyboard navigation and 
         assert.equal(await register.getAttribute("aria-selected"), "true");
         assert.equal(await active(registrationForm.locator("#cloud-registration-name")), true);
         if (width === 320 || width === 1440) {
+          assert.equal(new URL(page.url()).searchParams.get("auth"), "registration");
+          await page.goBack();
+          assert.equal(await signUp.isVisible(), true);
+          await page.goForward();
+          assert.equal(await register.getAttribute("aria-selected"), "true");
+          assert.equal(await registrationForm.isVisible(), true);
+        }
+        if (width === 320 || width === 1440) {
           const account = page.locator("#cloud-account");
           await registrationForm.locator("#cloud-registration-name").fill("Synthetic Tester");
           await registrationForm.locator("#cloud-registration-email").fill("test@example.test");
@@ -206,6 +224,32 @@ test("public account actions fit the header and support keyboard navigation and 
           await checkAccountFormLocaleSwitch(page, account, recoveryForm, recoveryForm.locator("label").first());
           assert.equal(await loginForm.isHidden(), true);
           assert.equal(recoveryRequests.length, 1, "changing language does not submit the form");
+        }
+        if (width === 320) {
+          await page.goto(`${origin}/?lang=ru`);
+          await initializeFixture();
+          await signIn.click();
+          await register.click();
+          const locales = page.locator('#cloud-account [data-locale-switch="account-form"]');
+          const expectLanguage = async language => {
+            assert.equal(new URL(page.url()).searchParams.get("lang"), language);
+            assert.equal(await page.locator("html").getAttribute("lang"), language);
+          };
+          await locales.getByRole("button", { name: "EN", exact: true }).click();
+          await page.goBack();
+          assert.equal(await login.getAttribute("aria-selected"), "true");
+          await expectLanguage("ru");
+          await page.goForward();
+          assert.equal(await register.getAttribute("aria-selected"), "true");
+          await expectLanguage("en");
+          await locales.getByRole("button", { name: "RU", exact: true }).click();
+
+          await page.goto(`${origin}/login?auth=registration&lang=EN`);
+          await initializeFixture();
+          await page.reload();
+          await initializeFixture();
+          assert.equal(await register.getAttribute("aria-selected"), "true");
+          await expectLanguage("en");
         }
         assert.deepEqual(errors, []);
       } finally { await page.close(); }
@@ -254,6 +298,8 @@ test("email links recover from a temporary request failure in the same tab", {
     await page.goto(`${origin}/?lang=ru#verify-email?token=${verification.token}`);
     const verify = page.locator("#email-verification");
     await page.locator("#email-verification.error").waitFor();
+    assert.equal(await verify.getByRole("heading", { level: 1 }).count(), 1);
+    assert.equal(await page.title(), `${await verify.locator("#verification-title").innerText()} · Selective Remote Cloud`);
     assert.equal(new URL(page.url()).hash, "");
     assert.match(await verify.locator("#verification-message").innerText(), /Повторите попытку в этой вкладке/u);
     await checkAccountFormLocaleSwitch(page, verify, verify, verify.locator("#verification-title"));
@@ -275,6 +321,8 @@ test("email links recover from a temporary request failure in the same tab", {
     await password.fill(reset.password);
     await confirmation.fill(reset.password);
     const resetPanel = page.locator("#password-reset");
+    assert.equal(await resetPanel.getByRole("heading", { level: 1 }).count(), 1);
+    assert.equal(await page.title(), "Set a new password · Selective Remote Cloud");
     await checkAccountFormLocaleSwitch(page, resetPanel, resetPanel.locator("form"), resetPanel.locator("#password-reset-title"));
     assert.equal(attempts.reset, 0);
     await save.click();

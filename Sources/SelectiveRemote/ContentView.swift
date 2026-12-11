@@ -39,7 +39,7 @@ private enum ProfileTab: String, CaseIterable, Identifiable {
     }
 }
 
-private enum MainArea: String, CaseIterable, Identifiable {
+enum MainArea: String, CaseIterable, Identifiable {
     case connectionCenter = "Connection Center"
     case hosts = "Hosts"
     case ssh = "SSH"
@@ -6651,7 +6651,7 @@ private struct ProfileRow: View {
                 : profile.serialDevicePath
         }
         guard !profile.host.isEmpty else {
-            return UpdateLocalization.text(ru: "Hostname не указан", en: "Hostname Not Set")
+            return UpdateLocalization.key("hosts.hostname.unset")
         }
         guard profile.connectionType == .ssh,
               !profile.detectedOperatingSystem.isEmpty
@@ -6697,7 +6697,7 @@ private struct ProfileGridCard: View {
                         ? UpdateLocalization.text(ru: "Устройство не выбрано", en: "No device selected")
                         : profile.serialDevicePath)
                     : (profile.host.isEmpty
-                        ? UpdateLocalization.text(ru: "Hostname не указан", en: "Hostname Not Set")
+                        ? UpdateLocalization.key("hosts.hostname.unset")
                         : profile.host)
             )
                 .font(.caption2.monospaced())
