@@ -6415,6 +6415,7 @@ export function initializePortalNavigation({
   documentValue = document,
   locationValue = location,
   historyValue = history,
+  hasRestoredSession = false,
   deferredInvitationFragment = "",
   vaultUI = null,
   teamUI = null,
@@ -6848,11 +6849,12 @@ export function initializePortalNavigation({
 
   const initialPath = String(locationValue.pathname || "/");
   const requestedAuthMode = new URLSearchParams(locationValue.search).get("auth");
+  const workspaceEntry = Object.hasOwn(workspaceRoutes, initialPath);
   if (requestedAuthMode === "login" || requestedAuthMode === "registration") {
     showAuthentication(requestedAuthMode, { replace: true });
-  } else if (initialPath === "/login" || Object.hasOwn(workspaceRoutes, initialPath)) {
-    if (Object.hasOwn(workspaceRoutes, initialPath)) requestedWorkspaceRoute = initialPath;
-    showAuthentication("login", { replace: false });
+  } else if (initialPath === "/login" || workspaceEntry) {
+    if (workspaceEntry) requestedWorkspaceRoute = initialPath;
+    if (!workspaceEntry || !hasRestoredSession) showAuthentication("login", { replace: false });
   } else {
     showLanding({ replace: initialPath !== "/" });
   }
@@ -7067,18 +7069,20 @@ export async function initializePortal({
     storageUnavailableCode: storageError,
     onSessionChange: (user) => navigation?.sessionChanged(user),
   });
+  const restoredSession = account?.client.session();
   navigation = initializePortalNavigation({
     documentValue,
     locationValue,
     historyValue,
+    hasRestoredSession: Boolean(restoredSession),
     deferredInvitationFragment: storageError ? deferredInvitationFragment : "",
     vaultUI,
     teamUI: account?.teamWorkspace,
     refreshVaultSynchronizationLocale: account?.refreshVaultSynchronizationLocale,
     showAuthMode: account?.showAuth,
   });
-  navigation?.sessionChanged(account?.client.session());
-  if (account?.client.session()) {
+  navigation?.sessionChanged(restoredSession);
+  if (restoredSession) {
     await account.teamWorkspace?.refreshNotificationSources?.();
   }
   if (teamInvitation.present) {
