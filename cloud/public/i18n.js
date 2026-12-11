@@ -949,6 +949,11 @@
     if (publicMenu && !publicMenu.querySelector('[data-locale-switch="public-mobile"]')) {
       publicMenu.prepend(switchMarkup("public-mobile"));
     }
+    for (const controls of document.querySelectorAll(".account-form-tools")) {
+      if (!controls.querySelector('[data-locale-switch="account-form"]')) {
+        controls.append(switchMarkup("account-form"));
+      }
+    }
     if (workspaceFooter && !workspaceFooter.querySelector('[data-locale-switch="workspace"]')) {
       workspaceFooter.prepend(switchMarkup("workspace"));
     }

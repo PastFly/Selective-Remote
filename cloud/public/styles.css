@@ -36,7 +36,7 @@ html[data-account-action-only="true"] .shell > :not(.verification) { display:non
 .verification a { color:var(--accent2); font-weight:650; }.verification.success { border-color:#75e0b477; }.verification.error { border-color:#ff8f7a88; }
 .verification form { display:grid; gap:10px; max-width:520px; }.verification label { color:var(--muted); font-size:13px; margin-top:4px; }
 .verification input { width:100%; border:1px solid var(--line); border-radius:10px; padding:12px 14px; background:#07100d; color:var(--ink); font:inherit; }
-.verification button { justify-self:start; margin:8px 0 16px; border:0; border-radius:10px; padding:12px 18px; background:var(--accent); color:#082016; font:inherit; font-weight:750; cursor:pointer; }
+.verification button:not([data-locale]) { justify-self:start; margin:8px 0 16px; border:0; border-radius:10px; padding:12px 18px; background:var(--accent); color:#082016; font:inherit; font-weight:750; cursor:pointer; }
 .verification button:disabled { opacity:.6; cursor:wait; }
 .hero { position:relative; isolation:isolate; min-height:650px; display:grid; grid-template-columns:minmax(0,1.06fr) minmax(410px,.94fr); align-items:center; gap:58px; overflow:hidden; border-bottom:1px solid var(--line); padding:72px 0; }
 .hero-copy,.hero-preview,.auth-card { position:relative; z-index:2; }
@@ -78,7 +78,7 @@ html[data-account-action-only="true"] .shell > :not(.verification) { display:non
 .grid article { background:var(--panel); padding:30px; min-height:210px; transition:background .2s ease,transform .2s ease; }.grid article:hover { background:color-mix(in srgb,var(--panel) 92%,var(--accent)); transform:translateY(-3px); }.grid span { color:var(--accent); font-family:ui-monospace,monospace; }.grid h3 { margin:38px 0 12px; font-size:20px; }.grid p,.access p { color:var(--muted); line-height:1.55; }
 .security-story { display:grid; grid-template-columns:minmax(0,1fr) minmax(380px,.8fr); gap:60px; align-items:center; margin-top:28px; padding:52px; overflow:hidden; border:1px solid #75e0b436; border-radius:26px; background:radial-gradient(circle at 18% 20%,#75e0b419,transparent 34%),linear-gradient(145deg,#0c1814,#07100d); }.security-story-copy h2 { margin:12px 0 20px; font-size:clamp(34px,4vw,56px); line-height:1; letter-spacing:-.05em; }.security-story-copy>p:last-child { max-width:620px; margin:0; color:var(--muted); line-height:1.7; }.security-flow { display:grid; gap:0; margin:0; padding:0; list-style:none; }.security-flow li { position:relative; display:flex; align-items:center; gap:16px; min-height:92px; padding:14px 0; }.security-flow li:not(:last-child)::after { content:""; position:absolute; left:20px; top:66px; bottom:-12px; width:1px; background:linear-gradient(var(--accent),transparent); }.security-flow li>span { flex:0 0 auto; display:grid; place-items:center; width:41px; height:41px; border:1px solid #75e0b45c; border-radius:13px; background:#75e0b412; color:var(--accent); font:750 14px ui-monospace,monospace; box-shadow:0 0 25px #75e0b414; }.security-flow div { display:grid; gap:5px; }.security-flow small { color:var(--muted); }
 .auth-card { position:relative; overflow:hidden; padding:31px; border:1px solid #75e0b452; border-radius:26px; background:linear-gradient(150deg,#14231fc4,#07100de8); box-shadow:0 38px 110px #0009,0 0 0 1px #ffffff0b inset; backdrop-filter:blur(24px) saturate(120%); animation:auth-card-arrive .62s cubic-bezier(.2,.8,.2,1) both; }
-.auth-back { margin:0 0 22px; padding:0; border:0; background:transparent; color:var(--accent); font:inherit; font-weight:700; cursor:pointer; }
+.auth-back { padding:0; border:0; background:transparent; color:var(--accent); font:inherit; font-weight:700; cursor:pointer; }
 .auth-card::before { content:""; position:absolute; width:230px; height:230px; right:-95px; top:-115px; border-radius:50%; background:#75e0b425; filter:blur(12px); pointer-events:none; animation:glow-breathe 7s ease-in-out infinite; }
 .auth-card-heading { display:flex; align-items:center; gap:14px; position:relative; }
 .auth-card-heading h2 { margin:5px 0 0; font-size:25px; letter-spacing:-.025em; }
@@ -384,7 +384,7 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 :root[data-theme="light"] .workspace-stats button,:root[data-theme="light"] .workspace-devices>.vault-heading,:root[data-theme="light"] .team-onboarding form,:root[data-theme="light"] .team-columns>div,:root[data-theme="light"] .team-devices-panel,:root[data-theme="light"] .team-lifecycle,:root[data-theme="light"] .team-host-browser,:root[data-theme="light"] .personal-vault-browser,:root[data-theme="light"] .team-record-editor,:root[data-theme="light"] .vault-records article { background:var(--surface-raised); box-shadow:0 10px 32px #244b3909; }
 :root[data-theme="light"] .workspace-stats button:hover,:root[data-theme="light"] .resource-card-clickable:hover,:root[data-theme="light"] .resource-card-clickable:focus-visible { background:#f0f8f4; border-color:#8dc9b2; }
 :root[data-theme="light"] .workspace-team-metrics span,:root[data-theme="light"] .about-highlights span,:root[data-theme="light"] .donation-grid a { background:#f7fbf9; }
-:root[data-theme="light"] .verification button:enabled,
+:root[data-theme="light"] .verification button:not([data-locale]):enabled,
 :root[data-theme="light"] .access-actions button:not(.secondary):enabled,
 :root[data-theme="light"] #workspace-create:enabled,
 :root[data-theme="light"] .brand-actions button:not([data-locale]):not(.secondary):not(.modern-select-trigger):not(.modern-select-option),:root[data-theme="light"] .hero-actions button:not(.secondary),:root[data-theme="light"] .workspace-welcome button,:root[data-theme="light"] .auth-form button:not(.text-button),:root[data-theme="light"] .team-vault button:not(.secondary):not(.danger):not(.team-member-action-button):not(.modern-select-trigger):not(.modern-select-option):not([data-team-view]):not([data-record-filter]):not([data-team-record-filter],.host-scope-switcher > *,.record-filters > *),:root[data-theme="light"] .team-picker button:not(.secondary):not(.danger):not(.modern-select-trigger):not(.modern-select-option),:root[data-theme="light"] .team-section-tabs button.active,:root[data-theme="light"] .host-scope-switcher button.active,:root[data-theme="light"] .workspace-team-actions button:not(.secondary),:root[data-theme="light"] .vault-panel button:not(.secondary):not(.danger):not(.modern-select-trigger):not(.modern-select-option):not([data-record-filter]),:root[data-theme="light"] .record-form button:not(.secondary):not(.danger):not(.modern-select-trigger):not(.modern-select-option),:root[data-theme="light"] .vault-toolbar button:not(.secondary):not(.danger):not(.modern-select-trigger):not(.modern-select-option),:root[data-theme="light"] .vault-records button:not(.secondary):not(.danger):not(.modern-select-trigger):not(.modern-select-option),:root[data-theme="light"] .vault-conflicts button,:root[data-theme="light"] .app-confirmation-actions button:not(.secondary),:root[data-theme="light"] .button-link:not(.secondary) { color:#ffffff; }
@@ -881,6 +881,19 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 .locale-switch button[aria-pressed="true"] {
   color: #082016;
   background: var(--accent);
+}
+
+.account-form-tools {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.auth-card .account-form-tools { margin-bottom: 14px; }
+.account-form-tools .locale-switch { margin-inline-start: auto; }
+@media (max-width: 560px) {
+  .account-form-tools .locale-switch button { min-width: 44px; min-height: 44px; }
 }
 
 :root[data-theme="light"] .locale-switch button[aria-pressed="true"] {
