@@ -37,6 +37,34 @@ test('mobile public menu switches RU/EN in both themes without losing the page',
  });
 
 
+async function checkAccountFormLocaleSwitch(page, panel, state, representativeText) {
+  const originalLocale = await page.locator("html").getAttribute("lang");
+  const alternateLocale = originalLocale === "ru" ? "en" : "ru";
+  const switcher = panel.locator('[data-locale-switch="account-form"]');
+  assert.equal(await switcher.isVisible(), true, "the active account screen has a language switch");
+  const initialText = await representativeText.innerText();
+  const values = () => state.locator("input").evaluateAll(inputs => inputs.map(input => input.value));
+  const draft = await values();
+  const url = new URL(page.url());
+  const entries = await page.evaluate(() => history.length);
+  for (const locale of [alternateLocale, originalLocale]) {
+    const button = switcher.getByRole("button", { name: locale.toUpperCase(), exact: true });
+    const box = await button.boundingBox();
+    assert.ok(box && box.x >= 0 && box.x + box.width <= page.viewportSize().width);
+    await button.press("Enter");
+    assert.equal(await button.evaluate(node => node === document.activeElement), true);
+    assert.equal(await button.getAttribute("aria-pressed"), "true");
+    assert.equal(await switcher.getAttribute("aria-label"), locale === "ru" ? "Язык" : "Language");
+    assert.equal(await page.locator("html").getAttribute("lang"), locale);
+    assert.equal(await state.isVisible(), true);
+    assert.deepEqual(await values(), draft);
+    url.searchParams.set("lang", locale);
+    assert.equal(page.url(), url.href);
+    assert.equal(await page.evaluate(() => history.length), entries);
+    assert.equal((await representativeText.innerText()) === initialText, locale === originalLocale);
+  }
+}
+
 test("public account actions fit the header and support keyboard navigation and recovery", {
   skip: !process.env.PLAYWRIGHT_MODULE || !process.env.CHROMIUM_PATH,
   timeout: 45000,
@@ -160,6 +188,25 @@ test("public account actions fit the header and support keyboard navigation and 
         await signUp.click();
         assert.equal(await register.getAttribute("aria-selected"), "true");
         assert.equal(await active(registrationForm.locator("#cloud-registration-name")), true);
+        if (width === 320 || width === 1440) {
+          const account = page.locator("#cloud-account");
+          await registrationForm.locator("#cloud-registration-name").fill("Synthetic Tester");
+          await registrationForm.locator("#cloud-registration-email").fill("test@example.test");
+          await checkAccountFormLocaleSwitch(page, account, registrationForm, registrationForm.locator("label").first());
+          assert.equal(await register.getAttribute("aria-selected"), "true");
+
+          await login.click();
+          await loginForm.locator("#cloud-email").fill("login@example.test");
+          await loginForm.locator("#cloud-password").fill("synthetic-only-password");
+          await checkAccountFormLocaleSwitch(page, account, loginForm, loginForm.locator("label").first());
+          assert.equal(await login.getAttribute("aria-selected"), "true");
+
+          await page.locator("#cloud-show-recovery").click();
+          await recoveryEmail.fill("recover@example.test");
+          await checkAccountFormLocaleSwitch(page, account, recoveryForm, recoveryForm.locator("label").first());
+          assert.equal(await loginForm.isHidden(), true);
+          assert.equal(recoveryRequests.length, 1, "changing language does not submit the form");
+        }
         assert.deepEqual(errors, []);
       } finally { await page.close(); }
     }
@@ -209,15 +256,17 @@ test("email links recover from a temporary request failure in the same tab", {
     await page.locator("#email-verification.error").waitFor();
     assert.equal(new URL(page.url()).hash, "");
     assert.match(await verify.locator("#verification-message").innerText(), /Повторите попытку в этой вкладке/u);
+    await checkAccountFormLocaleSwitch(page, verify, verify, verify.locator("#verification-title"));
+    assert.equal(attempts.verification, 1);
     await verify.getByRole("button", { name: "Повторить", exact: true }).click();
     await page.locator("#email-verification.success").waitFor();
-    assert.equal(await verify.getByRole("button").isVisible(), false);
+    assert.equal(await verify.locator("#verification-retry").isHidden(), true);
     assert.equal(new URL(page.url()).hash, "");
     assert.equal(attempts.verification, 2);
 
     await page.goto(`${origin}/?lang=en#verify-email?token=expired-verification-token`);
     await verify.getByRole("heading", { name: "Invalid link" }).waitFor();
-    assert.equal(await verify.getByRole("button").isVisible(), false);
+    assert.equal(await verify.locator("#verification-retry").isHidden(), true);
 
     await page.goto(`${origin}/?lang=en&source=reset#reset-password?token=${reset.token}`);
     const password = page.locator("#new-password");
@@ -225,6 +274,9 @@ test("email links recover from a temporary request failure in the same tab", {
     const save = page.locator("#password-reset-form button");
     await password.fill(reset.password);
     await confirmation.fill(reset.password);
+    const resetPanel = page.locator("#password-reset");
+    await checkAccountFormLocaleSwitch(page, resetPanel, resetPanel.locator("form"), resetPanel.locator("#password-reset-title"));
+    assert.equal(attempts.reset, 0);
     await save.click();
     await page.locator("#password-reset.error").waitFor();
     assert.match(await page.locator("#password-reset-message").innerText(), /Try again in this tab/u);
