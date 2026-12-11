@@ -10,9 +10,9 @@
   <link rel="alternate" hreflang="x-default" href="/">
   <title>Selective Remote Cloud</title>
   <script src="/appearance-bootstrap.js?v=162"></script>
-  <link rel="stylesheet" href="/styles.css?v=202">
+  <link rel="stylesheet" href="/styles.css?v=203">
   <link rel="stylesheet" href="/access-manager.css">
-  <script src="/i18n.js?v=201"></script>
+  <script src="/i18n.js?v=202"></script>
 </head>
 <body>
   <div class="app-boot-screen" id="app-boot-screen" role="status" aria-live="polite" aria-label="Загрузка Selective Remote Cloud">
@@ -67,14 +67,15 @@
 
     <section class="verification" id="email-verification" aria-live="polite" hidden>
       <p class="eyebrow">ПОДТВЕРЖДЕНИЕ EMAIL</p>
-      <h2 id="verification-title">Проверяем ссылку…</h2>
+      <h2 id="verification-title" tabindex="-1">Проверяем ссылку…</h2>
       <p id="verification-message">Это займёт несколько секунд.</p>
+      <button type="button" id="verification-retry" hidden>Повторить</button>
       <a href="/" id="verification-home" hidden>Вернуться на главную</a>
     </section>
 
     <section class="verification" id="password-reset" aria-live="polite" hidden>
       <p class="eyebrow">СБРОС ПАРОЛЯ</p>
-      <h2 id="password-reset-title">Задайте новый пароль</h2>
+      <h2 id="password-reset-title" tabindex="-1">Задайте новый пароль</h2>
       <p id="password-reset-message">Минимум 12 символов.</p>
       <p id="password-reset-vault-warning">Сброс меняет только пароль входа. Он не восстанавливает ключи существующего Personal Vault: для его открытия нужны прежний пароль или сохранённые ключи. Сохраните данные с устройства, на котором Vault ещё открывается, прежде чем продолжить.</p>
       <form id="password-reset-form" method="post" action="/v1/auth/reset-password">
@@ -608,7 +609,7 @@
 
     <section class="workspace-panel workspace-devices" id="workspace-devices" hidden>
       <div class="vault-heading">
-        <div><p class="eyebrow">ACCOUNT DEVICES</p><h2>Устройства доступа</h2></div>
+        <div><p class="eyebrow">ACCOUNT DEVICES</p><h2 tabindex="-1">Устройства доступа</h2></div>
         <p>Одобряйте только свои устройства и сравнивайте SHA-256 отпечаток на обоих экранах.</p>
       </div>
       <div class="team-devices-panel">
@@ -626,7 +627,7 @@
 
     <section class="workspace-panel workspace-about" id="workspace-about" hidden>
       <div class="vault-heading">
-        <div><p class="eyebrow">SELECTIVE REMOTE</p><h2>О проекте</h2></div>
+        <div><p class="eyebrow">SELECTIVE REMOTE</p><h2 tabindex="-1">О проекте</h2></div>
       </div>
       <div class="about-layout">
         <article class="about-project-card about-hero-card">
@@ -664,7 +665,7 @@
 
     <section class="workspace-panel workspace-settings" id="workspace-settings" hidden>
       <div class="vault-heading">
-        <div><p class="eyebrow">ACCOUNT SETTINGS</p><h2>Настройки аккаунта</h2></div>
+        <div><p class="eyebrow">ACCOUNT SETTINGS</p><h2 tabindex="-1">Настройки аккаунта</h2></div>
         <p>Управление аккаунтом Selective Remote Cloud.</p>
       </div>
       <div class="account-settings-grid">
@@ -1035,7 +1036,7 @@
       <div class="command-palette-heading"><div><p class="eyebrow">БЫСТРЫЙ ПЕРЕХОД</p><h3 id="workspace-command-title">Поиск по Cloud</h3></div><button type="submit" class="secondary" aria-label="Закрыть">Esc</button></div>
       <label for="workspace-command-search">Команда, раздел или запись</label>
       <input id="workspace-command-search" type="search" maxlength="160" placeholder="Например, Host, команда или Production" autocomplete="off">
-      <div class="command-palette-results" id="workspace-command-results" role="listbox" aria-live="polite"></div>
+      <div class="command-palette-results" id="workspace-command-results" role="listbox" aria-label="Результаты поиска" aria-live="polite"></div>
     </form>
   </dialog>
   <dialog class="mobile-account-dialog" id="workspace-mobile-account" aria-labelledby="workspace-mobile-account-title">
@@ -1067,6 +1068,6 @@
       </div>
     </form>
   </dialog>
-  <script type="module" src="/app.js?v=202"></script>
+  <script type="module" src="/app.js?v=203"></script>
 </body>
 </html>

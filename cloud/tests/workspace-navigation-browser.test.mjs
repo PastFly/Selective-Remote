@@ -289,6 +289,12 @@ test("workspace navigation keeps the selected scope and record creation visible"
 
         await page.keyboard.press("Control+k");
         const search = page.locator("#workspace-command-search");
+        const commandDialog = page.locator("#workspace-command-dialog");
+        const commandResults = commandDialog.getByRole("listbox", {
+          name: locale === "ru" ? "Результаты поиска" : "Search results",
+          exact: true,
+        });
+        assert.equal(await commandResults.count(), 1, `the results list has its own accessible name in ${locale}`);
         await search.fill(locale === "ru" ? "Настройки" : "Settings");
         await search.press("ArrowDown");
         assert.match(await page.locator(":focus").textContent(), /Настройки|Settings/u);
@@ -300,8 +306,7 @@ test("workspace navigation keeps the selected scope and record creation visible"
         assert.equal(await page.locator("#workspace-settings").isVisible(), true);
 
         await page.keyboard.press("Control+k");
-        const commandDialog = page.locator("#workspace-command-dialog");
-        const commandOptions = commandDialog.getByRole("option");
+        const commandOptions = commandResults.getByRole("option");
         await search.fill(locale === "ru" ? "команд" : "team");
         assert.ok(await commandOptions.count() > 1);
         assert.equal(await commandOptions.first().locator("strong").textContent(), locale === "ru" ? "Команды" : "Teams");
@@ -347,6 +352,61 @@ test("workspace navigation keeps the selected scope and record creation visible"
       } finally { await page.close(); }
     }
     assert.deepEqual(contrastFailures, [], "light controls require at least 4.5:1 text contrast");
+  } finally { await browser.close(); }
+});
+
+test("the mobile account dialog focuses the selected heading and restores its opener on dismissal", {
+  skip: !process.env.PLAYWRIGHT_MODULE || !process.env.CHROMIUM_PATH,
+  timeout: 45000,
+}, async () => {
+  const { chromium } = await import(pathToFileURL(process.env.PLAYWRIGHT_MODULE));
+  const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_PATH, args: ["--no-sandbox"] });
+  try {
+    for (const [width, theme, locale] of [[320, "light", "ru"], [390, "graphite", "en"]]) {
+      const page = await browser.newPage({ viewport: { width, height: 900 }, hasTouch: true, isMobile: true });
+      try {
+        await page.route("**/*", async route => {
+          const url = new URL(route.request().url());
+          if (url.origin !== origin) return route.abort();
+          await fulfillWorkspaceAsset(route, url);
+        });
+        await page.context().addCookies([{ name: "sr_theme", value: theme, url: origin }]);
+        await page.goto(origin);
+        await page.evaluate(async locale => {
+          document.documentElement.classList.remove("app-booting");
+          window.SelectiveRemoteI18n.setLocale(locale);
+          const { initializePortalNavigation } = await import("/app.js");
+          initializePortalNavigation().sessionChanged({ id: "synthetic-fixture", username: "synthetic" });
+        }, locale);
+
+        const more = page.locator("#workspace-mobile-account-open");
+        const dialog = page.locator("#workspace-mobile-account");
+        const sections = [
+          ["settings", locale === "ru" ? "Настройки аккаунта" : "Account settings"],
+          ["devices", locale === "ru" ? "Устройства доступа" : "Access devices"],
+          ["about", locale === "ru" ? "О проекте" : "About"],
+        ];
+        for (const [section, name] of sections) {
+          await more.press("Enter");
+          await dialog.locator(`[data-workspace-target="workspace-${section}"]`).press("Enter");
+          const heading = page.locator(`#workspace-${section}`).getByRole("heading", { name, level: 2, exact: true });
+          assert.equal(await dialog.isHidden(), true);
+          assert.equal(new URL(page.url()).pathname, `/app/${section}`);
+          assert.equal(await heading.isVisible(), true);
+          assert.equal(await heading.evaluate(node => node === document.activeElement), true, `${locale} ${section} receives focus`);
+        }
+
+        await more.dispatchEvent("click"); // Some browsers activate a button without first focusing it.
+        await page.keyboard.press("Escape");
+        assert.equal(await dialog.isHidden(), true);
+        assert.equal(await more.evaluate(node => node === document.activeElement), true, "Escape restores focus to More");
+
+        await more.tap();
+        await dialog.getByRole("button", { name: locale === "ru" ? "Закрыть" : "Close", exact: true }).tap();
+        assert.equal(await dialog.isHidden(), true);
+        assert.equal(await more.evaluate(node => node === document.activeElement), true, "Close restores focus to More");
+      } finally { await page.close(); }
+    }
   } finally { await browser.close(); }
 });
 

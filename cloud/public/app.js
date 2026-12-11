@@ -249,32 +249,40 @@ export function consumeTeamInvitationFragment(locationValue, historyValue) {
   return consumeTokenFragment(teamInvitationPrefix, locationValue, historyValue);
 }
 
+async function submitAccountLinkAction(path, body, { success, invalidToken }, fetchValue) {
+  let response, result;
+  try {
+    response = await fetchValue(path, {
+      method: "POST",
+      headers: { Accept: "application/json", "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+      cache: "no-store",
+      credentials: "omit",
+      referrerPolicy: "no-referrer",
+    });
+    result = await response.json();
+  } catch {
+    throw new Error("account_link_unavailable");
+  }
+  if (response.ok && result?.[success] === true) return;
+  if (response.status === 400 && (result?.error === invalidToken || result?.error === "invalid_password")) {
+    throw new Error(result.error);
+  }
+  throw new Error("account_link_unavailable");
+}
+
 export async function submitEmailVerification(token, fetchValue = fetch) {
-  const response = await fetchValue("/v1/auth/verify-email", {
-    method: "POST",
-    headers: { Accept: "application/json", "Content-Type": "application/json" },
-    body: JSON.stringify({ token }),
-    cache: "no-store",
-    credentials: "omit",
-    referrerPolicy: "no-referrer",
-  });
-  if (!response.ok) throw new Error("invalid_verification_token");
-  const result = await response.json();
-  if (result?.verified !== true) throw new Error("invalid_verification_token");
+  await submitAccountLinkAction("/v1/auth/verify-email", { token }, {
+    success: "verified",
+    invalidToken: "invalid_verification_token",
+  }, fetchValue);
 }
 
 export async function submitPasswordReset(token, password, fetchValue = fetch) {
-  const response = await fetchValue("/v1/auth/reset-password", {
-    method: "POST",
-    headers: { Accept: "application/json", "Content-Type": "application/json" },
-    body: JSON.stringify({ token, password }),
-    cache: "no-store",
-    credentials: "omit",
-    referrerPolicy: "no-referrer",
-  });
-  if (!response.ok) throw new Error("password_reset_failed");
-  const result = await response.json();
-  if (result?.reset !== true) throw new Error("password_reset_failed");
+  await submitAccountLinkAction("/v1/auth/reset-password", { token, password }, {
+    success: "reset",
+    invalidToken: "invalid_password_reset_token",
+  }, fetchValue);
 }
 
 export function localVaultRecordData(type, { title, target, secret }, baseData = null) {
@@ -6599,6 +6607,7 @@ export function initializePortalNavigation({
       setPath(requestedWorkspaceRoute);
       button.closest("dialog")?.close?.();
       if (!button.hasAttribute("data-preserve-scroll")) workspace.scrollIntoView?.({ block: "start" });
+      if (mobileAccount?.contains(button)) documentValue.getElementById(target)?.querySelector(".vault-heading h2")?.focus();
       if (button.hasAttribute("data-focus-team-invitations")) documentValue.querySelector("#team-pending-invitations")?.focus?.();
     });
   }
@@ -6609,6 +6618,7 @@ export function initializePortalNavigation({
   const commandOpen = documentValue.querySelector("#workspace-command-open");
   const workspaceCreate = documentValue.querySelector("#workspace-create");
   const mobileAccount = documentValue.querySelector("#workspace-mobile-account");
+  const mobileAccountOpen = documentValue.querySelector("#workspace-mobile-account-open");
   const syncState = documentValue.querySelector("#workspace-sync-state");
   const syncDetails = documentValue.querySelector("#workspace-sync-details");
   let syncPresentation = createSyncPresentationState();
@@ -6714,8 +6724,9 @@ export function initializePortalNavigation({
     create.focus();
     create.click();
   });
-  documentValue.querySelector("#workspace-mobile-account-open")?.addEventListener("click", () => {
+  mobileAccountOpen?.addEventListener("click", () => {
     setText(documentValue.querySelector("#workspace-mobile-account-name"), documentValue.querySelector("#cloud-account-name")?.textContent ?? "");
+    mobileAccountOpen.focus();
     mobileAccount?.showModal?.();
   });
   documentValue.querySelector("#workspace-mobile-logout")?.addEventListener("click", () => {
@@ -6854,6 +6865,121 @@ async function updateServiceStatus(documentValue, fetchValue) {
   }
 }
 
+const accountLinkUnavailableMessage = "Не удалось связаться с Cloud. Повторите попытку в этой вкладке.";
+
+function showEmailVerification(documentValue, token, fetchValue) {
+  const panel = documentValue.querySelector("#email-verification");
+  const title = documentValue.querySelector("#verification-title");
+  const message = documentValue.querySelector("#verification-message");
+  const retry = documentValue.querySelector("#verification-retry");
+  const home = documentValue.querySelector("#verification-home");
+  panel.hidden = false;
+
+  const showInvalid = () => {
+    panel.classList.add("error");
+    title.textContent = "Ссылка недействительна";
+    message.textContent = "Она могла истечь или уже была использована. Запросите новое письмо позже.";
+    retry.hidden = true;
+    home.hidden = false;
+  };
+  if (!token) {
+    showInvalid();
+    return;
+  }
+
+  const verify = async () => {
+    if (!token || retry.disabled) return;
+    retry.disabled = true;
+    panel.classList.remove("error");
+    title.textContent = "Проверяем ссылку…";
+    message.textContent = "Это займёт несколько секунд.";
+    try {
+      await submitEmailVerification(token, fetchValue);
+      token = null;
+      panel.classList.add("success");
+      title.textContent = "Email подтверждён";
+      message.textContent = "Теперь можно вернуться в Selective Remote и войти в аккаунт.";
+      retry.hidden = true;
+    } catch (error) {
+      if (error.message === "invalid_verification_token") {
+        token = null;
+        showInvalid();
+      } else {
+        panel.classList.add("error");
+        title.textContent = "Не удалось подтвердить адрес";
+        message.textContent = accountLinkUnavailableMessage;
+        retry.hidden = false;
+      }
+    } finally {
+      retry.disabled = false;
+      home.hidden = false;
+      queueMicrotask(() => title.focus());
+    }
+  };
+  retry.addEventListener("click", verify);
+  void verify();
+}
+
+function showPasswordReset(documentValue, token, fetchValue) {
+  const panel = documentValue.querySelector("#password-reset");
+  const form = documentValue.querySelector("#password-reset-form");
+  const title = documentValue.querySelector("#password-reset-title");
+  const message = documentValue.querySelector("#password-reset-message");
+  const password = documentValue.querySelector("#new-password");
+  const confirmation = documentValue.querySelector("#confirm-password");
+  const button = form.querySelector('button[type="submit"]');
+  const home = documentValue.querySelector("#password-reset-home");
+  panel.hidden = false;
+
+  const finish = () => {
+    token = null;
+    form.reset();
+    form.hidden = true;
+    home.hidden = false;
+  };
+  const showInvalid = () => {
+    finish();
+    panel.classList.add("error");
+    title.textContent = "Ссылка недействительна";
+    message.textContent = "Она могла истечь или уже была использована.";
+  };
+  if (!token) {
+    showInvalid();
+    return;
+  }
+
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (!token || button.disabled) return;
+    if (password.value !== confirmation.value) {
+      message.textContent = "Пароли не совпадают.";
+      return;
+    }
+    button.disabled = true;
+    panel.classList.remove("error");
+    try {
+      await submitPasswordReset(token, password.value, fetchValue);
+      finish();
+      panel.classList.add("success");
+      title.textContent = "Пароль изменён";
+      message.textContent = "Все прежние сессии отозваны. Войдите с новым паролем. Ключи существующего Personal Vault не изменены и не восстановлены.";
+    } catch (error) {
+      if (error.message === "invalid_password_reset_token") {
+        showInvalid();
+      } else {
+        panel.classList.add("error");
+        message.textContent = error.message === "invalid_password"
+          ? "Новый пароль должен содержать не менее 12 символов."
+          : accountLinkUnavailableMessage;
+      }
+    } finally {
+      button.disabled = false;
+      if (form.hidden) queueMicrotask(() => title.focus());
+      else if (documentValue.activeElement === documentValue.body) button.focus();
+    }
+  });
+}
+
 export async function initializePortal({
   documentValue = document,
   locationValue = location,
@@ -6863,68 +6989,10 @@ export async function initializePortal({
   initializeHeroPreview({ documentValue });
   const verification = consumeVerificationFragment(locationValue, historyValue);
   const passwordReset = consumePasswordResetFragment(locationValue, historyValue);
-  if (verification.present) {
-    const panel = documentValue.querySelector("#email-verification");
-    const title = documentValue.querySelector("#verification-title");
-    const message = documentValue.querySelector("#verification-message");
-    const home = documentValue.querySelector("#verification-home");
-    panel.hidden = false;
-    try {
-      if (!verification.token) throw new Error("invalid_verification_token");
-      await submitEmailVerification(verification.token, fetchValue);
-      panel.classList.add("success");
-      title.textContent = "Email подтверждён";
-      message.textContent = "Теперь можно вернуться в Selective Remote и войти в аккаунт.";
-    } catch {
-      panel.classList.add("error");
-      title.textContent = "Ссылка недействительна";
-      message.textContent = "Она могла истечь или уже была использована. Запросите новое письмо позже.";
-    }
-    home.hidden = false;
-  }
-  if (passwordReset.present) {
-    const panel = documentValue.querySelector("#password-reset");
-    const form = documentValue.querySelector("#password-reset-form");
-    const title = documentValue.querySelector("#password-reset-title");
-    const message = documentValue.querySelector("#password-reset-message");
-    const password = documentValue.querySelector("#new-password");
-    const confirmation = documentValue.querySelector("#confirm-password");
-    const home = documentValue.querySelector("#password-reset-home");
-    panel.hidden = false;
-    if (!passwordReset.token) {
-      panel.classList.add("error");
-      title.textContent = "Ссылка недействительна";
-      message.textContent = "Она могла истечь или уже была использована.";
-      form.hidden = true;
-      home.hidden = false;
-    } else {
-      form.addEventListener("submit", async (event) => {
-        event.preventDefault();
-        if (password.value !== confirmation.value) {
-          message.textContent = "Пароли не совпадают.";
-          return;
-        }
-        const button = form.querySelector("button");
-        button.disabled = true;
-        try {
-          await submitPasswordReset(passwordReset.token, password.value, fetchValue);
-          password.value = "";
-          confirmation.value = "";
-          form.hidden = true;
-          panel.classList.add("success");
-          title.textContent = "Пароль изменён";
-          message.textContent = "Все прежние сессии отозваны. Войдите с новым паролем. Ключи существующего Personal Vault не изменены и не восстановлены.";
-          home.hidden = false;
-        } catch {
-          panel.classList.add("error");
-          message.textContent = "Не удалось изменить пароль. Ссылка могла истечь или уже была использована.";
-          button.disabled = false;
-        }
-      });
-    }
-  }
   if (verification.present || passwordReset.present) {
     documentValue.documentElement.dataset.accountActionOnly = "true";
+    if (verification.present) showEmailVerification(documentValue, verification.token, fetchValue);
+    else showPasswordReset(documentValue, passwordReset.token, fetchValue);
     return;
   }
   let storageError = null;
