@@ -45,6 +45,55 @@ test('mobile public menu switches RU/EN in both themes without losing the page',
   }finally{await browser.close();}
  });
 
+test("the public Cloud gallery keeps its final host row above the footer as it reflows", {
+  skip: !process.env.PLAYWRIGHT_MODULE || !process.env.CHROMIUM_PATH,
+  timeout: 30000,
+}, async () => {
+  const { chromium } = await import(pathToFileURL(process.env.PLAYWRIGHT_MODULE));
+  const origin = "http://127.0.0.1:41757";
+  const types = { ".html": "text/html", ".css": "text/css", ".js": "text/javascript" };
+  const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_PATH, args: ["--no-sandbox"] });
+  try {
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, serviceWorkers: "block" });
+    page.setDefaultTimeout(8000);
+    await page.route("**/*", async route => {
+      const request = route.request();
+      const url = new URL(request.url());
+      if (url.origin !== origin || request.method() !== "GET") return route.abort();
+      if (url.pathname === "/v1/me") return route.fulfill({ status: 401, json: {} });
+      if (url.pathname === "/v1/meta") return route.fulfill({ json: { apiVersion: 1, registrationEnabled: false } });
+      const file = url.pathname === "/" ? "index.html" : basename(url.pathname);
+      const contentType = types[extname(file)];
+      return contentType ? route.fulfill({ contentType, body: await readFile(new URL(`../public/${file}`, import.meta.url)) })
+        : route.fulfill({ status: 404 });
+    });
+
+    await page.goto(`${origin}/?lang=en`);
+    await page.locator('#app-confirmation-dialog[open] button[value="cancel"]').click();
+    const frame = page.locator(".product-shot-browser .product-shot-frame");
+    await frame.getByRole("img", { name: "Synthetic Selective Remote Cloud mockup" }).waitFor();
+
+    for (const [width, columns] of [[1440, 2], [881, 2], [880, 1], [390, 1], [320, 1], [1440, 2]]) {
+      await page.setViewportSize({ width, height: 900 });
+      const layout = await frame.evaluate(frame => {
+        const row = frame.querySelector(".product-mock-cloud article:last-of-type").getBoundingClientRect();
+        const footer = frame.querySelector(".product-mock-cloud footer").getBoundingClientRect();
+        const gallery = frame.closest(".product-gallery-grid");
+        return {
+          columns: getComputedStyle(gallery).gridTemplateColumns.split(" ").length,
+          rowHeight: row.height, rowBottom: row.bottom,
+          footerHeight: footer.height, footerTop: footer.top, footerBottom: footer.bottom,
+          frameBottom: frame.getBoundingClientRect().bottom,
+        };
+      });
+      assert.equal(layout.columns, columns, `gallery column count at ${width}px`);
+      assert.ok(layout.rowHeight > 0 && layout.footerHeight > 0, `gallery row and footer remain visible at ${width}px`);
+      assert.ok(layout.rowBottom < layout.footerTop, `host row overlaps the Cloud footer at ${width}px`);
+      assert.ok(layout.footerBottom <= layout.frameBottom, `Cloud footer is clipped at ${width}px`);
+    }
+  } finally { await browser.close(); }
+});
+
 
 async function checkAccountFormLocaleSwitch(page, panel, state, representativeText) {
   const originalLocale = await page.locator("html").getAttribute("lang");

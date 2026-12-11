@@ -471,10 +471,12 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 .product-mock-list article em { display:grid; gap:2px; justify-items:end; }
 .product-mock-list article em b { color:#55c98a; font-size:5px; font-style:normal; }
 .product-mock-list footer,.product-mock-cloud footer { display:flex; align-items:center; justify-content:space-between; padding-top:7px; border-top:1px solid #ffffff0b; color:var(--mock-muted); font-size:5px; }
-.product-mock-browser { --accent:#75e0b4; --mock-muted:#9baea4; background:radial-gradient(circle at 75% -10%,#75e0b418,transparent 42%),#050b09; }
+/* Keep the preferred aspect ratio when the contents fit, and grow the Cloud frame when they need more room. */
+.product-shot-browser .product-shot-frame { display:grid; overflow:clip; }
+.product-mock-browser { display:grid; grid-template-rows:auto 1fr; height:auto; --accent:#75e0b4; --mock-muted:#9baea4; background:radial-gradient(circle at 75% -10%,#75e0b418,transparent 42%),#050b09; }
 .product-mock-browserbar { background:#111915; }
 .product-mock-browserbar span { background:#060b09; }
-.product-mock-cloud { display:grid; grid-template-rows:auto auto auto minmax(0,1fr) auto; height:calc(100% - 32px); padding:13px 15px 8px; box-sizing:border-box; }
+.product-mock-cloud { display:grid; grid-template-rows:auto auto auto 1fr auto; padding:13px 15px 8px; }
 .product-mock-cloud header { margin-bottom:9px; }
 .product-mock-cloud header strong { font-size:11px; }
 .product-mock-cloud header>span { padding:4px 6px; border:1px solid #75e0b42b; border-radius:99px; background:#75e0b40a; }
@@ -484,7 +486,7 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 .product-mock-cloud-tools { display:flex; gap:7px; margin-bottom:8px; }
 .product-mock-cloud-tools .product-mock-search { display:flex; gap:5px; flex:1; padding:6px 8px; border:1px solid #ffffff0d; border-radius:7px; color:var(--mock-muted); background:#07100d; font-size:6px; }
 .product-mock-cloud-tools .product-mock-action { padding:5px 8px; border:1px solid #75e0b447; border-radius:7px; color:#07100d; background:var(--accent); font:13px Arial,sans-serif; }
-.product-mock-cloud section { min-height:0; }
+.product-mock-cloud section { padding-bottom:4px; }
 .product-mock-cloud-head { display:grid; grid-template-columns:minmax(0,1fr) 78px 43px; gap:8px; padding:0 10px 3px 23px; color:var(--mock-muted); font-size:5px; }
 .product-mock-cloud article { grid-template-columns:7px minmax(0,1fr) 78px 43px; gap:7px; margin-top:4px; padding:7px 9px; border-radius:7px; }
 .product-mock-cloud article.selected { border-color:#75e0b43b; background:#0a1712; }
