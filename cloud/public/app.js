@@ -6491,10 +6491,20 @@ export function initializePortalNavigation({
   const workspaceHeader = documentValue.querySelector(".workspace-header");
   if (workspaceHeader) workspaceHeader.hidden = false;
 
-  function setPath(path, replace = false) {
-    if (locationValue.pathname === path && (!deferredInvitationFragment || locationValue.hash === deferredInvitationFragment)) return;
+  function setPath(path, replace = false, search = null) {
+    if (locationValue.pathname === path && (search === null || locationValue.search === search)
+      && (!deferredInvitationFragment || locationValue.hash === deferredInvitationFragment)) return;
     const method = replace ? "replaceState" : "pushState";
-    historyValue[method]?.({}, "", `${path}${deferredInvitationFragment}`);
+    historyValue[method]?.({}, "", `${path}${search ?? ""}${deferredInvitationFragment}`);
+  }
+
+  function setAuthenticationPath(mode, replace = false) {
+    const query = new URLSearchParams();
+    if (mode === "registration") query.set("auth", "registration");
+    const language = new URLSearchParams(locationValue.search).get("lang");
+    if (language === "ru" || language === "en") query.set("lang", language);
+    const search = query.toString();
+    setPath("/login", replace, search ? `?${search}` : "");
   }
 
   function selectWorkspacePanel(target, recordFilter = null, teamView = null, teamRecordFilter = null) {
@@ -6571,7 +6581,7 @@ export function initializePortalNavigation({
     publicAccess.hidden = true;
     workspace.hidden = true;
     showAuthMode(mode);
-    setPath("/login", replace);
+    setAuthenticationPath(mode, replace);
     documentValue.querySelector(mode === "registration" ? "#cloud-registration-name" : "#cloud-email")?.focus();
   }
 
@@ -6592,6 +6602,11 @@ export function initializePortalNavigation({
 
   for (const button of documentValue.querySelectorAll("[data-open-auth]")) {
     button.addEventListener("click", () => showAuthentication(button.dataset.openAuth || "login"));
+  }
+  for (const [selector, mode] of [
+    ["#cloud-login-tab", "login"], ["#cloud-register-tab", "registration"], ["#cloud-registration-done", "login"],
+  ]) {
+    documentValue.querySelector(selector)?.addEventListener("click", () => setAuthenticationPath(mode));
   }
   authBack.addEventListener("click", () => showLanding());
   for (const button of workspaceButtons) {
@@ -6616,6 +6631,10 @@ export function initializePortalNavigation({
   const commandSearch = documentValue.querySelector("#workspace-command-search");
   const commandResults = documentValue.querySelector("#workspace-command-results");
   const commandOpen = documentValue.querySelector("#workspace-command-open");
+  const browser = documentValue.defaultView?.navigator;
+  const platform = browser?.userAgentData?.platform || browser?.platform || "";
+  const commandShortcut = /Mac|iPhone|iPad|iPod/i.test(platform) ? "⌘K" : "Ctrl+K";
+  setText(commandOpen?.querySelector?.(".workspace-command-shortcut"), commandShortcut);
   const workspaceCreate = documentValue.querySelector("#workspace-create");
   const mobileAccount = documentValue.querySelector("#workspace-mobile-account");
   const mobileAccountOpen = documentValue.querySelector("#workspace-mobile-account-open");
@@ -6835,8 +6854,10 @@ export function initializePortalNavigation({
   }
   documentValue.defaultView?.addEventListener("popstate", () => {
     if (sessionActive && Object.hasOwn(workspaceRoutes, locationValue.pathname)) showWorkspace({ replace: true });
-    else if (locationValue.pathname === "/login") showAuthentication("login", { replace: true });
-    else showLanding({ replace: true });
+    else if (locationValue.pathname === "/login") {
+      const mode = new URLSearchParams(locationValue.search).get("auth") === "registration" ? "registration" : "login";
+      showAuthentication(mode, { replace: true });
+    } else showLanding({ replace: true });
   });
   return view;
 }

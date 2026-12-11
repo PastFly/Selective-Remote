@@ -10,9 +10,9 @@
   <link rel="alternate" hreflang="x-default" href="/">
   <title>Selective Remote Cloud</title>
   <script src="/appearance-bootstrap.js?v=162"></script>
-  <link rel="stylesheet" href="/styles.css?v=204">
+  <link rel="stylesheet" href="/styles.css?v=205">
   <link rel="stylesheet" href="/access-manager.css">
-  <script src="/i18n.js?v=203"></script>
+  <script src="/i18n.js?v=204"></script>
 </head>
 <body>
   <div class="app-boot-screen" id="app-boot-screen" role="status" aria-live="polite" aria-label="Загрузка Selective Remote Cloud">
@@ -67,7 +67,7 @@
 
     <section class="verification" id="email-verification" aria-live="polite" hidden>
       <div class="account-form-tools"><span class="eyebrow">ПОДТВЕРЖДЕНИЕ EMAIL</span></div>
-      <h2 id="verification-title" tabindex="-1">Проверяем ссылку…</h2>
+      <h1 id="verification-title" tabindex="-1">Проверяем ссылку…</h1>
       <p id="verification-message">Это займёт несколько секунд.</p>
       <button type="button" id="verification-retry" hidden>Повторить</button>
       <a href="/" id="verification-home" hidden>Вернуться на главную</a>
@@ -75,7 +75,7 @@
 
     <section class="verification" id="password-reset" aria-live="polite" hidden>
       <div class="account-form-tools"><span class="eyebrow">СБРОС ПАРОЛЯ</span></div>
-      <h2 id="password-reset-title" tabindex="-1">Задайте новый пароль</h2>
+      <h1 id="password-reset-title" tabindex="-1">Задайте новый пароль</h1>
       <p id="password-reset-message">Минимум 12 символов.</p>
       <p id="password-reset-vault-warning">Сброс меняет только пароль входа. Он не восстанавливает ключи существующего Personal Vault: для его открытия нужны прежний пароль или сохранённые ключи. Сохраните данные с устройства, на котором Vault ещё открывается, прежде чем продолжить.</p>
       <form id="password-reset-form" method="post" action="/v1/auth/reset-password">
@@ -305,11 +305,11 @@
             <div class="product-shot-label"><span>macOS</span><strong>Selective Remote</strong><small>Нативное управление подключениями</small></div>
             <div class="product-shot-frame">
               <div class="product-mock product-mock-macos" role="img" aria-label="Синтетический макет Selective Remote для macOS">
-                <div class="product-mock-titlebar"><i></i><i></i><i></i><span>Selective Remote</span><b>DEMO DATA</b></div>
-                <div class="product-mock-body">
-                  <aside><strong>SR</strong><span class="active"><i>⌁</i> Hosts</span><span><i>◇</i> Credentials</span><span><i>⌘</i> Snippets</span><span><i>◉</i> Devices</span><small>PERSONAL</small><span><i>☁</i> Cloud Vault</span></aside>
-                  <section class="product-mock-tree"><header><strong>Hosts</strong><button type="button" tabindex="-1">＋</button></header><label>⌕ <span>Поиск</span></label><small>ИЗБРАННОЕ</small><span>★ Все подключения</span><small>ПАПКИ</small><span class="active">▾ Production <b>3</b></span><span>⌙ Edge</span><span>⌙ Web</span><span>› Development <b>2</b></span></section>
-                  <section class="product-mock-list"><header><div><small>PRODUCTION</small><strong>Подключения</strong></div><button type="button" tabindex="-1">＋ Новый Host</button></header><div class="product-mock-toolbar"><span>⌕ Поиск по Production</span><b>Сортировка⌄</b></div><section class="product-mock-rows"><article class="selected"><i></i><div><strong>edge-gateway</strong><small>SSH · edge.demo.example</small></div><em><b>Online</b> 22</em></article><article><i></i><div><strong>web-staging</strong><small>SSH · staging.demo.example</small></div><em><b>Online</b> 22</em></article><article><i class="idle"></i><div><strong>office-workspace</strong><small>RDP · office.demo.example</small></div><em>Offline · 3389</em></article></section><footer><span>3 подключения</span><span>Обновлено сейчас</span></footer></section>
+                <div class="product-mock-titlebar" aria-hidden="true"><i></i><i></i><i></i><span>Selective Remote</span><b>DEMO DATA</b></div>
+                <div class="product-mock-body" aria-hidden="true">
+                  <div class="product-mock-sidebar"><strong>SR</strong><span class="active"><i>⌁</i> Hosts</span><span><i>◇</i> Credentials</span><span><i>⌘</i> Snippets</span><span><i>◉</i> Devices</span><small>PERSONAL</small><span><i>☁</i> Cloud Vault</span></div>
+                  <section class="product-mock-tree"><header><strong>Hosts</strong><span class="product-mock-action">＋</span></header><div class="product-mock-search">⌕ <span>Поиск</span></div><small>ИЗБРАННОЕ</small><span>★ Все подключения</span><small>ПАПКИ</small><span class="active">▾ Production <b>3</b></span><span>⌙ Edge</span><span>⌙ Web</span><span>› Development <b>2</b></span></section>
+                  <section class="product-mock-list"><header><div><small>PRODUCTION</small><strong>Подключения</strong></div><span class="product-mock-action">＋ Новый Host</span></header><div class="product-mock-toolbar"><span>⌕ Поиск по Production</span><b>Сортировка⌄</b></div><section class="product-mock-rows"><article class="selected"><i></i><div><strong>edge-gateway</strong><small>SSH · edge.demo.example</small></div><em><b>Online</b> 22</em></article><article><i></i><div><strong>web-staging</strong><small>SSH · staging.demo.example</small></div><em><b>Online</b> 22</em></article><article><i class="idle"></i><div><strong>office-workspace</strong><small>RDP · office.demo.example</small></div><em>Offline · 3389</em></article></section><footer><span>3 подключения</span><span>Обновлено сейчас</span></footer></section>
                 </div>
               </div>
             </div>
@@ -318,8 +318,8 @@
             <div class="product-shot-label"><span>Browser</span><strong>Selective Remote Cloud</strong><small>Командный доступ из браузера</small></div>
             <div class="product-shot-frame">
               <div class="product-mock product-mock-browser" role="img" aria-label="Синтетический макет Selective Remote Cloud">
-                <div class="product-mock-browserbar"><i></i><i></i><i></i><span>cloud.demo.example</span><b>DEMO DATA</b></div>
-                <div class="product-mock-cloud"><header><div><small>TEAM VAULT</small><strong>Platform Team</strong></div><span>● Зашифровано</span></header><nav><b>Hosts <em>4</em></b><span>Credentials <em>6</em></span><span>Snippets <em>3</em></span></nav><div class="product-mock-cloud-tools"><label>⌕ <span>Название, адрес или папка</span></label><button type="button" tabindex="-1">＋ Добавить Host</button></div><section><div class="product-mock-cloud-head"><span>HOST</span><span>ПАПКА</span><span>СТАТУС</span></div><article><i></i><div><strong>gateway-edge</strong><small>SSH · gateway.demo.example</small></div><em>Infrastructure</em><b>Online</b></article><article class="selected"><i></i><div><strong>database-primary</strong><small>SSH · db.demo.example</small></div><em>Production</em><b>Online</b></article><article><i class="idle"></i><div><strong>design-workspace</strong><small>RDP · workspace.demo.example</small></div><em>Office</em><b>Offline</b></article></section><footer><span>3 из 4 Hosts</span><span>Синхронизировано сейчас</span></footer></div>
+                <div class="product-mock-browserbar" aria-hidden="true"><i></i><i></i><i></i><span>cloud.demo.example</span><b>DEMO DATA</b></div>
+                <div class="product-mock-cloud" aria-hidden="true"><header><div><small>TEAM VAULT</small><strong>Platform Team</strong></div><span>● Зашифровано</span></header><div class="product-mock-cloud-tabs"><b>Hosts <em>4</em></b><span>Credentials <em>6</em></span><span>Snippets <em>3</em></span></div><div class="product-mock-cloud-tools"><div class="product-mock-search">⌕ <span>Название, адрес или папка</span></div><span class="product-mock-action">＋ Добавить Host</span></div><section><div class="product-mock-cloud-head"><span>HOST</span><span>ПАПКА</span><span>СТАТУС</span></div><article><i></i><div><strong>gateway-edge</strong><small>SSH · gateway.demo.example</small></div><em>Infrastructure</em><b>Online</b></article><article class="selected"><i></i><div><strong>database-primary</strong><small>SSH · db.demo.example</small></div><em>Production</em><b>Online</b></article><article><i class="idle"></i><div><strong>design-workspace</strong><small>RDP · workspace.demo.example</small></div><em>Office</em><b>Offline</b></article></section><footer><span>3 из 4 Hosts</span><span>Синхронизировано сейчас</span></footer></div>
               </div>
             </div>
           </figure>
@@ -328,7 +328,7 @@
     </section>
 
     <section class="workspace-layout" id="cloud-workspace" hidden>
-      <aside class="workspace-sidebar">
+      <div class="workspace-sidebar">
         <div class="workspace-logo"><span>SR</span><strong>Cloud</strong></div>
         <nav aria-label="Разделы Cloud">
           <button type="button" class="active" data-nav-icon="⌂" data-workspace-target="workspace-overview">Обзор</button>
@@ -343,7 +343,7 @@
         <div class="workspace-security" id="workspace-sidebar-footer">
           <div class="workspace-security-status">
             <span class="workspace-security-icon" aria-hidden="true">✓</span>
-            <span><strong>Сквозное шифрование</strong><small>E2EE активно на этом устройстве</small></span>
+            <span><strong>Сквозное шифрование</strong><small>Содержимое Vault шифруется на устройстве</small></span>
           </div>
           <label class="theme-control workspace-theme">
             <span>Оформление</span>
@@ -359,11 +359,11 @@
             <button type="button" class="secondary" id="cloud-logout" aria-label="Выйти из Cloud">Выйти</button>
           </div>
         </div>
-      </aside>
+      </div>
 
       <div class="workspace-main">
         <header class="workspace-header">
-          <div><p class="eyebrow">SELECTIVE REMOTE CLOUD</p><h2 id="workspace-title">Обзор</h2></div>
+          <div><p class="eyebrow">SELECTIVE REMOTE CLOUD</p><h1 id="workspace-title">Обзор</h1></div>
           <div class="workspace-global-actions">
             <details class="workspace-notification-details" id="workspace-notification-details">
               <summary id="workspace-notification-summary" aria-label="Уведомления"><svg aria-hidden="true" viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9"/><path d="M10 21h4"/></svg><b id="workspace-notification-badge" hidden></b></summary>
@@ -386,7 +386,10 @@
                 <p id="workspace-sync-note">Другие Team Vaults: не проверены в этой вкладке.</p>
               </div>
             </details>
-            <button type="button" class="secondary" id="workspace-command-open" aria-keyshortcuts="Meta+K Control+K" data-tooltip="Быстрый переход к разделу или записи">⌘K Поиск</button>
+            <button type="button" class="secondary" id="workspace-command-open" aria-label="Поиск" aria-keyshortcuts="Meta+K Control+K" data-tooltip="Быстрый переход к разделу или записи">
+              <svg class="workspace-command-icon" aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></svg>
+              <span class="workspace-command-shortcut" aria-hidden="true">Ctrl+K</span> <span class="workspace-command-label">Поиск</span>
+            </button>
             <button type="button" id="workspace-create" data-tooltip="Создать запись в личном Vault">＋ Добавить личную запись</button>
           </div>
         </header>
@@ -1070,6 +1073,6 @@
       </div>
     </form>
   </dialog>
-  <script type="module" src="/app.js?v=203"></script>
+  <script type="module" src="/app.js?v=204"></script>
 </body>
 </html>

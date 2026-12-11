@@ -121,8 +121,12 @@ export function createNotificationCenter({ documentValue, onRoute }) {
     if (!items.length) {
       const empty = documentValue.createElement("p");
       empty.className = "notification-empty";
-      empty.textContent = english ? "You're all caught up. No items need your attention."
-        : "Всё в порядке. Нет событий, требующих вашего внимания.";
+      if (filter === "all") {
+        empty.textContent = english ? "You're all caught up. No items need your attention."
+          : "Всё в порядке. Нет событий, требующих вашего внимания.";
+      } else {
+        empty.textContent = english ? "No notifications match this filter." : "В этом фильтре нет уведомлений.";
+      }
       list.append(empty);
       return;
     }
