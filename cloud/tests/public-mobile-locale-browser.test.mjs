@@ -102,7 +102,7 @@ test("public account actions fit the header and support keyboard navigation and 
             return route.fulfill({ status: 202, json: { accepted: true } });
           }
           if (url.pathname === "/v1/me") return route.fulfill({ status: 401, json: {} });
-          const file = url.pathname === "/" ? "index.html" : basename(url.pathname);
+          const file = ["/", "/login"].includes(url.pathname) ? "index.html" : basename(url.pathname);
           const type = types[extname(file)];
           if (!type) return route.fulfill({ status: 404 });
           let body = await readFile(new URL(`../public/${file}`, import.meta.url), "utf8");
@@ -110,17 +110,17 @@ test("public account actions fit the header and support keyboard navigation and 
           if (file === "app.js") body = body.slice(0, body.lastIndexOf('\nif (typeof document !== "undefined") {'));
           await route.fulfill({ contentType: type, body });
         });
-        await page.goto(origin);
-        await page.evaluate(async ({ locale, theme }) => {
+        const initializeFixture = () => page.evaluate(async theme => {
           document.documentElement.classList.remove("app-booting");
           document.documentElement.dataset.theme = theme;
-          window.SelectiveRemoteI18n.setLocale(locale);
           const { initializeCloudAccount, initializeLocalVault, initializePortalNavigation } = await import("/app.js");
           const vaultUI = await initializeLocalVault();
           const account = await initializeCloudAccount({ vaultUI, metadata: { registrationEnabled: true } });
           const nav = initializePortalNavigation({ vaultUI, showAuthMode: account.showAuth });
           nav.sessionChanged(account.client.session());
-        }, { locale, theme });
+        }, theme);
+        await page.goto(`${origin}/?lang=${locale}`);
+        await initializeFixture();
 
         const signIn = page.locator('#public-actions [data-open-auth="login"]');
         const signUp = page.locator('#public-actions [data-open-auth="registration"]');
@@ -224,6 +224,32 @@ test("public account actions fit the header and support keyboard navigation and 
           await checkAccountFormLocaleSwitch(page, account, recoveryForm, recoveryForm.locator("label").first());
           assert.equal(await loginForm.isHidden(), true);
           assert.equal(recoveryRequests.length, 1, "changing language does not submit the form");
+        }
+        if (width === 320) {
+          await page.goto(`${origin}/?lang=ru`);
+          await initializeFixture();
+          await signIn.click();
+          await register.click();
+          const locales = page.locator('#cloud-account [data-locale-switch="account-form"]');
+          const expectLanguage = async language => {
+            assert.equal(new URL(page.url()).searchParams.get("lang"), language);
+            assert.equal(await page.locator("html").getAttribute("lang"), language);
+          };
+          await locales.getByRole("button", { name: "EN", exact: true }).click();
+          await page.goBack();
+          assert.equal(await login.getAttribute("aria-selected"), "true");
+          await expectLanguage("ru");
+          await page.goForward();
+          assert.equal(await register.getAttribute("aria-selected"), "true");
+          await expectLanguage("en");
+          await locales.getByRole("button", { name: "RU", exact: true }).click();
+
+          await page.goto(`${origin}/login?auth=registration&lang=EN`);
+          await initializeFixture();
+          await page.reload();
+          await initializeFixture();
+          assert.equal(await register.getAttribute("aria-selected"), "true");
+          await expectLanguage("en");
         }
         assert.deepEqual(errors, []);
       } finally { await page.close(); }

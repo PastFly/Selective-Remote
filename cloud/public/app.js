@@ -6498,10 +6498,14 @@ export function initializePortalNavigation({
     historyValue[method]?.({}, "", `${path}${search ?? ""}${deferredInvitationFragment}`);
   }
 
+  function locationLanguage() {
+    return new URLSearchParams(locationValue.search).get("lang")?.toLowerCase();
+  }
+
   function setAuthenticationPath(mode, replace = false) {
     const query = new URLSearchParams();
     if (mode === "registration") query.set("auth", "registration");
-    const language = new URLSearchParams(locationValue.search).get("lang");
+    const language = locationLanguage();
     if (language === "ru" || language === "en") query.set("lang", language);
     const search = query.toString();
     setPath("/login", replace, search ? `?${search}` : "");
@@ -6853,6 +6857,7 @@ export function initializePortalNavigation({
     showLanding({ replace: initialPath !== "/" });
   }
   documentValue.defaultView?.addEventListener("popstate", () => {
+    documentValue.defaultView.SelectiveRemoteI18n?.setLocale(locationLanguage());
     if (sessionActive && Object.hasOwn(workspaceRoutes, locationValue.pathname)) showWorkspace({ replace: true });
     else if (locationValue.pathname === "/login") {
       const mode = new URLSearchParams(locationValue.search).get("auth") === "registration" ? "registration" : "login";
