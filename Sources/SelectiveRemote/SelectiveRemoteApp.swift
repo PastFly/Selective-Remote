@@ -599,7 +599,7 @@ struct SelectiveRemoteApp: App {
             return nil
         }
         guard NativeCloudWorkspace.current.defaults.object(
-            forKey: "SelectiveRemote.cloud.personal-vault-sync-enabled.v1"
+            forKey: SelectiveRemotePersonalVaultSyncStatus.enabledKey
         ) as? Bool ?? true else {
             syncPresentation.setPrerequisite(.personal, lifecycle: .disabled)
             return nil
@@ -676,7 +676,7 @@ struct SelectiveRemoteApp: App {
             return
         }
         guard NativeCloudWorkspace.current.defaults.object(
-            forKey: "SelectiveRemote.cloud.personal-vault-sync-enabled.v1"
+            forKey: SelectiveRemotePersonalVaultSyncStatus.enabledKey
         ) as? Bool ?? true else {
             syncPresentation.setPrerequisite(.personal, lifecycle: .disabled)
             return
@@ -734,7 +734,7 @@ struct SelectiveRemoteApp: App {
                     let (_, differences) = await SelectiveRemotePersonalVaultImporter.compare(snapshot, with: model)
                     guard !appLock.isLocked,
                           NativeCloudWorkspace.current.defaults.object(
-                              forKey: "SelectiveRemote.cloud.personal-vault-sync-enabled.v1"
+                              forKey: SelectiveRemotePersonalVaultSyncStatus.enabledKey
                           ) as? Bool ?? true,
                           personalUploadGeneration == uploadGeneration else { return }
                     try personalVaultAutoSync.reportInitialImport(initialDownload, deviceID: deviceID) {

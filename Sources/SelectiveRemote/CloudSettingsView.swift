@@ -16,7 +16,7 @@ struct CloudSettingsView: View {
     private var endpoint = SelectiveRemoteCloudEndpoint.production
     @AppStorage("SelectiveRemote.cloud.device-id.v1", store: NativeCloudWorkspace.current.defaults)
     private var storedDeviceID = ""
-    @AppStorage("SelectiveRemote.cloud.personal-vault-sync-enabled.v1", store: NativeCloudWorkspace.current.defaults)
+    @AppStorage(SelectiveRemotePersonalVaultSyncStatus.enabledKey, store: NativeCloudWorkspace.current.defaults)
     private var personalVaultSyncEnabled = true
     @AppStorage(SelectiveRemotePersonalVaultSyncStatus.lastSuccessKey, store: NativeCloudWorkspace.current.defaults)
     private var personalVaultLastSuccess = 0.0

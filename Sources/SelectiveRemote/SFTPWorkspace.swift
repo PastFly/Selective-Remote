@@ -2312,7 +2312,7 @@ private func sftpWorkspaceCopyPath(_ path: String) {
 @MainActor
 private func sftpWorkspaceFilterField(
     text: Binding<String>,
-    placeholder: String,
+    placeholder: LocalizedStringKey,
     disabled: Bool = false
 ) -> some View {
     HStack(spacing: 6) {
@@ -2364,7 +2364,7 @@ private func sftpWorkspaceBreadcrumbBar(
 
 @MainActor
 private func sftpWorkspacePathField(
-    title: String,
+    title: LocalizedStringKey,
     text: Binding<String>,
     disabled: Bool,
     suggestions: [String],
@@ -2428,7 +2428,7 @@ private func sftpWorkspaceSortingMenu(
 @MainActor
 private func sftpWorkspaceNavigationButton(
     systemImage: String,
-    help: String,
+    help: LocalizedStringKey,
     disabled: Bool,
     action: @escaping () -> Void
 ) -> some View {
@@ -2447,7 +2447,6 @@ private func sftpWorkspaceFileHeader(
 ) -> some View {
     HStack(spacing: 8) {
         sftpWorkspaceColumnHeader(
-            "Имя",
             field: .name,
             width: nil,
             sortField: sortField,
@@ -2455,7 +2454,6 @@ private func sftpWorkspaceFileHeader(
             onSelect: onSelect
         )
         sftpWorkspaceColumnHeader(
-            "Владелец",
             field: .owner,
             width: 86,
             sortField: sortField,
@@ -2463,7 +2461,6 @@ private func sftpWorkspaceFileHeader(
             onSelect: onSelect
         )
         sftpWorkspaceColumnHeader(
-            "Доступ",
             field: .permissions,
             width: 92,
             sortField: sortField,
@@ -2471,7 +2468,6 @@ private func sftpWorkspaceFileHeader(
             onSelect: onSelect
         )
         sftpWorkspaceColumnHeader(
-            "Изменён",
             field: .modified,
             width: 112,
             sortField: sortField,
@@ -2479,7 +2475,6 @@ private func sftpWorkspaceFileHeader(
             onSelect: onSelect
         )
         sftpWorkspaceColumnHeader(
-            "Размер",
             field: .size,
             width: 58,
             sortField: sortField,
@@ -2493,7 +2488,6 @@ private func sftpWorkspaceFileHeader(
 
 @MainActor
 private func sftpWorkspaceColumnHeader(
-    _ title: String,
     field: SFTPFileSortField,
     width: CGFloat?,
     sortField: SFTPFileSortField,
@@ -2504,7 +2498,7 @@ private func sftpWorkspaceColumnHeader(
         onSelect(field)
     } label: {
         HStack(spacing: 3) {
-            Text(title)
+            Text(field.title)
             if sortField == field {
                 Image(systemName: sortDirection.systemImage)
             }

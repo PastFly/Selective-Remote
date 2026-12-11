@@ -183,7 +183,7 @@ struct TerminalStartupSnippetSequenceEditor: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Label(title, systemImage: "list.number")
+                Label(LocalizedStringKey(title), systemImage: "list.number")
                     .font(.subheadline.weight(.semibold))
                 Spacer()
                 Text("\(selectedIDs.count)/8")

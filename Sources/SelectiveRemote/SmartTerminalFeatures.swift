@@ -480,7 +480,11 @@ struct SSHAutomationSettingsView: View {
     }
 
     @ViewBuilder
-    private func variableEditor(title: String, variables: Binding<[TerminalVariable]>, help: String) -> some View {
+    private func variableEditor(
+        title: LocalizedStringKey,
+        variables: Binding<[TerminalVariable]>,
+        help: LocalizedStringKey
+    ) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text(title).font(.subheadline.weight(.semibold))
@@ -492,15 +496,16 @@ struct SSHAutomationSettingsView: View {
             }
             ForEach(variables.wrappedValue) { variable in
                 HStack(spacing: 8) {
-                    TextField("NAME", text: profileVariableBinding(variable.id, \.name))
+                    TextField("Имя переменной", text: profileVariableBinding(variable.id, \.name))
                         .textFieldStyle(.roundedBorder)
                         .frame(width: 180)
                     TextField("Значение", text: profileVariableBinding(variable.id, \.value))
                         .textFieldStyle(.roundedBorder)
-                    Button(role: .destructive) {
+                    Button("Удалить переменную", systemImage: "trash", role: .destructive) {
                         variables.wrappedValue.removeAll { $0.id == variable.id }
-                    } label: { Image(systemName: "trash") }
-                        .buttonStyle(.borderless)
+                    }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.borderless)
                     if TerminalVariable.normalizedName(variable.name) == nil && !variable.name.isEmpty {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .foregroundStyle(.orange)
@@ -528,17 +533,18 @@ struct SSHAutomationSettingsView: View {
             }
             ForEach(variables) { variable in
                 HStack(spacing: 8) {
-                    TextField("NAME", text: groupVariableBinding(groupName, variable.id, \.name))
+                    TextField("Имя переменной", text: groupVariableBinding(groupName, variable.id, \.name))
                         .textFieldStyle(.roundedBorder)
                         .frame(width: 180)
                     TextField("Значение", text: groupVariableBinding(groupName, variable.id, \.value))
                         .textFieldStyle(.roundedBorder)
-                    Button(role: .destructive) {
+                    Button("Удалить переменную", systemImage: "trash", role: .destructive) {
                         groups.update(groupName: groupName) { config in
                             config.variables.removeAll { $0.id == variable.id }
                         }
-                    } label: { Image(systemName: "trash") }
-                        .buttonStyle(.borderless)
+                    }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.borderless)
                 }
             }
         }

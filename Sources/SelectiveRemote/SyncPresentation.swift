@@ -135,6 +135,7 @@ final class SyncPresentationStore: ObservableObject {
     static let shared = SyncPresentationStore()
 
     @Published private(set) var personal = SyncScopeSnapshot.unknown(.personal)
+    @Published private(set) var isPersonalVaultConnected = false
     @Published private(set) var team = SyncScopeSnapshot.unknown(.team)
     @Published private(set) var personalImportDifferences: [PersonalVaultImportDifference] = []
     @Published private(set) var unconfirmedSessionCleanup = false
@@ -169,6 +170,7 @@ final class SyncPresentationStore: ObservableObject {
         generation = UUID()
         activeTeamCycle = nil
         activePersonalSetupCheck = nil
+        isPersonalVaultConnected = false
         personalImportDifferences = []
         personal = .unknown(.personal)
         team = .unknown(.team)
@@ -192,6 +194,7 @@ final class SyncPresentationStore: ObservableObject {
 
     func recordPersonalSuccess(revision: Int, generation expectedGeneration: UUID? = nil) {
         guard expectedGeneration == nil || expectedGeneration == generation else { return }
+        isPersonalVaultConnected = true
         if !personalImportDifferences.isEmpty { personalImportDifferences = [] }
         let now = Date()
         personal = .init(scope: .personal, lifecycle: .synced, issue: nil,
@@ -202,6 +205,7 @@ final class SyncPresentationStore: ObservableObject {
     }
 
     func recordPersonalFailure(_ issue: SyncIssue) {
+        if issue == .sessionExpired { isPersonalVaultConnected = false }
         update(.personal, lifecycle: issue == .conflict ? .conflict :
                [.vaultLocked, .sessionExpired, .keyOrWrapperMissing, .rotationRequired].contains(issue)
                     ? .security : .error,
@@ -265,6 +269,7 @@ final class SyncPresentationStore: ObservableObject {
 
     func recordPersonalVaultConnected(endpoint: String, deviceID: String, generation: UUID) {
         guard generation == self.generation, matchesAccount(endpoint: endpoint, deviceID: deviceID) else { return }
+        isPersonalVaultConnected = true
         // Inventory verified the current Vault and key while a sync check may
         // still be returning an earlier missing-key result.
         activePersonalSetupCheck?.connectionVerified = true
@@ -332,6 +337,9 @@ final class SyncPresentationStore: ObservableObject {
     func setPrerequisite(_ scope: SyncScope, lifecycle: SyncLifecycle) {
         guard [.signedOut, .locked, .disabled, .setupRequired, .initialDownloadRequired, .unknown].contains(lifecycle)
         else { return }
+        if scope == .personal, [.signedOut, .setupRequired, .initialDownloadRequired].contains(lifecycle) {
+            isPersonalVaultConnected = false
+        }
         update(scope, lifecycle: lifecycle, issue: nil, pending: nil)
     }
 
