@@ -10,14 +10,14 @@ const origin = "https://cloud-workspace-fixture.invalid";
 const publicRoot = fileURLToPath(new URL("../public/", import.meta.url));
 const types = { ".html": "text/html", ".css": "text/css", ".js": "text/javascript" };
 
-async function fulfillWorkspaceAsset(route, url) {
-  const file = url.pathname === "/" || url.pathname.startsWith("/app/")
+async function fulfillWorkspaceAsset(route, url, { startPortal = false } = {}) {
+  const file = ["/", "/app"].includes(url.pathname) || url.pathname.startsWith("/app/")
     ? "index.html" : basename(url.pathname);
   const type = types[extname(file)];
   if (!type) return route.fulfill({ status: 404 });
   let body = await readFile(join(publicRoot, file), "utf8");
-  if (file === "index.html") body = body.replace(/\s*<script type="module" src="\/app\.js[^"]*"><\/script>/u, "");
-  if (file === "app.js") body = body.slice(0, body.lastIndexOf('\nif (typeof document !== "undefined") {'));
+  if (!startPortal && file === "index.html") body = body.replace(/\s*<script type="module" src="\/app\.js[^"]*"><\/script>/u, "");
+  if (!startPortal && file === "app.js") body = body.slice(0, body.lastIndexOf('\nif (typeof document !== "undefined") {'));
   return route.fulfill({ contentType: type, body });
 }
 
@@ -515,6 +515,57 @@ test("Back and Forward restore Cloud workspace panels after an auth-link entry",
       } finally { await page.close(); }
     }
   } finally { await browser.close(); }
+});
+
+test("reloading a signed-in workspace page preserves Back and Forward history", {
+  skip: !process.env.PLAYWRIGHT_MODULE || !process.env.CHROMIUM_PATH,
+  timeout: 30000,
+}, async () => {
+  const { chromium } = await import(pathToFileURL(process.env.PLAYWRIGHT_MODULE));
+  const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_PATH, args: ["--no-sandbox"] });
+  try {
+    const page = await browser.newPage({ viewport: { width: 1360, height: 900 }, locale: "ru-RU" });
+    const binding = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+    const account = { id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", deviceID: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb" };
+    const vault = { id: "dddddddd-dddd-4ddd-8ddd-dddddddddddd", revision: 0, envelopeVersion: null,
+      wrappedKey: null, ciphertext: null, nonce: null, authTag: null, contentHash: null, updatedAt: null };
+
+    await page.addInitScript(value => sessionStorage.setItem("selective-remote:browser-session-binding:v1", value), binding);
+    await page.route("**/*", async route => {
+      const request = route.request();
+      const url = new URL(request.url());
+      if (url.origin !== origin || request.method() !== "GET") return route.abort();
+      if (url.pathname === "/v1/meta") return route.fulfill({ json: { apiVersion: 1, registrationEnabled: false } });
+      if (url.pathname === "/v1/me") return route.fulfill({ headers: { "X-Selective-Session-Binding": binding }, json: account });
+      if (url.pathname === "/v1/vault") return route.fulfill({ json: vault });
+      if (url.pathname.startsWith("/v1/")) return route.fulfill({ status: 503, json: {} });
+      return fulfillWorkspaceAsset(route, url, { startPortal: true });
+    });
+
+    const expectWorkspace = async (pathname, heading) => {
+      assert.equal(new URL(page.url()).pathname, pathname);
+      await page.getByRole("heading", { level: 1, name: heading, exact: true }).waitFor();
+    };
+    await page.goto(origin + "/app?lang=ru");
+    await page.waitForFunction(() => !document.documentElement.classList.contains("app-booting")
+      || document.querySelector("#app-confirmation-dialog").open);
+    const startup = page.locator("#app-confirmation-dialog[open]");
+    if (await startup.isVisible()) await startup.locator("#app-confirmation-submit").click();
+    await expectWorkspace("/app", "Обзор");
+    await page.locator('.workspace-sidebar [data-workspace-target="workspace-devices"]').click();
+    await expectWorkspace("/app/devices", "Устройства");
+    const historyLength = await page.evaluate(() => history.length);
+
+    await page.reload();
+    await expectWorkspace("/app/devices", "Устройства");
+    assert.equal(await page.evaluate(() => history.length), historyLength, "reload adds no history entries");
+    await page.goBack();
+    await expectWorkspace("/app", "Обзор");
+    await page.goForward();
+    await expectWorkspace("/app/devices", "Устройства");
+  } finally {
+    await browser.close();
+  }
 });
 
 test("Personal Vault opens a Cloud copy only after explicit recovery in the signed-in workspace", {
