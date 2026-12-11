@@ -1698,7 +1698,9 @@ struct CredentialVaultView: View {
 
     private func keySubtitle(_ key: SSHKeyRecord) -> String {
         var parts = [key.algorithm]
-        if SSHKeyService.isTouchIDCompatible(key) { parts.append("Touch ID compatible") }
+        if SSHKeyService.isTouchIDCompatible(key) {
+            parts.append(UpdateLocalization.text(ru: "Совместим с Touch ID", en: "Touch ID compatible"))
+        }
         if SSHKeyService.certificateURL(for: key) != nil {
             parts.append(UpdateLocalization.text(ru: "Сертификат прикреплён", en: "Certificate attached"))
         }
