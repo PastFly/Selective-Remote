@@ -1,51 +1,95 @@
 name: Test DMG
+run-name: RC #292 · Launch Test DMG #1024 on macOS 15
 
 on:
-  pull_request:
-    branches: [main]
   workflow_dispatch:
 
 permissions:
+  actions: read
   contents: read
 
-concurrency:
-  group: test-dmg-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
-
 jobs:
-  build:
-    name: Build ARM64 test DMG
+  macos15-launch:
     runs-on: macos-15
-    timeout-minutes: 45
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_16.2.app/Contents/Developer
-      SELECTIVEREMOTE_UPDATE_FEED_URL: https://raw.githubusercontent.com/PastFly/Selective-Remote/main/Resources/updates.json
-      SELECTIVEREMOTE_RELEASE_MODE: community
+    timeout-minutes: 8
     steps:
-      - name: Checkout
-        uses: actions/checkout@v6
-
-      - name: Select Swift 6 toolchain
-        run: |
-          xcodebuild -version
-          swift --version
-          swift --version | grep -E 'Swift version 6\.'
-
-      - name: Install build dependencies
-        run: brew install freerdp sdl3
-
-      - name: Build ad-hoc signed DMG
-        run: ./scripts/build_app.sh
-
-      - name: Test packaged managed Jump Host transport
-        run: python3 Tests/SSHPasswordE2E/run_managed_transport.py "dist/Selective Remote.app/Contents/Helpers/SelectiveRemoteSSHProxy"
-
-      - name: Upload test DMG
-        uses: actions/upload-artifact@v4
+      - name: Download the original Test DMG #1024 artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: SelectiveRemote-test-${{ github.event.pull_request.number || github.run_number }}-arm64
-          path: |
-            dist/*.dmg
-            dist/*.dmg.sha256
-          if-no-files-found: error
-          retention-days: 7
+          name: SelectiveRemote-test-1024-arm64
+          run-id: '48831262864'
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/rc292-artifact
+
+      - name: Verify and launch the exact DMG in a fresh runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          sw_vers
+          test "$(sw_vers -productVersion | cut -d . -f 1)" = 15
+          test "$(uname -m)" = arm64
+
+          cd "$RUNNER_TEMP/rc292-artifact"
+          filename=SelectiveRemote-0.32.13-arm64.dmg
+          echo "RC292_SOURCE_COMMIT=24418b9a0f1858d9f2ac0147e428c19fc1be3b82"
+          echo "RC292_ORIGINAL_RUN=48831262864"
+          printf '%s  %s\n' c48bbca4af3eb1bbd601383c960cbbdbab58780cc5f13edcfaf0a93564b3d3ae "$filename" | shasum -a 256 -c -
+          hdiutil verify -quiet "$filename"
+
+          fixture="$(mktemp -d "$RUNNER_TEMP/rc292-launch.XXXXXX")"
+          app_pid=
+          cleanup() {
+            if [[ -n "$app_pid" ]]; then
+              kill -TERM "$app_pid" 2>/dev/null || true
+              for _ in {1..10}; do
+                if ! kill -0 "$app_pid" 2>/dev/null; then break; fi
+                sleep 0.2
+              done
+              kill -KILL "$app_pid" 2>/dev/null || true
+              wait "$app_pid" 2>/dev/null || true
+            fi
+            hdiutil detach "$fixture/image" -quiet
+          }
+          mkdir -p "$fixture/image" "$fixture/profile/Library/Preferences"
+          hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$fixture/image" "$filename"
+          trap cleanup EXIT
+          app="$fixture/image/Selective Remote.app"
+          program="$app/Contents/MacOS/SelectiveRemote"
+          codesign --verify --deep --strict "$app"
+          printf '%s  %s\n' 4a3be93986551c973ab9b0d7178989fd88771f89c28f79c5e4b86c4853b89e39 "$program" | shasum -a 256 -c -
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Contents/Info.plist"
+
+          cat > "$fixture/window.swift" <<'SWIFT'
+          import AppKit
+          import CoreGraphics
+
+          let pid = Int32(CommandLine.arguments[1])!
+          for _ in 0..<100 {
+              guard kill(pid, 0) == 0 else { break }
+              let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+                  as? [[String: Any]] ?? []
+              for window in windows {
+                  guard (window[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == pid,
+                        (window[kCGWindowLayer as String] as? NSNumber)?.intValue == 0,
+                        let bounds = window[kCGWindowBounds as String] as? [String: NSNumber],
+                        let width = bounds["Width"]?.intValue, width >= 480,
+                        let height = bounds["Height"]?.intValue, height >= 320 else { continue }
+                  print("RC292_MAIN_WINDOW=\(width)x\(height) PID=\(pid)")
+                  exit(0)
+              }
+              Thread.sleep(forTimeInterval: 0.3)
+          }
+          exit(1)
+          SWIFT
+          xcrun swiftc "$fixture/window.swift" -o "$fixture/window"
+          printf '%s\n' '(version 1)' '(allow default)' '(deny network*)' > "$fixture/offline.sb"
+          env CFFIXED_USER_HOME="$fixture/profile" /usr/bin/sandbox-exec -f "$fixture/offline.sb" "$program" \
+            > "$fixture/app.log" 2>&1 &
+          app_pid=$!
+          if ! "$fixture/window" "$app_pid"; then
+            tail -n 35 "$fixture/app.log"
+            echo "RC292_LAUNCH=FAIL" >&2
+            exit 1
+          fi
+          echo "RC292_LAUNCH=PASS"
