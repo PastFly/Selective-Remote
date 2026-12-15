@@ -16,8 +16,13 @@ final class MacNotificationCenter: ObservableObject {
 
     var currentAccountID: UUID? { accountID }
 
-    var attentionCount: Int { items.count { $0.resolvedAt == nil } }
-    var unreadCount: Int { items.count { $0.resolvedAt == nil && $0.readAt == nil } }
+    var attentionCount: Int { groupedCount(items.filter { $0.resolvedAt == nil }) }
+    var unreadCount: Int { groupedCount(items.filter { $0.resolvedAt == nil && $0.readAt == nil }) }
+
+    private func groupedCount(_ items: [NotificationItem]) -> Int {
+        let approvals = items.count { $0.kind == .deviceApproval }
+        return items.count - max(0, approvals - 1)
+    }
 
     init(defaults: UserDefaults = NativeCloudWorkspace.current.defaults, installationID: UUID? = nil) {
         self.defaults = defaults
@@ -116,18 +121,31 @@ final class MacNotificationCenter: ObservableObject {
     }
 
     func markRead(_ id: UUID, at: Date = .now) {
-        if local.items.contains(where: { $0.id == id }) {
-            local.markRead(id, at: at)
+        markRead([id], at: at)
+    }
+
+    func markRead(_ ids: Set<UUID>, at: Date = .now) {
+        if local.items.contains(where: { ids.contains($0.id) }) {
+            local.markRead(ids, at: at)
             persistLocal()
-        } else if let account, account.items.contains(where: { $0.id == id }) {
-            account.markRead(id, at: at)
+        }
+        if let account, account.items.contains(where: { ids.contains($0.id) }) {
+            account.markRead(ids, at: at)
             persistAccount()
         }
         refreshItems()
     }
 
+    func clear(at: Date = .now) {
+        local.clear(at: at)
+        account?.clear(at: at)
+        persistLocal()
+        persistAccount()
+        refreshItems()
+    }
+
     private func refreshItems() {
-        items = (local.items + (account?.items ?? [])).sorted {
+        items = (local.items + (account?.items ?? [])).filter { $0.dismissedAt == nil }.sorted {
             if ($0.resolvedAt == nil) != ($1.resolvedAt == nil) { return $0.resolvedAt == nil }
             return $0.lastObservedAt > $1.lastObservedAt
         }

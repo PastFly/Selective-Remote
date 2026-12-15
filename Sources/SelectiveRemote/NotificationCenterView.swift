@@ -79,9 +79,15 @@ struct NotificationCenterView: View {
 
     private var english: Bool { language.selection.usesEnglish }
 
+    private var deviceApprovals: [NotificationItem] {
+        center.items.filter { $0.kind == .deviceApproval && $0.resolvedAt == nil }
+    }
+
     private var visible: [NotificationItem] {
-        center.items.filter { item in
-            switch filter {
+        let firstApprovalID = deviceApprovals.first?.id
+        return center.items.filter { item in
+            if item.kind == .deviceApproval && item.id != firstApprovalID { return false }
+            return switch filter {
             case .all: true
             case .needsAction: item.resolvedAt == nil
             case .sync: [.syncError, .conflict, .failClosed, .wrapperIssue].contains(item.kind)
@@ -96,9 +102,17 @@ struct NotificationCenterView: View {
                 Text(english ? "Notifications" : "Уведомления")
                     .font(.title3.bold())
                 Spacer()
-                Text(english ? "\(center.unreadCount) unread" : "Непрочитанных: \(center.unreadCount)")
+                VStack(alignment: .trailing, spacing: 4) {
+                    Text(english ? "\(center.unreadCount) unread" : "Непрочитанных: \(center.unreadCount)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Button(english ? "Clear Notifications" : "Очистить уведомления") {
+                        center.clear()
+                    }
+                    .buttonStyle(.borderless)
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .disabled(center.items.isEmpty)
+                }
             }
             ScrollView(.horizontal) {
                 HStack(spacing: 6) {
@@ -134,16 +148,25 @@ struct NotificationCenterView: View {
     }
 
     private func card(_ item: NotificationItem) -> some View {
-        VStack(alignment: .leading, spacing: 7) {
+        let approvals = item.kind == .deviceApproval ? deviceApprovals : []
+        let unread = item.resolvedAt == nil && (approvals.isEmpty
+            ? item.readAt == nil : approvals.contains { $0.readAt == nil })
+        let ids = approvals.isEmpty ? Set([item.id]) : Set(approvals.map(\.id))
+        return VStack(alignment: .leading, spacing: 7) {
             HStack(alignment: .firstTextBaseline) {
-                Text(item.kind.title(english: english, resolved: item.resolvedAt != nil)).font(.subheadline.bold())
+                Text(approvals.count > 1
+                    ? (english ? "Devices awaiting review" : "Устройства ожидают проверки")
+                    : item.kind.title(english: english, resolved: item.resolvedAt != nil))
+                    .font(.subheadline.bold())
                 Spacer(minLength: 4)
-                if item.readAt == nil && item.resolvedAt == nil {
+                if unread {
                     Circle().fill(Color.accentColor).frame(width: 7, height: 7)
                         .accessibilityLabel(english ? "Unread" : "Не прочитано")
                 }
             }
-            Text(item.kind.detail(english: english, resolved: item.resolvedAt != nil))
+            Text(approvals.count > 1
+                ? (english ? "Pending requests: \(approvals.count)" : "Запросов на проверку: \(approvals.count)")
+                : item.kind.detail(english: english, resolved: item.resolvedAt != nil))
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -152,8 +175,8 @@ struct NotificationCenterView: View {
                 .foregroundStyle(.secondary)
             if item.resolvedAt == nil {
                 ViewThatFits(in: .horizontal) {
-                    HStack { actions(item) }
-                    VStack(alignment: .leading) { actions(item) }
+                    HStack { actions(item, unread: unread, ids: ids) }
+                    VStack(alignment: .leading) { actions(item, unread: unread, ids: ids) }
                 }
             }
         }
@@ -164,14 +187,14 @@ struct NotificationCenterView: View {
     }
 
     @ViewBuilder
-    private func actions(_ item: NotificationItem) -> some View {
+    private func actions(_ item: NotificationItem, unread: Bool, ids: Set<UUID>) -> some View {
         Button(item.kind.actionTitle(english: english)) {
-            center.markRead(item.id)
+            center.markRead(ids)
             onOpen(item)
         }
-        if item.readAt == nil {
+        if unread {
             Button(english ? "Mark read" : "Отметить прочитанным") {
-                center.markRead(item.id)
+                center.markRead(ids)
             }
             .buttonStyle(.borderless)
         }

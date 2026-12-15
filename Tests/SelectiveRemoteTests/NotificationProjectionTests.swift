@@ -44,6 +44,24 @@ struct NotificationProjectionTests {
         #expect(store.attentionCount == 0)
     }
 
+    @Test("An unchanged poll keeps its original time; a new occurrence restores a cleared notice")
+    func dismissedOccurrence() throws {
+        let observed = NotificationObservation(kind: .deviceApproval, scopeID: recipient.uuidString,
+                                                sourceID: device.uuidString)
+        let store = NotificationProjectionStore(recipient: recipient)
+        store.reconcile(group: .devices, observations: [observed], complete: true, at: at)
+        store.clear(at: at.addingTimeInterval(1))
+        let restored = NotificationProjectionStore(recipient: recipient, persisted: try store.serializedData())
+        restored.reconcile(group: .devices, observations: [observed], complete: true, at: at.addingTimeInterval(2))
+        #expect(restored.items[0].lastObservedAt == at)
+        #expect(restored.attentionCount == 0)
+        restored.reconcile(group: .devices, observations: [], complete: true, at: at.addingTimeInterval(3))
+        restored.reconcile(group: .devices, observations: [observed], complete: true, at: at.addingTimeInterval(4))
+        #expect(restored.items[0].lastObservedAt == at.addingTimeInterval(4))
+        #expect(restored.items[0].dismissedAt == nil)
+        #expect(restored.unreadCount == 1)
+    }
+
     @Test("Conflict, fail-closed and host identity are distinct active issues")
     func typedIssues() {
         let store = NotificationProjectionStore(recipient: recipient)

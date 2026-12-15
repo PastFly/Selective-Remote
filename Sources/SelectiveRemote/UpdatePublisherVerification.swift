@@ -102,6 +102,23 @@ enum UpdatePublisherVerifier {
         }
     }
 
+    static func communityRequirement(at applicationURL: URL) throws -> String {
+        do {
+            _ = try runCodesign(["--verify", "--deep", "--strict", applicationURL.path])
+            let details = try runCodesign(["-d", "--verbose=4", applicationURL.path])
+                .split(separator: "\n")
+            guard details.contains("Signature=adhoc"),
+                  let codeHash = details.first(where: { $0.hasPrefix("CDHash=") })?.dropFirst("CDHash=".count),
+                  codeHash.range(of: #"^[a-f0-9]{40}$"#, options: .regularExpression) != nil
+            else { throw UpdateInstallerError.invalidApplicationSignature }
+            let requirement = "=cdhash H\"\(codeHash)\""
+            _ = try runCodesign(["--verify", "--deep", "--strict", "-R", requirement, applicationURL.path])
+            return requirement
+        } catch {
+            throw UpdateInstallerError.invalidApplicationSignature
+        }
+    }
+
     private static func runCodesign(_ arguments: [String]) throws -> String {
         let process = Process()
         let output = Pipe()
@@ -110,8 +127,8 @@ enum UpdatePublisherVerifier {
         process.standardOutput = output
         process.standardError = output
         try process.run()
-        process.waitUntilExit()
         let data = try output.fileHandleForReading.readToEnd() ?? Data()
+        process.waitUntilExit()
         guard process.terminationStatus == 0 else {
             throw UpdateInstallerError.invalidPublisherIdentity
         }
@@ -136,6 +153,8 @@ enum UpdateBundleRelease {
 }
 
 enum UpdateInstallationScript {
+    static let rollbackArgument = "--selective-remote-update-rolled-back"
+
     static func make() -> String {
         #"""
 #!/bin/sh
@@ -147,9 +166,21 @@ MOUNT="$4"
 DMG="$5"
 CLEANUP_DMG="$6"
 PUBLISHER_REQUIREMENT="$7"
+ORIGIN="$8"
+PRIVATE_IMAGE_DIRECTORY="$9"
+
+WORK=""
+BACKUP=""
+INSTALLED_ID=""
 cleanup() {
     status=$?
     /usr/bin/hdiutil detach "$MOUNT" >/dev/null 2>&1 || true
+    if [ -n "$PRIVATE_IMAGE_DIRECTORY" ]; then
+        /bin/rm -rf "$PRIVATE_IMAGE_DIRECTORY"
+    fi
+    if [ -n "$WORK" ] && [ ! -e "$BACKUP" ]; then
+        /bin/rm -rf "$WORK"
+    fi
     if [ "$status" = "0" ]; then
         if [ "$CLEANUP_DMG" = "1" ]; then
             /bin/rm -f "$DMG"
@@ -158,23 +189,64 @@ cleanup() {
     /bin/rm -f "$0"
 }
 trap cleanup EXIT
+
+reopen_previous_app() {
+    if [ -n "$PRIVATE_IMAGE_DIRECTORY" ]; then
+        /usr/bin/open "$1" --args \#(rollbackArgument) >/dev/null 2>&1 || true
+    else
+        /usr/bin/open "$1" >/dev/null 2>&1 || true
+    fi
+}
+
+rollback() {
+    if [ -n "$INSTALLED_ID" ] &&
+        [ "$(/usr/bin/stat -f '%d:%i' "$DST" 2>/dev/null || true)" = "$INSTALLED_ID" ]; then
+        /bin/mv -h "$DST" "$WORK/Failed.app" || true
+    fi
+    if [ -n "$BACKUP" ] && [ -d "$BACKUP" ]; then
+        /bin/mv -nh "$BACKUP" "$DST" || true
+        if [ -d "$BACKUP" ]; then
+            reopen_previous_app "$BACKUP"
+            exit 1
+        fi
+    fi
+    reopen_previous_app "$ORIGIN"
+    exit 1
+}
+
+remaining=300
 while /bin/kill -0 "$PID" 2>/dev/null; do
+    [ "$remaining" -gt 0 ] || exit 1
+    remaining=$((remaining - 1))
     /bin/sleep 0.2
 done
-BACKUP="${DST}.selective-remote-backup.$$"
-/bin/rm -rf "$BACKUP"
-if ! /bin/mv "$DST" "$BACKUP"; then
-    /usr/bin/open "$DST" >/dev/null 2>&1 || true
-    exit 1
+
+WORK=$(/usr/bin/mktemp -d "${DST%/*}/.selective-remote-update.XXXXXX") || rollback
+BACKUP="$WORK/Previous.app"
+CANDIDATE="$WORK/Replacement.app"
+/usr/bin/ditto --extattr --qtn "$SRC" "$CANDIDATE" || rollback
+/usr/bin/codesign --verify --deep --strict -R "$PUBLISHER_REQUIREMENT" "$CANDIDATE" || rollback
+if [ -n "$PRIVATE_IMAGE_DIRECTORY" ]; then
+    # Refuse the handoff if the copy lost its downloaded-app quarantine.
+    /usr/bin/xattr -p com.apple.quarantine "$CANDIDATE" >/dev/null || rollback
 fi
-if /usr/bin/ditto "$SRC" "$DST" && /usr/bin/codesign --verify --deep --strict -R "$PUBLISHER_REQUIREMENT" "$DST" &&
-    /usr/bin/open "$DST"; then
+
+[ ! -L "$DST" ] || rollback
+if [ "$ORIGIN" = "$DST" ]; then
+    [ -d "$DST" ] || rollback
+    /bin/mv -h "$DST" "$BACKUP" || rollback
+else
+    [ ! -e "$DST" ] || rollback
+fi
+CANDIDATE_ID=$(/usr/bin/stat -f '%d:%i' "$CANDIDATE") || rollback
+/bin/mv -nh "$CANDIDATE" "$DST" || rollback
+[ ! -e "$CANDIDATE" ] || rollback
+INSTALLED_ID="$CANDIDATE_ID"
+/usr/bin/codesign --verify --deep --strict -R "$PUBLISHER_REQUIREMENT" "$DST" || rollback
+if /usr/bin/open "$DST"; then
     /bin/rm -rf "$BACKUP"
 else
-    /bin/rm -rf "$DST"
-    /bin/mv "$BACKUP" "$DST"
-    /usr/bin/open "$DST"
-    exit 1
+    rollback
 fi
 """#
     }

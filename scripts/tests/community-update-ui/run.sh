@@ -30,7 +30,7 @@ lines = [
     "let expectedDMGPath = " + json.dumps(dmg, ensure_ascii=False),
     "let expectedBuild = " + json.dumps(build, ensure_ascii=False),
     "let candidateVersion = " + json.dumps(version, ensure_ascii=False),
-    "let expectedOpenDMGLabel = " + json.dumps("Открыть DMG" if language == "russian" else "Open DMG", ensure_ascii=False),
+    "let expectedInstallLabel = " + json.dumps("Установить" if language == "russian" else "Install", ensure_ascii=False),
 ]
 Path("Inputs.swift").write_text("\n".join(lines) + "\n")
 PY
@@ -44,8 +44,8 @@ if DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}" 
       -derivedDataPath ./Build -resultBundlePath ./LocalResult-"${action}"-$$.xcresult \
       -parallel-testing-enabled NO "$action" >"Private-${action}.log" 2>&1; then
     if [[ "$action" == test ]]; then
-        if /usr/bin/grep -Fq 'OPEN_DMG_UI_OK same_process=true verified_download_mounted=true' "Private-${action}.log"; then
-            echo "OPEN_DMG_UI_OK same_process=true verified_download_mounted=true"
+        if /usr/bin/grep -Fq 'INSTALL_UI_OK replacement_relaunched=true signed_download_retained=true' "Private-${action}.log"; then
+            echo "INSTALL_UI_OK replacement_relaunched=true signed_download_retained=true"
         else
             echo "XCUITest completed without an acceptance receipt" >&2
             exit 65
@@ -57,16 +57,16 @@ else
     if /usr/bin/grep -Eiq 'failed to (initialize|enable) accessibility|accessibility.*(not permitted|not authorized)' "Private-${action}.log"; then
         exit 67
     fi
-    if /usr/bin/grep -Eq 'Open DMG control was not on the active update surface|Open DMG was not interactable' "Private-${action}.log"; then
+    if /usr/bin/grep -Eq 'Install control was not on the sidebar update surface|Install control was not interactable|Sidebar update indicator was not' "Private-${action}.log"; then
         exit 68
     fi
     if /usr/bin/grep -Eq 'XCTest did not attach to the existing fixture|activation changed the fixture process' "Private-${action}.log"; then
         exit 69
     fi
-    if /usr/bin/grep -Eq 'verified candidate disk image did not mount|Open DMG changed the fixture process' "Private-${action}.log"; then
+    if /usr/bin/grep -Eq 'The verified replacement did not relaunch under stock macOS policy' "Private-${action}.log"; then
         exit 70
     fi
-    if /usr/bin/grep -Fq 'Community offered in-app installation' "Private-${action}.log"; then
+    if /usr/bin/grep -Fq 'The old modal update window interrupts the fixture' "Private-${action}.log"; then
         exit 72
     fi
     if /usr/bin/grep -Eq '\*\* (TEST |)BUILD FAILED \*\*' "Private-${action}.log"; then

@@ -476,29 +476,30 @@ def mounted_download(package):
     return None
 
 
-def press_open_dmg(parent, app, package, previous_build, candidate_version, language):
+def press_install(parent, app, package, previous_build, candidate_version, language):
     gui = parent / "gui"
     shutil.copytree(ROOT / "scripts/tests/community-update-ui", gui)
     result = subprocess.run([gui / "run.sh", "test", app, package, str(previous_build), candidate_version, language],
                             capture_output=True, timeout=240, check=False)
     if result.returncode == 0:
-        wait_until(lambda: mounted_download(package), "Open DMG did not mount the downloaded image", timeout=20)
         return
     blocker = {
         67: "desktop_accessibility_not_authorized",
-        68: "open_dmg_control_unavailable",
+        68: "sidebar_install_control_unavailable",
         69: "xcuitest_could_not_attach_to_running_app",
-        70: "gui_action_not_verified",
+        70: "replacement_did_not_relaunch_under_stock_macos_policy",
         71: "xcuitest_build_failed",
-        72: "community_offered_in_app_installation",
+        72: "unexpected_modal_update_window",
     }.get(result.returncode, "xcuitest_probe_failed")
-    raise RuntimeError(f"Open DMG acceptance failed: {blocker}")
+    raise RuntimeError(f"Community install acceptance failed: {blocker}")
 
 
 def verify_channel(root, assets, served, baseline, candidates, previous_build, keychain, origin, cloud, channel):
     parent = root / "installed"
     parent.mkdir()
-    app = parent / "Selective Remote.app"
+    app = Path("/Applications/Selective Remote.app")
+    if app.exists() or app.is_symlink():
+        raise RuntimeError("the installed fixture path is already occupied")
     candidate = candidates[channel]
     envelope = json.loads((assets / f"{channel}.json").read_text())
     manifest = json.loads(base64.b64decode(envelope["payload"], validate=True))
@@ -527,9 +528,6 @@ def verify_channel(root, assets, served, baseline, candidates, previous_build, k
         for key, value in (("SelectiveRemote.applicationLanguage.v1", language),
                            ("SelectiveRemote.appearance.theme.v1", theme)):
             run("/usr/bin/defaults", "write", BUNDLE_ID, key, "-string", value)
-        # Suppress the already-seen notice to exercise the update control itself.
-        run("/usr/bin/defaults", "write", BUNDLE_ID, "SelectiveRemote.update.lastSeenVersion.v1",
-            "-string", candidate_version)
         served_start = len(served)
         run("/usr/bin/open", "-n", app)
         previous_pid = next(iter(wait_until(
@@ -538,7 +536,7 @@ def verify_channel(root, assets, served, baseline, candidates, previous_build, k
 
         def unchanged_app():
             if exact_processes(app) != {previous_pid} or int(app_info(app)["CFBundleVersion"]) != previous_build:
-                raise RuntimeError("the running app or installed build changed during Community download or opening")
+                raise RuntimeError("the running app or installed build changed before the user clicked Install")
             return True
 
         wait_until(lambda: unchanged_app() and downloaded_package.is_file() and not downloaded_package.is_symlink(),
@@ -559,12 +557,6 @@ def verify_channel(root, assets, served, baseline, candidates, previous_build, k
              version=candidate_version, build=manifest["build"], verified_dmg_retained=True,
              quarantine_preserved=True)
 
-        press_open_dmg(parent, app, downloaded_package, previous_build, candidate_version, language)
-        unchanged_app()
-        emit(event="manual_open_dmg", channel=channel, outcome="opened_by_app_button",
-             version=candidate_version, language=language, configured_theme=theme,
-             same_pid=True, in_app_install_offered=False)
-
         cloud.publish_update()
         wait_until(lambda: unchanged_app() and cloud.applied(),
                    "the unchanged app did not apply the encrypted Personal Vault r2", timeout=40)
@@ -581,10 +573,24 @@ def verify_channel(root, assets, served, baseline, candidates, previous_build, k
             raise RuntimeError("the previous app did not preserve and update the synthetic Vault")
         emit(event="vault_continuity", channel=channel, cloud_revision_applied=2,
              cloud_applying_build=previous_build, same_pid=True, profiles_preserved=True, **evidence)
-        emit(event="manual_install", channel=channel, outcome="requires_interactive_acceptance",
-             finder_replacement_exercised=False, replacement_keychain_exercised=False)
+        press_install(parent, app, downloaded_package, previous_build, candidate_version, language)
+        running = exact_processes(app)
+        if len(running) != 1 or previous_pid in running or int(app_info(app)["CFBundleVersion"]) != manifest["build"]:
+            raise RuntimeError("the running replacement does not match the expected build")
+        run("/usr/bin/codesign", "--verify", "--deep", "--strict", app)
+        run("/usr/bin/xattr", "-p", "com.apple.quarantine", app, capture_output=True)
+        if (not downloaded_package.is_file() or hashlib.sha256(downloaded_package.read_bytes()).hexdigest()
+                != manifest["sha256"]):
+            raise RuntimeError("installation did not retain the verified Community image")
+        if json.loads(preferences().get(CURRENT_PROFILE_KEY, b"null")) != current_profiles:
+            raise RuntimeError("installation changed the fixture profile collection")
+        emit(event="community_install", channel=channel, outcome="verified_replacement_relaunched",
+             version=candidate_version, language=language, configured_theme=theme,
+             previous_pid_exited=True, quarantine_preserved=True, profiles_preserved=True)
     finally:
         stop_app(app)
+        if app.is_dir() and not app.is_symlink():
+            shutil.rmtree(app)
         volume = mounted_download(downloaded_package)
         if volume is not None:
             cleanup("detach_opened_dmg", "/usr/bin/hdiutil", "detach", volume)

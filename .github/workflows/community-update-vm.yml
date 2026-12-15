@@ -39,7 +39,7 @@ jobs:
         run: |
           brew update
           brew install freerdp sdl3
-      - name: Check signed auto-download, Open DMG and retained Vault session
+      - name: Check signed download, one-click install and Vault continuity
         env:
           UPDATE_CHANNEL: ${{ matrix.channel }}
         run: python3 scripts/tests/community_update_vm.py --channel "$UPDATE_CHANNEL"

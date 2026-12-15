@@ -68,6 +68,31 @@ struct MacNotificationCenterTests {
         #expect(center.attentionCount == 0)
     }
 
+    @Test("Device requests share a badge and clearing survives refresh and relaunch")
+    func clearDeviceRequests() {
+        let suite = "SelectiveRemote.notification-clear.\(UUID())"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let first = MacNotificationCenter(defaults: defaults, installationID: local)
+        first.setAccount(accountA)
+        first.reconcileDevices([profile, accountB, profile], at: at)
+        #expect(first.items.count == 2)
+        #expect(first.attentionCount == 1)
+        #expect(first.unreadCount == 1)
+
+        first.clear(at: at.addingTimeInterval(1))
+        let reloaded = MacNotificationCenter(defaults: defaults, installationID: local)
+        reloaded.setAccount(accountA)
+        reloaded.reconcileDevices([accountB, profile], at: at.addingTimeInterval(2))
+        #expect(reloaded.items.isEmpty)
+        #expect(reloaded.unreadCount == 0)
+
+        let newRequest = UUID()
+        reloaded.reconcileDevices([profile, accountB, newRequest], at: at.addingTimeInterval(3))
+        #expect(reloaded.items.map(\.sourceID) == [newRequest.uuidString])
+        #expect(reloaded.attentionCount == 1)
+    }
+
     @Test("Read state survives local persistence without storing host details")
     func readPersistence() {
         let defaults = UserDefaults(suiteName: UUID().uuidString)!

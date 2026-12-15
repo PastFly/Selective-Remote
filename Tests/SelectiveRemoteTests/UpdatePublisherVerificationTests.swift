@@ -144,12 +144,18 @@ struct UpdatePublisherVerificationTests {
     @Test("Transactional installer verifies and opens the replacement before deleting its backup")
     func postCopyPublisherVerificationPrecedesBackupDeletion() throws {
         let script = UpdateInstallationScript.make()
-        let copy = try #require(script.range(of: #"/usr/bin/ditto "$SRC" "$DST""#))
+        let copy = try #require(script.range(of: #"/usr/bin/ditto --extattr --qtn "$SRC" "$CANDIDATE""#))
         let verify = try #require(script.range(of: #"/usr/bin/codesign --verify --deep --strict -R "$PUBLISHER_REQUIREMENT" "$DST""#))
         let launch = try #require(script.range(of: #"/usr/bin/open "$DST""#, range: verify.upperBound..<script.endIndex))
         let deleteBackup = try #require(script.range(of: #"/bin/rm -rf "$BACKUP""#, range: verify.upperBound..<script.endIndex))
 
-        #expect(copy.lowerBound < verify.lowerBound)
+        let preflight = try #require(script.range(
+            of: #"/usr/bin/codesign --verify --deep --strict -R "$PUBLISHER_REQUIREMENT" "$CANDIDATE""#
+        ))
+        let move = try #require(script.range(of: #"/bin/mv -h "$DST" "$BACKUP""#))
+        #expect(copy.lowerBound < preflight.lowerBound)
+        #expect(preflight.lowerBound < move.lowerBound)
+        #expect(move.lowerBound < verify.lowerBound)
         #expect(verify.lowerBound < launch.lowerBound)
         #expect(launch.lowerBound < deleteBackup.lowerBound)
     }

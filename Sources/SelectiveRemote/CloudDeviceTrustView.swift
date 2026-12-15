@@ -78,9 +78,13 @@ struct SelectiveRemoteCloudDeviceTrustView: View {
                         TextField(text("Код контрольной точки", "Checkpoint code"),
                                   text: $pairingCheckpoint)
                         Button(text("Сравнить и привязать", "Compare and pair")) {
-                            perform { _ = try await coordinator?.pair(
-                                fingerprint: pairingFingerprint,
-                                checkpointDigest: pairingCheckpoint) }
+                            perform {
+                                guard let coordinator else { return }
+                                let paired = try await coordinator.pair(
+                                    fingerprint: pairingFingerprint, checkpointDigest: pairingCheckpoint
+                                )
+                                if paired.phase == .paired { try await coordinator.requestApproval() }
+                            }
                         }
                         .disabled(isBusy || pairingFingerprint.isEmpty || pairingCheckpoint.isEmpty)
                     case .pinMissing:
@@ -200,6 +204,9 @@ struct SelectiveRemoteCloudDeviceTrustView: View {
                       "Future keys will be unavailable; previously received data cannot be erased remotely."))
         }
         .task { await load() }
+        .task(id: challenges.mapValues(\.challengeID)) {
+            await finishApprovedChallenges()
+        }
     }
 
     private var ownRequest: SelectiveRemoteCloudDeviceTrustRequest? {
@@ -229,13 +236,18 @@ struct SelectiveRemoteCloudDeviceTrustView: View {
                 }
                 .disabled(isBusy || (comparison[request.id] ?? "").isEmpty)
             } else if let pending = challenges[request.id] {
-                Button(text("Проверить ответ и подтвердить", "Verify answer and approve")) {
-                    perform {
-                        try await coordinator?.finishApproval(pending)
-                        challenges.removeValue(forKey: request.id)
+                if request.status == "answered" {
+                    Button(text("Проверить ответ и подтвердить", "Verify answer and approve")) {
+                        perform {
+                            try await coordinator?.finishApproval(pending)
+                            challenges.removeValue(forKey: request.id)
+                        }
                     }
+                    .disabled(isBusy)
+                } else {
+                    Text(text("Ожидаем ответ устройства", "Waiting for the device to respond"))
+                        .font(.caption).foregroundStyle(.secondary)
                 }
-                .disabled(isBusy)
             } else {
                 Text(text("Проверка ключа начата в другом окне. Дождитесь истечения и начните заново.",
                           "The key check began in another window. Wait for expiry and restart."))
@@ -282,6 +294,42 @@ struct SelectiveRemoteCloudDeviceTrustView: View {
             }
             errorMessage = nil
         } catch { recordFailure(error) }
+    }
+
+    private func finishApprovedChallenges() async {
+        guard let coordinator else { return }
+        while !Task.isCancelled && !challenges.isEmpty {
+            do {
+                try await Task.sleep(for: .seconds(3))
+                guard !isBusy else { continue }
+                let now = Int(Date().timeIntervalSince1970)
+                let live = challenges.filter { $0.value.challenge.expiresAt > now }
+                if live.count != challenges.count {
+                    await refresh()
+                    challenges = live
+                    return
+                }
+                let latest = try await client.deviceTrustRequests(endpoint: endpoint)
+                guard !Task.isCancelled, !isBusy else { continue }
+                requests = latest
+                guard let request = latest.first(where: {
+                    $0.status == "answered" && $0.challengeState == "answered"
+                        && live[$0.requestID]?.challengeID == $0.challengeID
+                        && live[$0.requestID] != nil
+                }), let challenge = live[request.requestID] else { continue }
+                isBusy = true
+                defer { isBusy = false }
+                try await coordinator.finishApproval(challenge)
+                await refresh()
+                challenges[request.requestID] = nil
+                return
+            } catch is CancellationError {
+                return
+            } catch {
+                recordFailure(error)
+                return
+            }
+        }
     }
 
     private func recordFailure(_ error: Error) {
