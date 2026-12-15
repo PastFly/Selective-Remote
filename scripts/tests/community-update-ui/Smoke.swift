@@ -23,8 +23,7 @@ final class CommunityInstallSmoke: XCTestCase {
     }
 
     @MainActor
-    func testInstallVerifiedUpdateRestartsApp() throws {
-        continueAfterFailure = false
+    private func attachToPreviousApp() throws -> (XCUIApplication, URL, String, pid_t) {
         let appURL = URL(fileURLWithPath: testedAppPath, isDirectory: true).resolvingSymlinksInPath()
         let bundle = try XCTUnwrap(Bundle(url: appURL), "fixture app bundle unavailable")
         let identifier = try XCTUnwrap(bundle.bundleIdentifier, "fixture identifier unavailable")
@@ -37,10 +36,36 @@ final class CommunityInstallSmoke: XCTestCase {
         XCTAssertTrue(app.state == .runningForeground || app.state == .runningBackground,
                       "XCTest did not attach to the existing fixture")
         app.activate()
-        XCTAssertEqual(runningAt(appURL, identifier: identifier).first?.processIdentifier, processID)
+        XCTAssertEqual(runningAt(appURL, identifier: identifier).first?.processIdentifier, processID,
+                       "activation changed the fixture process")
+        return (app, appURL, identifier, processID)
+    }
+
+    @MainActor
+    private func assertNoUpdateModal(_ app: XCUIApplication) {
         let modalTitle = NSPredicate(format: "label IN %@", ["Обновления Selective Remote", "Selective Remote Updates"])
         XCTAssertFalse(app.alerts.staticTexts.matching(modalTitle).firstMatch.exists,
                        "The old modal update window interrupts the fixture")
+    }
+
+    @MainActor
+    func testSidebarShowsDownloadWithoutModal() throws {
+        continueAfterFailure = false
+        let (app, _, _, _) = try attachToPreviousApp()
+        let downloading = NSPredicate(format: "label BEGINSWITH %@ OR label BEGINSWITH %@",
+                                      "Загрузка DMG…", "Downloading DMG…")
+        let indicator = app.buttons.matching(downloading).firstMatch
+        XCTAssertTrue(indicator.waitForExistence(timeout: 12), "Sidebar update indicator was not showing the download")
+        assertNoUpdateModal(app)
+        XCTAssertTrue(indicator.isHittable, "Sidebar update indicator was not interactable during the download")
+        print("SIDEBAR_DOWNLOAD_WITHOUT_MODAL")
+    }
+
+    @MainActor
+    func testInstallVerifiedUpdateRestartsApp() throws {
+        continueAfterFailure = false
+        let (app, appURL, identifier, processID) = try attachToPreviousApp()
+        assertNoUpdateModal(app)
 
         let indicatorLabel = NSPredicate(format: "label IN %@", [
             "Update \(candidateVersion)", "Обновление \(candidateVersion)",
@@ -64,7 +89,7 @@ final class CommunityInstallSmoke: XCTestCase {
                     let replacement = XCUIApplication(url: appURL)
                     if (replacement.state == .runningForeground || replacement.state == .runningBackground),
                        replacement.windows.firstMatch.exists {
-                        print("INSTALL_UI_CANDIDATE_WINDOW_READY")
+                        print("INSTALL_UI_CANDIDATE_WINDOW_READY pid=\(running[0].processIdentifier)")
                         return
                     }
                 }

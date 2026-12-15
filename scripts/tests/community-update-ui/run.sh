@@ -3,12 +3,17 @@ set -euo pipefail
 umask 077
 cd "$(dirname "$0")"
 if [[ $# != 7 ]]; then
-    echo "Usage: run.sh build-for-testing|test /absolute/App.app /absolute/candidate.dmg build candidate_build candidate_version language" >&2
+    echo "Usage: run.sh build-for-testing|observe-download|test /absolute/App.app /absolute/candidate.dmg build candidate_build candidate_version language" >&2
     exit 64
 fi
 action=$1
-case "$action" in build-for-testing|test) ;; *) exit 64 ;; esac
-if [[ "$action" == test && "${RUNNER_ENVIRONMENT:-}" != github-hosted ]]; then
+case "$action" in
+    build-for-testing) xcode_arguments=(build-for-testing) ;;
+    observe-download) xcode_arguments=(-only-testing:SmokeUITests/CommunityInstallSmoke/testSidebarShowsDownloadWithoutModal test-without-building) ;;
+    test) xcode_arguments=(-only-testing:SmokeUITests/CommunityInstallSmoke/testInstallVerifiedUpdateRestartsApp test-without-building) ;;
+    *) exit 64 ;;
+esac
+if [[ "$action" != build-for-testing && "${RUNNER_ENVIRONMENT:-}" != github-hosted ]]; then
     echo "The GUI test requires a disposable hosted VM" >&2
     exit 66
 fi
@@ -35,7 +40,7 @@ lines = [
 ]
 Path("Inputs.swift").write_text("\n".join(lines) + "\n")
 PY
-if [[ "$action" == test && ( ! -d "$2" || ! -f "$3" ) ]]; then
+if [[ "$action" != build-for-testing && ( ! -d "$2" || ! -f "$3" ) ]]; then
     echo "disposable fixture unavailable" >&2
     exit 66
 fi
@@ -43,12 +48,22 @@ arch=$(/usr/bin/uname -m)
 if DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}" \
     xcodebuild -project GUI.xcodeproj -scheme SmokeUITests -destination "platform=macOS,arch=$arch" \
       -derivedDataPath ./Build -resultBundlePath ./LocalResult-"${action}"-$$.xcresult \
-      -parallel-testing-enabled NO "$action" >"Private-${action}.log" 2>&1; then
-    if [[ "$action" == test ]]; then
-        if /usr/bin/grep -Fq 'INSTALL_UI_CANDIDATE_WINDOW_READY' "Private-${action}.log"; then
-            echo "INSTALL_UI_CANDIDATE_WINDOW_READY"
-        elif /usr/bin/grep -Fq 'INSTALL_UI_CANDIDATE_NOT_READY' "Private-${action}.log"; then
-            echo "INSTALL_UI_CANDIDATE_NOT_READY"
+      -parallel-testing-enabled NO "${xcode_arguments[@]}" >"Private-${action}.log" 2>&1; then
+    if [[ "$action" == observe-download ]]; then
+        if ! /usr/bin/grep -Fq 'SIDEBAR_DOWNLOAD_WITHOUT_MODAL' "Private-${action}.log"; then
+            echo "XCUITest completed without a download UI receipt" >&2
+            exit 65
+        fi
+        echo "SIDEBAR_DOWNLOAD_WITHOUT_MODAL"
+    elif [[ "$action" == test ]]; then
+        ready_pattern='INSTALL_UI_CANDIDATE_WINDOW_READY pid=[1-9][0-9]*'
+        pending_receipt='INSTALL_UI_CANDIDATE_NOT_READY'
+        log="Private-${action}.log"
+        if ready=$(/usr/bin/grep -Eo "$ready_pattern" "$log" | /usr/bin/sort -u) &&
+           [[ "$ready" =~ ^$ready_pattern$ ]] && ! /usr/bin/grep -Fq "$pending_receipt" "$log"; then
+            printf '%s\n' "$ready"
+        elif /usr/bin/grep -Fq "$pending_receipt" "$log" && ! /usr/bin/grep -Eq "$ready_pattern" "$log"; then
+            echo "$pending_receipt"
         else
             echo "XCUITest completed without an acceptance receipt" >&2
             exit 65

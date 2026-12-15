@@ -1,30 +1,40 @@
 #!/usr/bin/env python3
-"""Verify one packaged Community update channel in a disposable hosted macOS VM."""
+"""Verify a packaged Community update on a disposable macOS guest.
+
+Hosted CI stops at an independently verified pending handoff if consent is required.
+Use --operator-guest from a fresh ARM Virtualization.framework guest's console
+to test the real macOS confirmation. Use a disposable guest copy or snapshot.
+The fixture uses a temporary mock Keychain and a loopback TLS root. Reset the guest snapshot after the run.
+"""
 
 import argparse
-from contextlib import contextmanager
 import base64
 import fcntl
 import hashlib
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
-from pathlib import Path
 import plistlib
+import pwd
 import re
 import secrets
+import select
 import shutil
 import signal
 import ssl
 import stat
 import subprocess
+import sys
 import tempfile
 import threading
 import time
 import uuid
-
+from contextlib import contextmanager
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 BUNDLE_ID = "local.selectiveremote"
+INSTALL_PATH = Path("/Applications/Selective Remote.app")
+RECOVERY_SHORTCUT_NAME = "Selective Remote Update.command"
 EXECUTABLE = "Contents/MacOS/SelectiveRemote"
 UPDATE_HELPER = "Contents/Helpers/SelectiveRemoteCommunityUpdate"
 PROFILE_KEY = "SelectiveRemote.connectionProfiles.v2"
@@ -37,6 +47,8 @@ CLOUD_DEVICE_KEY = "SelectiveRemote.cloud.device-id.v1"
 CLOUD_REVISION_KEY = "SelectiveRemote.cloud.personal-vault-sync-revision.v1"
 CLOUD_SENTINEL = "TEST-ONLY-UPDATED-PERSONAL-VAULT"
 ROOT = Path(__file__).resolve().parents[2]
+REPORT_PATH = None
+OPERATOR_TIMEOUT = 300
 
 
 def run(*arguments, timeout=90, **kwargs):
@@ -46,9 +58,9 @@ def run(*arguments, timeout=90, **kwargs):
 def emit(**event):
     line = json.dumps(event, sort_keys=True)
     print(line, flush=True)
-    report = Path(os.environ["RUNNER_TEMP"]) / "community-update-report.jsonl"
-    with report.open("a", encoding="utf-8") as file:
-        file.write(line + "\n")
+    if REPORT_PATH is not None:
+        with REPORT_PATH.open("a", encoding="utf-8") as file:
+            file.write(line + "\n")
 
 
 def read(*arguments):
@@ -102,13 +114,13 @@ def process_exited(pid):
     return False
 
 
-def wait_until(function, description, timeout=20):
+def wait_until(function, description, timeout=20, interval=0.05):
     end = time.monotonic() + timeout
     while time.monotonic() < end:
         result = function()
         if result:
             return result
-        time.sleep(0.05)
+        time.sleep(interval)
     raise RuntimeError(description)
 
 
@@ -144,10 +156,11 @@ def mounted(package, directory):
 
 
 @contextmanager
-def fixture_keychain(root):
+def fixture_keychain(root, operator_guest=False):
     security = "/usr/bin/security"
-    previous_default = read(security, "default-keychain", "-d", "user").strip('"')
-    previous_search = [path.strip().strip('"') for path in read(security, "list-keychains", "-d", "user").splitlines()]
+    if not operator_guest:
+        previous_default = read(security, "default-keychain", "-d", "user").strip('"')
+        previous_search = [path.strip().strip('"') for path in read(security, "list-keychains", "-d", "user").splitlines()]
     password = secrets.token_urlsafe(24)
     path = root / "fixture.keychain-db"
     run(security, "create-keychain", "-p", password, path, capture_output=True)
@@ -159,11 +172,15 @@ def fixture_keychain(root):
         emit(event="fixture_keychain_ready")
         yield path
     finally:
-        complete = [
-            cleanup("restore_default_keychain", security, "default-keychain", "-d", "user", "-s", previous_default),
-            cleanup("restore_keychain_search", security, "list-keychains", "-d", "user", "-s", *previous_search),
-            cleanup("delete_fixture_keychain", security, "delete-keychain", path),
-        ]
+        complete = []
+        if not operator_guest:
+            complete = [
+                cleanup("restore_default_keychain", security, "default-keychain", "-d", "user", "-s", previous_default),
+                cleanup("restore_keychain_search", security, "list-keychains", "-d", "user", "-s", *previous_search),
+            ]
+        complete.append(cleanup("delete_fixture_keychain", security, "delete-keychain", path))
+        if operator_guest:
+            emit(event="operator_guest_snapshot_reset_required")
         if not all(complete):
             raise RuntimeError("fixture Keychain cleanup did not complete")
 
@@ -298,9 +315,10 @@ class PersonalVaultFixture:
 
 
 class FixtureHandler(SimpleHTTPRequestHandler):
-    def __init__(self, *args, directory, served, cloud, **kwargs):
+    def __init__(self, *args, directory, served, cloud, download_hold, **kwargs):
         self.served = served
         self.cloud = cloud
+        self.download_hold = download_hold
         super().__init__(*args, directory=directory, **kwargs)
 
     def do_GET(self):
@@ -308,6 +326,15 @@ class FixtureHandler(SimpleHTTPRequestHandler):
             self.serve_cloud("GET")
         else:
             super().do_GET()
+
+    def copyfile(self, source, outputfile):
+        if self.download_hold and self.path.endswith(".dmg"):
+            started, release = self.download_hold
+            outputfile.write(source.read(65_536))
+            started.set()
+            if not release.wait(timeout=55):
+                return
+        super().copyfile(source, outputfile)
 
     def do_POST(self):
         self.serve_cloud("POST")
@@ -351,7 +378,7 @@ class FixtureHTTPServer(ThreadingHTTPServer):
 
 
 @contextmanager
-def https_fixture(root, assets, cloud):
+def https_fixture(root, assets, cloud, hold_package_download=False):
     ca = root / "transport-ca.pem"
     leaf = root / "transport-leaf.pem"
     leaf_key = root / "transport-leaf.key"
@@ -384,12 +411,14 @@ def https_fixture(root, assets, cloud):
     run("/usr/bin/sudo", "-n", "/usr/bin/security", "add-trusted-cert", "-d", "-r", "trustRoot", "-p", "ssl",
         "-k", system_keychain, ca, capture_output=True)
     served = []
+    download_hold = (threading.Event(), threading.Event()) if hold_package_download else None
     try:
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.minimum_version = ssl.TLSVersion.TLSv1_2
         context.load_cert_chain(leaf, leaf_key)
         def handler(*args, **kwargs):
-            return FixtureHandler(*args, directory=assets, served=served, cloud=cloud, **kwargs)
+            return FixtureHandler(*args, directory=assets, served=served, cloud=cloud,
+                                  download_hold=download_hold, **kwargs)
         with FixtureHTTPServer(("127.0.0.1", 0), handler, context) as server:
             worker = threading.Thread(target=server.serve_forever, daemon=True)
             worker.start()
@@ -401,8 +430,10 @@ def https_fixture(root, assets, cloud):
                         origin + "/transport-check") != "fixture":
                     raise RuntimeError("guest HTTPS fixture failed normal TLS verification")
                 emit(event="fixture_tls_verified")
-                yield origin, served
+                yield origin, served, download_hold
             finally:
+                if download_hold:
+                    download_hold[1].set()
                 server.shutdown()
                 worker.join(timeout=5)
     finally:
@@ -523,6 +554,13 @@ def install_work_entries(app):
     return set(app.parent.glob(".selective-remote-update.*"))
 
 
+def installed_file_identity(app):
+    info = app.lstat()
+    if not stat.S_ISDIR(info.st_mode):
+        raise RuntimeError("the installed fixture is not a regular application directory")
+    return info.st_dev, info.st_ino
+
+
 @contextmanager
 def require_idle_storage_lease():
     lock = Path.home() / "Library/Application Support/Selective Remote/CredentialLocks/native-app.lock"
@@ -540,48 +578,60 @@ def require_idle_storage_lease():
         os.close(descriptor)
 
 
-def verify_pending_handoff(app, entries, previous_cdhash, previous_build, previous_pid):
+def verify_pending_handoff(app, entries, previous_cdhash, previous_build, previous_pid, expected_identity):
     if len(entries) != 1:
         raise RuntimeError("expected exactly one pending update transaction")
     work = next(iter(entries))
     work_info = work.lstat()
     if not stat.S_ISDIR(work_info.st_mode) or work_info.st_uid != os.getuid() or work_info.st_mode & 0o077:
         raise RuntimeError("pending update directory was not private")
-    installed = app.lstat()
+    if installed_file_identity(app) != expected_identity:
+        raise RuntimeError("the candidate changed before pending handoff verification")
     expected = work / "Expected"
     expected_info = expected.lstat()
-    installed_identity = f"{installed.st_dev}:{installed.st_ino}\n"
+    installed_identity = f"{expected_identity[0]}:{expected_identity[1]}\n"
     if (
         not stat.S_ISREG(expected_info.st_mode) or expected_info.st_uid != os.getuid()
         or expected_info.st_mode & 0o077 or expected_info.st_nlink != 1 or expected_info.st_size > 64
         or expected.read_text(encoding="ascii") != installed_identity
     ):
         raise RuntimeError("the pending transaction did not identify the installed candidate")
+    shortcut = app.with_name(RECOVERY_SHORTCUT_NAME)
+    resume = work / "Resume.command"
+    shortcut_info = shortcut.lstat()
+    if (not stat.S_ISLNK(shortcut_info.st_mode) or shortcut_info.st_uid != os.getuid()
+            or os.readlink(shortcut) != str(resume)):
+        raise RuntimeError("the recovery shortcut did not name this pending update's command")
+    resume_info = resume.lstat()
+    if (not stat.S_ISREG(resume_info.st_mode) or resume_info.st_uid != os.getuid()
+            or stat.S_IMODE(resume_info.st_mode) != 0o700 or resume_info.st_nlink != 1):
+        raise RuntimeError("the pending recovery command was not an owner-only executable")
     previous = work / "Previous.app"
     verify_bundle_identity(previous, previous_cdhash, previous_build)
     helper = work / "UpdateHandoff"
     if helper.is_symlink() or not helper.is_file():
         raise RuntimeError("the pending transaction has no recovery helper")
     run("/usr/bin/codesign", "--verify", "--strict", helper)
-    if cdhash(helper) != cdhash(previous / UPDATE_HELPER) or not executable_processes(helper):
-        raise RuntimeError("the verified recovery helper is unavailable")
+    if cdhash(helper) != cdhash(previous / UPDATE_HELPER):
+        raise RuntimeError("the pending transaction recovery helper identity is invalid")
+    wait_until(lambda: executable_processes(helper), "the verified recovery helper is unavailable", timeout=15)
     with require_idle_storage_lease():
         if not process_exited(previous_pid) or any(os.path.lexists(work / name) for name in ("Initializing", "Started")):
             raise RuntimeError("the pending state did not preserve an idle storage handoff")
 
 
-def press_install(parent, app, package, previous_build, candidate_build, candidate_version, language):
-    gui = parent / "gui"
-    shutil.copytree(ROOT / "scripts/tests/community-update-ui", gui)
+def press_install(gui, fixture_arguments):
     result = subprocess.run(
-        [gui / "run.sh", "test", app, package, str(previous_build), str(candidate_build), candidate_version, language],
+        [gui / "run.sh", "test", *fixture_arguments],
         capture_output=True, timeout=240, check=False
     )
     if result.returncode == 0:
-        if result.stdout.strip() == b"INSTALL_UI_CANDIDATE_WINDOW_READY":
-            return "relaunched"
-        if result.stdout.strip() == b"INSTALL_UI_CANDIDATE_NOT_READY":
-            return "handoff_pending"
+        receipt = result.stdout.strip()
+        ready = re.fullmatch(rb"INSTALL_UI_CANDIDATE_WINDOW_READY pid=([1-9][0-9]*)", receipt)
+        if ready:
+            return "relaunched", int(ready.group(1))
+        if receipt == b"INSTALL_UI_CANDIDATE_NOT_READY":
+            return "handoff_pending", None
     blocker = {
         67: "desktop_accessibility_not_authorized",
         68: "sidebar_install_control_unavailable",
@@ -591,6 +641,38 @@ def press_install(parent, app, package, previous_build, candidate_build, candida
         72: "unexpected_modal_update_window",
     }.get(result.returncode, "xcuitest_probe_failed")
     raise RuntimeError(f"Community install acceptance failed: {blocker}")
+
+
+def operator_install(app, previous_pid, candidate_build):
+    print(
+        "In the guest, click Install in the Selective Remote sidebar. "
+        "Wait for the fixture to verify the installed update before confirming any macOS prompt.",
+        flush=True,
+    )
+
+    def transferred():
+        if not process_exited(previous_pid) or app.is_symlink():
+            return False
+        try:
+            return int(app_info(app)["CFBundleVersion"]) == candidate_build
+        except FileNotFoundError:
+            return False
+
+    wait_until(transferred, "the operator did not reach a transferred update in the guest",
+               timeout=OPERATOR_TIMEOUT, interval=0.5)
+    return "handoff_pending", None
+
+
+def wait_for_operator_confirmation():
+    print(
+        "The installed update and its backup were verified. If macOS offers to open this exact fixture, "
+        "confirm in its native prompt or in System Settings → Privacy & Security → Open Anyway. "
+        "For a damage or malware alert, leave the update blocked. "
+        "After the new Selective Remote window opens, type OPENED here and press Return.",
+        flush=True,
+    )
+    if not select.select([sys.stdin], [], [], OPERATOR_TIMEOUT)[0] or sys.stdin.readline().strip() != "OPENED":
+        raise RuntimeError("the operator did not report opening the verified fixture")
 
 
 def emit_install_observation(app, package, previous_pid, previous_build, candidate_build):
@@ -618,12 +700,15 @@ def emit_install_observation(app, package, previous_pid, previous_build, candida
          executable_assessment_exit_code=assessment_code, original_dmg_retained=package.is_file())
 
 
-def verify_channel(root, assets, served, baseline, candidates, previous_build, keychain, origin, cloud, channel):
+def verify_channel(root, assets, served, baseline, candidates, previous_build, keychain, origin, cloud, channel,
+                   download_hold=None, operator_guest=False):
     parent = root / "installed"
     parent.mkdir()
-    app = Path("/Applications/Selective Remote.app")
-    if app.exists() or app.is_symlink():
-        raise RuntimeError("the installed fixture path is already occupied")
+    app = INSTALL_PATH
+    shortcut = app.with_name(RECOVERY_SHORTCUT_NAME)
+    if os.path.lexists(app) or os.path.lexists(shortcut):
+        raise RuntimeError("the fixture app or recovery shortcut path is already occupied")
+    prior_work = install_work_entries(app)
     candidate = candidates[channel]
     envelope = json.loads((assets / f"{channel}.json").read_text())
     manifest = json.loads(base64.b64decode(envelope["payload"], validate=True))
@@ -657,6 +742,11 @@ def verify_channel(root, assets, served, baseline, candidates, previous_build, k
         for key, value in (("SelectiveRemote.applicationLanguage.v1", language),
                            ("SelectiveRemote.appearance.theme.v1", theme)):
             run("/usr/bin/defaults", "write", BUNDLE_ID, key, "-string", value)
+        gui = parent / "gui"
+        fixture_arguments = [app, candidate, str(previous_build), str(manifest["build"]), candidate_version, language]
+        if download_hold:
+            shutil.copytree(ROOT / "scripts/tests/community-update-ui", gui)
+            run(gui / "run.sh", "build-for-testing", *fixture_arguments, capture_output=True, timeout=120)
         served_start = len(served)
         run("/usr/bin/open", "-n", app)
         previous_pid = next(iter(wait_until(
@@ -667,6 +757,19 @@ def verify_channel(root, assets, served, baseline, candidates, previous_build, k
             if exact_processes(app) != {previous_pid} or int(app_info(app)["CFBundleVersion"]) != previous_build:
                 raise RuntimeError("the running app or installed build changed before the user clicked Install")
             return True
+
+        if download_hold:
+            try:
+                started, release = download_hold
+                if not started.wait(timeout=45):
+                    raise RuntimeError("the guest did not request an update image")
+                observation = run(gui / "run.sh", "observe-download", *fixture_arguments,
+                                  capture_output=True, timeout=45)
+                if observation.stdout.strip() != b"SIDEBAR_DOWNLOAD_WITHOUT_MODAL" or downloaded_package.exists():
+                    raise RuntimeError("the sidebar was not verified during a partial download")
+                emit(event="sidebar_download_observed", channel=channel, compact_indicator=True, update_modal=False)
+            finally:
+                release.set()
 
         wait_until(lambda: unchanged_app() and downloaded_package.is_file() and not downloaded_package.is_symlink(),
                    "the expected Community DMG was not downloaded", timeout=75)
@@ -683,7 +786,8 @@ def verify_channel(root, assets, served, baseline, candidates, previous_build, k
             raise RuntimeError("the downloaded DMG did not match the signed manifest")
         run("/usr/bin/xattr", "-p", "com.apple.quarantine", downloaded_package, capture_output=True)
         emit(event="channel_download", channel=channel, signed_feeds=sorted(seen_feeds),
-             version=candidate_version, build=manifest["build"], verified_dmg_retained=True,
+             version=candidate_version, build=manifest["build"], dmg_sha256=manifest["sha256"],
+             verified_dmg_retained=True,
              quarantine_preserved=True)
 
         cloud.publish_update()
@@ -702,13 +806,15 @@ def verify_channel(root, assets, served, baseline, candidates, previous_build, k
             raise RuntimeError("the previous app did not preserve and update the synthetic Vault")
         emit(event="vault_continuity", channel=channel, cloud_revision_applied=2,
              cloud_applying_build=previous_build, same_pid=True, profiles_preserved=True, **evidence)
-        prior_work = install_work_entries(app)
+        if install_work_entries(app) != prior_work or os.path.lexists(shortcut):
+            raise RuntimeError("a fixture update transaction or recovery shortcut appeared before Install")
         if mounted_update_images(downloaded_package):
             raise RuntimeError("a fixture update image was mounted before Install")
         try:
-            outcome = press_install(
-                parent, app, downloaded_package, previous_build, manifest["build"], candidate_version, language
-            )
+            if operator_guest:
+                outcome, window_pid = operator_install(app, previous_pid, manifest["build"])
+            else:
+                outcome, window_pid = press_install(gui, fixture_arguments)
         except RuntimeError:
             emit_install_observation(app, downloaded_package, previous_pid, previous_build, manifest["build"])
             raise
@@ -721,13 +827,15 @@ def verify_channel(root, assets, served, baseline, candidates, previous_build, k
             raise RuntimeError("installation changed the fixture profile collection")
         if not process_exited(previous_pid):
             raise RuntimeError("the previous application still runs")
+        installed_identity = installed_file_identity(app)
         verify_bundle_identity(app, candidate_cdhash, manifest["build"])
         run("/usr/bin/xattr", "-p", "com.apple.quarantine", app, capture_output=True)
         if mounted_update_images(downloaded_package):
             raise RuntimeError("the downloaded or private staged update image is still mounted")
         if outcome == "handoff_pending":
             verify_pending_handoff(
-                app, install_work_entries(app) - prior_work, previous_cdhash, previous_build, previous_pid
+                app, install_work_entries(app) - prior_work, previous_cdhash, previous_build, previous_pid,
+                installed_identity
             )
             if cloud.evidence()["unexpected_cloud_mutations"] != 0:
                 raise RuntimeError("the pending update wrote to the fixture Cloud")
@@ -735,25 +843,39 @@ def verify_channel(root, assets, served, baseline, candidates, previous_build, k
                  version=candidate_version, language=language, configured_theme=theme,
                  previous_pid_exited=True, verified_dmg_retained=True, quarantine_preserved=True,
                  previous_bundle_retained=True, profiles_preserved=True, storage_writer_absent=True,
-                 verified_recovery_helper_running=True)
-            return
+                 verified_recovery_helper_running=True, verified_recovery_shortcut_retained=True)
+            if not operator_guest:
+                return
+            wait_for_operator_confirmation()
+            require_stock_gatekeeper()
+        wait_until(lambda: install_work_entries(app) <= prior_work and not os.path.lexists(shortcut),
+                   "the backup and recovery shortcut were not retired after the verified replacement opened its window")
         running = exact_processes(app)
-        if len(running) != 1 or previous_pid in running:
-            raise RuntimeError("the expected replacement is not the only active installed application")
-        wait_until(lambda: install_work_entries(app) <= prior_work,
-                   "the backup was not retired after the verified replacement opened its window")
+        if len(running) != 1 or previous_pid in running or (window_pid is not None and running != {window_pid}):
+            raise RuntimeError("the process with the verified replacement window is not the sole installed application")
+        if installed_file_identity(app) != installed_identity:
+            raise RuntimeError("the installed candidate changed before startup confirmation")
+        verify_bundle_identity(app, candidate_cdhash, manifest["build"])
         reads = cloud.authenticated_current_reads()
         wait_until(lambda: exact_processes(app) == running and cloud.authenticated_current_reads() > reads,
                    "the replacement did not perform a fresh read of the synthetic Vault over TLS", timeout=35)
         if not cloud.applied() or cloud.evidence()["unexpected_cloud_mutations"] != 0:
             raise RuntimeError("the replacement did not preserve the synthetic Vault")
+        if installed_file_identity(app) != installed_identity or exact_processes(app) != running:
+            raise RuntimeError("the verified replacement changed during its Vault check")
+        verify_bundle_identity(app, candidate_cdhash, manifest["build"])
+        if (not downloaded_package.is_file() or hashlib.sha256(downloaded_package.read_bytes()).hexdigest()
+                != manifest["sha256"]):
+            raise RuntimeError("the verified Community image changed during replacement startup")
+        preserve_for_vm_teardown = False
         emit(event="community_install", channel=channel, outcome="verified_replacement_relaunched",
              version=candidate_version, language=language, configured_theme=theme,
              previous_pid_exited=True, quarantine_preserved=True, profiles_preserved=True,
-             window_ready=True, previous_backup_retired=True, replacement_authenticated_read=True)
+             window_ready=True, previous_backup_retired=True, recovery_shortcut_retired=True,
+             replacement_authenticated_read=True, operator_reported_macos_confirmation=operator_guest)
     finally:
-        if preserve_for_vm_teardown:
-            # Gatekeeper may still be waiting on the disposable runner. Let the VM tear down the
+        if preserve_for_vm_teardown or (operator_guest and install_work_entries(app) - prior_work):
+            # Gatekeeper may still be waiting on the disposable guest. Let the VM tear down the
             # recorded pending transaction instead of racing its process or deleting its backup.
             emit(event="pending_install_cleanup_deferred_to_runner_teardown", channel=channel)
         else:
@@ -766,23 +888,81 @@ def verify_channel(root, assets, served, baseline, candidates, previous_build, k
         cleanup("clear_fixture_preferences", "/usr/bin/defaults", "delete", BUNDLE_ID)
 
 
+def require_stock_gatekeeper():
+    gatekeeper = subprocess.run(["/usr/sbin/spctl", "--status"], capture_output=True, text=True, check=False)
+    status = (gatekeeper.stdout + gatekeeper.stderr).strip()
+    if gatekeeper.returncode != 0 or status != "assessments enabled":
+        raise RuntimeError("Community acceptance requires enabled stock Gatekeeper assessments")
+    return status
+
+
+def require_clean_operator_guest():
+    try:
+        hardware_model = read("/usr/sbin/sysctl", "-n", "hw.model")
+        running_on_vmm = read("/usr/sbin/sysctl", "-n", "kern.hv_vmm_present")
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+        raise RuntimeError("unable to verify a disposable macOS guest") from error
+    if not re.fullmatch(r"VirtualMac\d+,\d+", hardware_model) or running_on_vmm != "1":
+        raise RuntimeError("the operator fixture requires an ARM Virtualization.framework guest")
+    uid = os.getuid()
+    if uid == 0 or Path("/dev/console").stat().st_uid != uid or not sys.stdin.isatty() or not sys.stdout.isatty():
+        raise RuntimeError("run the operator fixture in the disposable guest's logged-in desktop terminal")
+    home = Path(pwd.getpwuid(uid).pw_dir).resolve()
+    if Path.home().resolve() != home:
+        raise RuntimeError("the fixture requires the logged-in guest's own home directory")
+    protected_paths = (
+        INSTALL_PATH, INSTALL_PATH.with_name(RECOVERY_SHORTCUT_NAME), home / "Applications/Selective Remote.app",
+        home / "Library/Application Support/Selective Remote",
+        home / "Library/Application Support/SelectiveRemote",
+        home / "Library/Containers" / BUNDLE_ID, home / "Library/Preferences" / f"{BUNDLE_ID}.plist",
+    )
+    domains = (name.strip() for name in read("/usr/bin/defaults", "domains").split(","))
+    existing_preferences = any(name == BUNDLE_ID or name.startswith(BUNDLE_ID + ".") for name in domains)
+    running = subprocess.run(
+        ["/usr/bin/pgrep", "-u", str(uid), "-x", "SelectiveRemote"], capture_output=True, check=False
+    )
+    if running.returncode not in (0, 1):
+        raise RuntimeError("could not verify that no prior Selective Remote process is running")
+    if (running.returncode == 0 or existing_preferences or install_work_entries(INSTALL_PATH)
+            or any(os.path.lexists(path) for path in protected_paths)):
+        raise RuntimeError("the operator fixture requires a fresh guest without Selective Remote state")
+    return hardware_model
+
+
 def main():
-    if os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted":
-        raise SystemExit("This harness runs only in a disposable GitHub-hosted runner.")
+    global REPORT_PATH
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--channel", required=True, choices=("stable", "prerelease"))
+    parser.add_argument("--operator-guest", action="store_true",
+                        help="wait for a human in a fresh disposable macOS guest's desktop terminal")
     args = parser.parse_args()
+    hosted = os.environ.get("GITHUB_ACTIONS") == "true" and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
+    if hosted == args.operator_guest:
+        parser.error("use a disposable GitHub-hosted runner or explicitly opt in from a fresh operator guest")
     os.umask(0o077)
     architecture = read("/usr/bin/uname", "-m")
     if architecture != "arm64":
-        raise RuntimeError("expected the hosted arm64 macOS VM")
-    gatekeeper = subprocess.run(["/usr/sbin/spctl", "--status"], capture_output=True, text=True, check=False)
-    stock_policy = (gatekeeper.stdout + gatekeeper.stderr).strip()
-    emit(event="runner_started", channel=args.channel, architecture=architecture,
-         macos=read("/usr/bin/sw_vers", "-productVersion"), stock_gatekeeper=stock_policy)
-    if gatekeeper.returncode != 0 or stock_policy != "assessments enabled":
-        raise RuntimeError("Community acceptance requires enabled stock Gatekeeper assessments")
-    with tempfile.TemporaryDirectory(prefix="community-update-vm.", dir=os.environ["RUNNER_TEMP"]) as directory:
+        raise RuntimeError("expected an arm64 macOS guest")
+    if args.operator_guest:
+        hardware_model = require_clean_operator_guest()
+        temp_parent = Path("/private/tmp")
+        mode = "operator_guest"
+        with tempfile.NamedTemporaryFile(prefix="community-update-report.", suffix=".jsonl",
+                                         dir=temp_parent, delete=False) as report:
+            REPORT_PATH = Path(report.name)
+        print(f"Acceptance receipts: {REPORT_PATH}", flush=True)
+    else:
+        hardware_model = None
+        temp_parent = Path(os.environ["RUNNER_TEMP"])
+        REPORT_PATH = temp_parent / "community-update-report.jsonl"
+        mode = "hosted_ci"
+    stock_policy = require_stock_gatekeeper()
+    source_sha = read("/usr/bin/git", "-C", ROOT, "rev-parse", "HEAD")
+    tracked_changes = read("/usr/bin/git", "-C", ROOT, "status", "--porcelain", "--untracked-files=no")
+    emit(event="runner_started", channel=args.channel, architecture=architecture, mode=mode,
+         macos=read("/usr/bin/sw_vers", "-productVersion"), stock_gatekeeper=stock_policy, hardware_model=hardware_model,
+         source_sha=source_sha, tracked_worktree_changes=bool(tracked_changes))
+    with tempfile.TemporaryDirectory(prefix="community-update-vm.", dir=temp_parent) as directory:
         root = Path(directory)
         assets = root / "assets"
         assets.mkdir()
@@ -790,13 +970,17 @@ def main():
         public_key = generate_update_key(key)
         cloud = PersonalVaultFixture()
         emit(event="fixture_setup_started")
-        with https_fixture(root, assets, cloud) as (origin, served):
+        with https_fixture(root, assets, cloud, hold_package_download=hosted) as (origin, served, download_hold):
             emit(event="fixture_setup_passed")
-            baseline, old_build, candidates = build_packages(root, assets, origin, key, public_key)
+            if not args.operator_guest:
+                baseline, old_build, candidates = build_packages(root, assets, origin, key, public_key)
             case_keychain_directory = root / "manual-keychain"
             case_keychain_directory.mkdir()
-            with fixture_keychain(case_keychain_directory) as keychain:
-                verify_channel(root, assets, served, baseline, candidates, old_build, keychain, origin, cloud, args.channel)
+            with fixture_keychain(case_keychain_directory, operator_guest=args.operator_guest) as keychain:
+                if args.operator_guest:
+                    baseline, old_build, candidates = build_packages(root, assets, origin, key, public_key)
+                verify_channel(root, assets, served, baseline, candidates, old_build, keychain, origin, cloud,
+                               args.channel, download_hold=download_hold, operator_guest=args.operator_guest)
 
 
 def public_error(error):
@@ -813,6 +997,5 @@ if __name__ == "__main__":
     try:
         main()
     except Exception as error:
-        if os.environ.get("GITHUB_ACTIONS") == "true" and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted":
-            emit(outcome="blocked", reason=public_error(error))
+        emit(outcome="blocked", reason=public_error(error))
         raise SystemExit(public_error(error)) from None
