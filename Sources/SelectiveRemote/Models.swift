@@ -1535,6 +1535,14 @@ enum SDLTopologyMapper {
             .map(\.displayID)
             .filter { $0 != primaryDisplayID }
 
+        func overlapsConnected(_ position: VirtualDisplayPosition, width: Int, height: Int) -> Bool {
+            connected.contains { id in
+                guard let anchor = result[id], let monitor = mappingByID[id]?.monitor else { return false }
+                return position.x < anchor.x + monitor.width && anchor.x < position.x + width &&
+                    position.y < anchor.y + monitor.height && anchor.y < position.y + height
+            }
+        }
+
         while !pending.isEmpty {
             var bestIndex: Int?
             var bestPosition: VirtualDisplayPosition?
@@ -1549,7 +1557,7 @@ enum SDLTopologyMapper {
                 let width = mapping.monitor.width
                 let height = mapping.monitor.height
 
-                for anchorID in connected {
+                for anchorID in connected.sorted() {
                     guard
                         let anchorMapping = mappingByID[anchorID],
                         let anchor = result[anchorID]
@@ -1567,13 +1575,11 @@ enum SDLTopologyMapper {
                             anchor.x + anchorWidth
                         ] {
                             let distance = abs(position.x - candidateX)
-                            if distance < bestDistance {
+                            let candidate = VirtualDisplayPosition(x: candidateX, y: position.y)
+                            if distance < bestDistance && !overlapsConnected(candidate, width: width, height: height) {
                                 bestDistance = distance
                                 bestIndex = pendingIndex
-                                bestPosition = VirtualDisplayPosition(
-                                    x: candidateX,
-                                    y: position.y
-                                )
+                                bestPosition = candidate
                             }
                         }
                     }
@@ -1587,13 +1593,11 @@ enum SDLTopologyMapper {
                             anchor.y + anchorHeight
                         ] {
                             let distance = abs(position.y - candidateY)
-                            if distance < bestDistance {
+                            let candidate = VirtualDisplayPosition(x: position.x, y: candidateY)
+                            if distance < bestDistance && !overlapsConnected(candidate, width: width, height: height) {
                                 bestDistance = distance
                                 bestIndex = pendingIndex
-                                bestPosition = VirtualDisplayPosition(
-                                    x: position.x,
-                                    y: candidateY
-                                )
+                                bestPosition = candidate
                             }
                         }
                     }
@@ -1611,17 +1615,25 @@ enum SDLTopologyMapper {
             guard
                 let mapping = mappingByID[displayID],
                 let requested = result[displayID],
-                let primaryMapping = mappingByID[primaryDisplayID],
                 let primary = result[primaryDisplayID]
             else { continue }
 
             let height = mapping.monitor.height
             let attachLeft = requested.x < primary.x
-            let x = attachLeft
-                ? primary.x - mapping.monitor.width
-                : primary.x + primaryMapping.monitor.width
-            let minimumY = primary.y - height + 1
-            let maximumY = primary.y + primaryMapping.monitor.height - 1
+
+            // The outside edge of the connected layout always has room. Using
+            // the primary's edge again can stack several fallback displays.
+            let outer = connected.sorted().compactMap { id -> (VirtualDisplayPosition, SDLMonitor)? in
+                guard let position = result[id], let monitor = mappingByID[id]?.monitor else { return nil }
+                return (position, monitor)
+            }.min { lhs, rhs in
+                if attachLeft { return lhs.0.x < rhs.0.x }
+                return lhs.0.x + lhs.1.width > rhs.0.x + rhs.1.width
+            }
+            guard let (anchor, monitor) = outer else { continue }
+            let x = attachLeft ? anchor.x - mapping.monitor.width : anchor.x + monitor.width
+            let minimumY = anchor.y - height + 1
+            let maximumY = anchor.y + monitor.height - 1
             let y = min(max(requested.y, minimumY), maximumY)
             result[displayID] = VirtualDisplayPosition(x: x, y: y)
             connected.insert(displayID)
