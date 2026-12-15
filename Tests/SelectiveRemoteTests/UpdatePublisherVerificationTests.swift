@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Testing
 @testable import SelectiveRemote
@@ -141,33 +142,50 @@ struct UpdatePublisherVerificationTests {
         #expect(!UpdateBundleRelease.matches(info, manifest: preview))
     }
 
-    @Test("Community startup leaves a receipt only in the private install directory")
+    @Test("Community launch receipts match the installed inode even without launch arguments")
     func communityStartupReceiptIsScoped() throws {
         let files = FileManager.default
         let root = files.temporaryDirectory.appending(path: UUID().uuidString)
         try files.createDirectory(at: root, withIntermediateDirectories: false)
         defer { try? files.removeItem(at: root) }
         let bundle = root.appending(path: "Selective Remote.app", directoryHint: .isDirectory)
+        try files.createDirectory(at: bundle, withIntermediateDirectories: false)
+        var installed = stat()
+        try #require(lstat(bundle.path, &installed) == 0)
+        let installID = "\(installed.st_dev):\(installed.st_ino)\n"
         let stage = root.appending(path: ".selective-remote-update.fixture", directoryHint: .isDirectory)
         try files.createDirectory(at: stage, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-        let args = ["SelectiveRemote", "--selective-remote-update-started", stage.path]
-        UpdateInstallationScript.acknowledgeCommunityLaunch(bundleURL: bundle.appending(path: "Different.app"),
-                                                             arguments: args)
+        let expected = stage.appending(path: "Expected")
+        try "0:0\n".write(to: expected, atomically: true, encoding: .utf8)
+        try files.setAttributes([.posixPermissions: 0o600], ofItemAtPath: expected.path)
         let started = stage.appending(path: "Started")
+        try UpdateInstallationScript.recordCommunityStartup("Started", bundleURL: bundle)
         #expect(!files.fileExists(atPath: started.path))
 
-        let link = root.appending(path: ".selective-remote-update.link")
-        try files.createSymbolicLink(at: link, withDestinationURL: stage)
-        UpdateInstallationScript.acknowledgeCommunityLaunch(
-            bundleURL: bundle, arguments: ["SelectiveRemote", "--selective-remote-update-started", link.path]
-        )
-        #expect(!files.fileExists(atPath: started.path))
-
+        try installID.write(to: expected, atomically: false, encoding: .utf8)
         try files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: stage.path)
-        UpdateInstallationScript.acknowledgeCommunityLaunch(bundleURL: bundle, arguments: args)
+        try UpdateInstallationScript.recordCommunityStartup("Started", bundleURL: bundle)
         #expect(!files.fileExists(atPath: started.path))
+
         try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: stage.path)
-        UpdateInstallationScript.acknowledgeCommunityLaunch(bundleURL: bundle, arguments: args)
+        let outside = root.appending(path: "Private")
+        try files.moveItem(at: stage, to: outside)
+        try files.createSymbolicLink(at: stage, withDestinationURL: outside)
+        try UpdateInstallationScript.recordCommunityStartup("Started", bundleURL: bundle)
+        #expect(!files.fileExists(atPath: outside.appending(path: "Started").path))
+        try files.removeItem(at: stage)
+        try files.moveItem(at: outside, to: stage)
+
+        let initializing = stage.appending(path: "Initializing")
+        try files.createSymbolicLink(at: initializing, withDestinationURL: expected)
+        #expect(throws: UpdateInstallationScript.StartupReceiptError.self) {
+            try UpdateInstallationScript.recordCommunityStartup("Initializing", bundleURL: bundle)
+        }
+        try files.removeItem(at: initializing)
+        try UpdateInstallationScript.recordCommunityStartup("Initializing", bundleURL: bundle)
+        #expect(files.fileExists(atPath: initializing.path))
+        #expect(!files.fileExists(atPath: started.path))
+        try UpdateInstallationScript.recordCommunityStartup("Started", bundleURL: bundle)
         #expect(files.fileExists(atPath: started.path))
     }
 
@@ -176,13 +194,13 @@ struct UpdatePublisherVerificationTests {
         let script = UpdateInstallationScript.make()
         let copy = try #require(script.range(of: #"/usr/bin/ditto --extattr --qtn "$SRC" "$CANDIDATE""#))
         let verify = try #require(script.range(of: #"/usr/bin/codesign --verify --deep --strict -R "$PUBLISHER_REQUIREMENT" "$DST""#))
-        let launch = try #require(script.range(of: #"/usr/bin/open "$DST""#, range: verify.upperBound..<script.endIndex))
+        let launch = try #require(script.range(of: #""$HANDOFF" launch "$DST""#, range: verify.upperBound..<script.endIndex))
         let deleteBackup = try #require(script.range(of: #"/bin/rm -rf "$BACKUP""#, range: verify.upperBound..<script.endIndex))
 
         let preflight = try #require(script.range(
             of: #"/usr/bin/codesign --verify --deep --strict -R "$PUBLISHER_REQUIREMENT" "$CANDIDATE""#
         ))
-        let move = try #require(script.range(of: #"/bin/mv -h "$DST" "$BACKUP""#))
+        let move = try #require(script.range(of: #"move_without_replacing "$DST" "$BACKUP""#))
         #expect(copy.lowerBound < preflight.lowerBound)
         #expect(preflight.lowerBound < move.lowerBound)
         #expect(move.lowerBound < verify.lowerBound)

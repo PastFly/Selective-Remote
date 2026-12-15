@@ -155,39 +155,89 @@ enum UpdateBundleRelease {
 
 enum UpdateInstallationScript {
     static let rollbackArgument = "--selective-remote-update-rolled-back"
-    private static let launchReceiptArgument = "--selective-remote-update-started"
-    private static let launchReceiptFile = "Started"
+    enum StartupReceiptError: Error { case unavailable }
 
-    static func acknowledgeCommunityLaunch(
-        bundleURL: URL = Bundle.main.bundleURL,
-        arguments: [String] = ProcessInfo.processInfo.arguments
-    ) {
-        guard let argument = arguments.firstIndex(of: launchReceiptArgument),
-              argument + 1 < arguments.count, arguments[argument + 1].hasPrefix("/")
+    // Launch Services may restart this app directly from System Settings without the original arguments.
+    static func recordCommunityStartup(_ marker: String, bundleURL: URL = Bundle.main.bundleURL) throws {
+        guard marker == "Initializing" || marker == "Started",
+              bundleURL.lastPathComponent == "Selective Remote.app"
         else { return }
 
-        let directory = URL(filePath: arguments[argument + 1], directoryHint: .isDirectory).standardizedFileURL
-        let parent = bundleURL.deletingLastPathComponent().resolvingSymlinksInPath()
-        guard bundleURL.lastPathComponent == "Selective Remote.app",
-              !bundleURL.path.contains("/AppTranslocation/"),
-              directory.deletingLastPathComponent().resolvingSymlinksInPath() == parent,
-              directory.lastPathComponent.hasPrefix(".selective-remote-update.")
+        let isTranslocated = bundleURL.path.contains("/AppTranslocation/")
+        guard !isTranslocated || marker == "Initializing" else { return }
+        let installedBundle = isTranslocated
+            ? URL(filePath: "/Applications/Selective Remote.app", directoryHint: .isDirectory)
+            : bundleURL
+        var installed = stat()
+        guard lstat(installedBundle.path, &installed) == 0,
+              installed.st_mode & mode_t(S_IFMT) == mode_t(S_IFDIR)
         else { return }
+        let installedID = "\(installed.st_dev):\(installed.st_ino)"
+        let parent = installedBundle.deletingLastPathComponent()
+        guard let directories = try? FileManager.default.contentsOfDirectory(
+            at: parent, includingPropertiesForKeys: nil
+        ) else { return }
+        let pending = directories.filter { $0.lastPathComponent.hasPrefix(".selective-remote-update.") }
+        if isTranslocated, !pending.isEmpty {
+            // The copied code could still write to storage. Disallow rollback even though
+            // a translocated process cannot acknowledge startup at the installed path.
+            guard let runningRequirement = try? UpdatePublisherVerifier.communityRequirement(at: bundleURL),
+                  runningRequirement == (try? UpdatePublisherVerifier.communityRequirement(at: installedBundle))
+            else { return }
+        }
+        for directory in pending {
+            if try writeReceipt(marker, in: directory, installedID: installedID) { return }
+        }
+    }
 
-        let work = open(directory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
-        guard work >= 0 else { return }
+    private static func writeReceipt(_ marker: String, in directory: URL, installedID: String) throws -> Bool {
+        let work = open(directory.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)
+        guard work >= 0 else { return false }
         defer { close(work) }
         var status = stat()
         guard fstat(work, &status) == 0, status.st_uid == getuid(), status.st_mode & 0o077 == 0
-        else { return }
-        let receipt = openat(work, launchReceiptFile, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, mode_t(0o600))
-        if receipt >= 0 { close(receipt) }
+        else { return false }
+
+        let expected = openat(work, "Expected", O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
+        guard expected >= 0 else { return false }
+        defer { close(expected) }
+        guard fstat(expected, &status) == 0, status.st_uid == getuid(),
+              status.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG),
+              status.st_mode & 0o077 == 0, status.st_nlink == 1
+        else { return false }
+        var bytes = [UInt8](repeating: 0, count: 64)
+        let count = bytes.withUnsafeMutableBytes { read(expected, $0.baseAddress, $0.count) }
+        guard count > 0, count < bytes.count,
+              String(decoding: bytes.prefix(count), as: UTF8.self)
+                .trimmingCharacters(in: .newlines) == installedID
+        else { return false }
+
+        if marker == "Started", !validPrivateReceipt("Initializing", in: work) {
+            throw StartupReceiptError.unavailable
+        }
+        let receipt = openat(work, marker, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, mode_t(0o600))
+        if receipt >= 0 {
+            close(receipt)
+            return true
+        }
+        guard errno == EEXIST, validPrivateReceipt(marker, in: work) else {
+            throw StartupReceiptError.unavailable
+        }
+        return true
+    }
+
+    private static func validPrivateReceipt(_ marker: String, in directory: Int32) -> Bool {
+        var status = stat()
+        return fstatat(directory, marker, &status, AT_SYMLINK_NOFOLLOW) == 0 &&
+            status.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG) &&
+            status.st_uid == getuid() && status.st_mode & 0o077 == 0 && status.st_nlink == 1
     }
 
     static func make() -> String {
         #"""
 #!/bin/sh
 set -eu
+umask 077
 PID="$1"
 SRC="$2"
 DST="$3"
@@ -197,8 +247,13 @@ CLEANUP_DMG="$6"
 PUBLISHER_REQUIREMENT="$7"
 ORIGIN="$8"
 PRIVATE_IMAGE_DIRECTORY="$9"
+RECOVERY_HELPER="${10}"
+PREVIOUS_REQUIREMENT="${11}"
+LANGUAGE="${12}"
 
 WORK=""
+HANDOFF=""
+KEEP_WORK=0
 BACKUP=""
 INSTALLED_ID=""
 cleanup() {
@@ -209,7 +264,7 @@ cleanup() {
     if [ -n "$PRIVATE_IMAGE_DIRECTORY" ]; then
         /bin/rm -rf "$PRIVATE_IMAGE_DIRECTORY"
     fi
-    if [ -n "$WORK" ] && [ ! -e "$BACKUP" ]; then
+    if [ -n "$WORK" ] && [ ! -e "$BACKUP" ] && [ "$KEEP_WORK" = "0" ]; then
         /bin/rm -rf "$WORK"
     fi
     if [ "$status" = "0" ]; then
@@ -229,13 +284,21 @@ reopen_previous_app() {
     fi
 }
 
+move_without_replacing() {
+    if [ -n "$HANDOFF" ]; then
+        "$HANDOFF" move "$1" "$2"
+    else
+        /bin/mv -nh "$1" "$2"
+    fi
+}
+
 rollback() {
     if [ -n "$INSTALLED_ID" ] &&
         [ "$(/usr/bin/stat -f '%d:%i' "$DST" 2>/dev/null || true)" = "$INSTALLED_ID" ]; then
-        /bin/mv -h "$DST" "$WORK/Failed.app" || true
+        move_without_replacing "$DST" "$WORK/Failed.app" || true
     fi
     if [ -n "$BACKUP" ] && [ -d "$BACKUP" ]; then
-        /bin/mv -nh "$BACKUP" "$DST" || true
+        move_without_replacing "$BACKUP" "$DST" || true
         if [ -d "$BACKUP" ]; then
             reopen_previous_app "$BACKUP"
             exit 1
@@ -258,37 +321,46 @@ CANDIDATE="$WORK/Replacement.app"
 /usr/bin/ditto --extattr --qtn "$SRC" "$CANDIDATE" || rollback
 /usr/bin/codesign --verify --deep --strict -R "$PUBLISHER_REQUIREMENT" "$CANDIDATE" || rollback
 if [ -n "$PRIVATE_IMAGE_DIRECTORY" ]; then
+    /usr/bin/codesign --verify --deep --strict -R "$PREVIOUS_REQUIREMENT" "$ORIGIN" || rollback
+    /usr/bin/ditto --extattr --qtn "$RECOVERY_HELPER" "$WORK/UpdateHandoff" || rollback
+    /usr/bin/codesign --verify --strict "$WORK/UpdateHandoff" || rollback
+    HANDOFF="$WORK/UpdateHandoff"
     # Refuse the handoff if the copy lost its downloaded-app quarantine.
     /usr/bin/xattr -p com.apple.quarantine "$CANDIDATE" >/dev/null || rollback
     if /usr/bin/hdiutil detach "$MOUNT" >/dev/null 2>&1; then MOUNT=""; fi
 fi
 
+CANDIDATE_ID=$(/usr/bin/stat -f '%d:%i' "$CANDIDATE") || rollback
+if [ -n "$HANDOFF" ]; then
+    printf '%s\n' "$CANDIDATE_ID" > "$WORK/Expected" || rollback
+fi
 [ ! -L "$DST" ] || rollback
 if [ "$ORIGIN" = "$DST" ]; then
     [ -d "$DST" ] || rollback
-    /bin/mv -h "$DST" "$BACKUP" || rollback
+    move_without_replacing "$DST" "$BACKUP" || rollback
 else
     [ ! -e "$DST" ] || rollback
 fi
-CANDIDATE_ID=$(/usr/bin/stat -f '%d:%i' "$CANDIDATE") || rollback
-/bin/mv -nh "$CANDIDATE" "$DST" || rollback
+move_without_replacing "$CANDIDATE" "$DST" || rollback
 [ ! -e "$CANDIDATE" ] || rollback
 INSTALLED_ID="$CANDIDATE_ID"
 /usr/bin/codesign --verify --deep --strict -R "$PUBLISHER_REQUIREMENT" "$DST" || rollback
-if [ -n "$PRIVATE_IMAGE_DIRECTORY" ]; then
-    RECEIPT="$WORK/\#(launchReceiptFile)"
-    /usr/bin/open "$DST" --args \#(launchReceiptArgument) "$WORK" || rollback
-    remaining=100
-    while [ ! -f "$RECEIPT" ] && [ "$remaining" -gt 0 ]; do
-        remaining=$((remaining - 1))
-        /bin/sleep 0.2
-    done
-    # Launch Services may accept a request without starting the application.
-    # Keep the old app until the replacement has opened its workspace and window.
-    if [ -f "$RECEIPT" ] && [ ! -L "$RECEIPT" ] &&
+if [ -n "$HANDOFF" ]; then
+    KEEP_WORK=1
+    result=0
+    "$HANDOFF" launch "$DST" "$ORIGIN" "$WORK" "$PUBLISHER_REQUIREMENT" \
+        "$PREVIOUS_REQUIREMENT" "$LANGUAGE" "$INSTALLED_ID" || result=$?
+    if [ "$result" = "0" ] && [ -f "$WORK/Started" ] && [ ! -L "$WORK/Started" ] &&
         [ "$(/usr/bin/stat -f '%d:%i' "$DST" 2>/dev/null)" = "$INSTALLED_ID" ] &&
         /usr/bin/codesign --verify --deep --strict -R "$PUBLISHER_REQUIREMENT" "$DST"; then
         /bin/rm -rf "$BACKUP"
+        KEEP_WORK=0
+    elif [ "$result" = "20" ]; then
+        KEEP_WORK=0
+    elif [ "$result" = "64" ]; then
+        # The helper rejected its inputs before requesting any launch.
+        KEEP_WORK=0
+        rollback
     fi
 elif /usr/bin/open "$DST"; then
     /bin/rm -rf "$BACKUP"

@@ -50,6 +50,7 @@ HELPERS_DIR="$APP/Contents/Helpers"
 SSH_ASKPASS_HELPER="$HELPERS_DIR/SelectiveRemoteSSHAskPass"
 SSH_PROXY_HELPER="$HELPERS_DIR/SelectiveRemoteSSHProxy"
 TERMINAL_BRIDGE_HELPER="$HELPERS_DIR/SelectiveRemoteTerminalBridge"
+COMMUNITY_UPDATE_HELPER="$HELPERS_DIR/SelectiveRemoteCommunityUpdate"
 SESSION_APP="$HELPERS_DIR/Selective Remote Session.app"
 SESSION_BIN_DIR="$SESSION_APP/Contents/MacOS"
 SESSION_RES_DIR="$SESSION_APP/Contents/Resources"
@@ -319,6 +320,10 @@ xcrun swiftc \
     -framework Security \
     -o "$SSH_ASKPASS_HELPER"
 xcrun swiftc -O -parse-as-library -target "$BUILD_ARCH-apple-macos14.0" "$ROOT/Native/SSHProxyCommand.swift" -framework Foundation -o "$SSH_PROXY_HELPER"
+xcrun swiftc -O -parse-as-library -target "$BUILD_ARCH-apple-macos14.0" \
+    "$ROOT/Native/CommunityUpdateHandoff.swift" \
+    "$ROOT/Sources/SelectiveRemote/NativeStorageLease.swift" \
+    -framework AppKit -o "$COMMUNITY_UPDATE_HELPER"
 
 FREERDP_INCLUDE="$FREERDP_PREFIX/include/freerdp3"
 WINPR_INCLUDE="$FREERDP_PREFIX/include/winpr3"
@@ -1375,6 +1380,7 @@ verify_portable_binary "$BIN_DIR/$EXECUTABLE_NAME"
 verify_portable_binary "$SSH_ASKPASS_HELPER"
 verify_portable_binary "$SSH_PROXY_HELPER"
 verify_portable_binary "$TERMINAL_BRIDGE_HELPER"
+verify_portable_binary "$COMMUNITY_UPDATE_HELPER"
 if [[ ! -f "$OPENSSL_LEGACY_MODULE" ]]; then
     echo "Ошибка: portable-пакет не содержит OpenSSL legacy provider" >&2
     exit 1
@@ -1392,6 +1398,7 @@ sign_code "$SESSION_APP" --entitlements "$SESSION_ENTITLEMENTS"
 sign_code "$SSH_ASKPASS_HELPER"
 sign_code "$SSH_PROXY_HELPER"
 sign_code "$TERMINAL_BRIDGE_HELPER"
+sign_code "$COMMUNITY_UPDATE_HELPER"
 sign_code "$APP" --entitlements "$APP_ENTITLEMENTS"
 codesign --verify --deep --strict --verbose=2 "$APP"
 if [[ "$RELEASE_MODE" == "official" ]]; then
