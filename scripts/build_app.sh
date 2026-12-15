@@ -4,11 +4,11 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-VERSION="0.32.13"
+VERSION="0.32.14"
 # CFBundleVersion is an internal monotonically increasing identifier required
 # by macOS and the update comparator. It is deliberately not shown as part of
 # the public application version.
-BUILD_NUMBER="176"
+BUILD_NUMBER="177"
 is_canonical_version_number() {
     local number="$1" LC_ALL=C
     [[ "$number" =~ ^(0|[1-9][0-9]{0,18})$ && ( ${#number} -lt 19 || "$number" < "9223372036854775808" ) ]]

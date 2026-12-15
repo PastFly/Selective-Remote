@@ -619,6 +619,19 @@ func buildsDynamicWindowArguments() throws {
     #expect(!service.requiresMonitorInterposer(profile: profile, monitorLayoutCount: 0))
 }
 
+@Test("Оконный RDP из пакета скрывает служебные окна измерения мониторов")
+func bundledFixedWindowUsesMonitorInterposer() {
+    var profile = ConnectionProfile()
+    profile.rdpWindowMode = .fixedWindow
+    profile.startFullScreen = false
+
+    #expect(FreeRDPService().requiresMonitorInterposer(
+        profile: profile,
+        monitorLayoutCount: 0,
+        usesBundledClient: true
+    ))
+}
+
 @Test("Fn подключает модуль очереди SDL без изменения модулей FreeRDP")
 func configuresFnLanguageShortcut() {
     var profile = ConnectionProfile()
