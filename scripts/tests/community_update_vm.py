@@ -152,12 +152,13 @@ def fixture_keychain(root):
             raise RuntimeError("fixture Keychain cleanup did not complete")
 
 
-def write_vault_fixture(app, keychain, fixture):
+def write_vault_fixture(app, replacement, keychain, fixture):
     for service, value in [(VAULT_SERVICE, fixture), (MIGRATION_SERVICE, "committed")]:
         stage = "vault_data" if service == VAULT_SERVICE else "vault_commit_marker"
         emit(scenario="cloud", event="fixture_keychain_seed_started", stage=stage)
         run("/usr/bin/security", "add-generic-password", "-a", VAULT_ACCOUNT, "-s", service,
-            "-w", value, "-T", app / EXECUTABLE, keychain, capture_output=True, timeout=20)
+            "-w", value, "-T", app / EXECUTABLE, "-T", replacement / EXECUTABLE,
+            keychain, capture_output=True, timeout=20)
         emit(scenario="cloud", event="fixture_keychain_seed_completed", stage=stage)
 
 
@@ -207,7 +208,7 @@ class PersonalVaultFixture:
         self.history_reads = 0
         self.unexpected_mutations = 0
 
-    def seed(self, app, keychain, origin):
+    def seed(self, app, replacement, keychain, origin):
         def json_b64(value):
             return base64.b64encode(json.dumps(value).encode()).decode("ascii")
 
@@ -215,9 +216,9 @@ class PersonalVaultFixture:
             "sessionToken": self.token,
             "personalVaultKeyMaterials": {self.device_id: json_b64(self.data["material"])},
         }
-        # Only the installed baseline executable is on the item's trusted application list.
+        # Limit the disposable Keychain ACL to these two exact fixture executables.
         fixture = {"\u001eprotected-data\u001fcloud-secure-envelope.v1\u001f" + origin: json_b64(envelope)}
-        write_vault_fixture(app, keychain, json.dumps(fixture))
+        write_vault_fixture(app, replacement, keychain, json.dumps(fixture))
         for name, value in [(CLOUD_ENDPOINT_KEY, origin), (CLOUD_DEVICE_KEY, self.device_id)]:
             run("/usr/bin/defaults", "write", BUNDLE_ID, name, "-string", value)
         for name in (PROFILE_KEY, CURRENT_PROFILE_KEY):
@@ -487,11 +488,36 @@ def press_install(parent, app, package, previous_build, candidate_version, langu
         67: "desktop_accessibility_not_authorized",
         68: "sidebar_install_control_unavailable",
         69: "xcuitest_could_not_attach_to_running_app",
-        70: "replacement_did_not_relaunch_under_stock_macos_policy",
+        70: "replacement_not_observed_after_install",
         71: "xcuitest_build_failed",
         72: "unexpected_modal_update_window",
     }.get(result.returncode, "xcuitest_probe_failed")
     raise RuntimeError(f"Community install acceptance failed: {blocker}")
+
+
+def emit_install_observation(app, package, previous_pid, previous_build, candidate_build):
+    installed_build = None
+    assessment_code = None
+    quarantined = False
+    if (app / "Contents/Info.plist").is_file():
+        installed_build = int(app_info(app)["CFBundleVersion"])
+        try:
+            assessment_code = subprocess.run(
+                ["/usr/sbin/spctl", "--assess", "--type", "execute", app],
+                capture_output=True, timeout=8, check=False
+            ).returncode
+        except subprocess.TimeoutExpired:
+            pass
+        quarantined = subprocess.run(
+            ["/usr/bin/xattr", "-p", "com.apple.quarantine", app],
+            capture_output=True, timeout=8, check=False
+        ).returncode == 0
+    running = exact_processes(app)
+    emit(event="install_incomplete", candidate_at_destination=installed_build == candidate_build,
+         previous_build_at_destination=installed_build == previous_build,
+         previous_pid_running=previous_pid in running, running_at_destination=len(running),
+         candidate_quarantined=installed_build == candidate_build and quarantined,
+         executable_assessment_exit_code=assessment_code, original_dmg_retained=package.is_file())
 
 
 def verify_channel(root, assets, served, baseline, candidates, previous_build, keychain, origin, cloud, channel):
@@ -511,7 +537,9 @@ def verify_channel(root, assets, served, baseline, candidates, previous_build, k
     original_executable = hashlib.sha256((app / EXECUTABLE).read_bytes()).hexdigest()
 
     try:
-        cloud.seed(app, keychain, origin)
+        with mounted(candidate, parent / "candidate-keychain-mount") as replacement:
+            run("/usr/bin/codesign", "--verify", "--deep", "--strict", replacement)
+            cloud.seed(app, replacement, keychain, origin)
         run("/usr/bin/open", "-n", app)
         wait_until(lambda: exact_processes(app), "baseline app did not launch")
         old_profiles = json.loads(wait_until(
@@ -573,7 +601,11 @@ def verify_channel(root, assets, served, baseline, candidates, previous_build, k
             raise RuntimeError("the previous app did not preserve and update the synthetic Vault")
         emit(event="vault_continuity", channel=channel, cloud_revision_applied=2,
              cloud_applying_build=previous_build, same_pid=True, profiles_preserved=True, **evidence)
-        press_install(parent, app, downloaded_package, previous_build, candidate_version, language)
+        try:
+            press_install(parent, app, downloaded_package, previous_build, candidate_version, language)
+        except RuntimeError:
+            emit_install_observation(app, downloaded_package, previous_pid, previous_build, manifest["build"])
+            raise
         running = exact_processes(app)
         if len(running) != 1 or previous_pid in running or int(app_info(app)["CFBundleVersion"]) != manifest["build"]:
             raise RuntimeError("the running replacement does not match the expected build")
