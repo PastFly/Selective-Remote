@@ -131,6 +131,7 @@ enum UpdateInstallerError: LocalizedError, Sendable {
     case installationRequiresManualReplacement
     case installerLaunchFailed
     case communityTrustMismatch
+    case communityLaunchRejected
     case destinationInUse
 
     var errorDescription: String? {
@@ -167,6 +168,11 @@ enum UpdateInstallerError: LocalizedError, Sendable {
             UpdateLocalization.text(ru: "Не удалось завершить установку обновления.", en: "The update could not be installed.")
         case .communityTrustMismatch:
             UpdateLocalization.text(ru: "Приложение в DMG использует другой ключ или канал обновлений Community.", en: "The app in the DMG uses a different Community update key or channel.")
+        case .communityLaunchRejected:
+            UpdateLocalization.text(
+                ru: "macOS заблокировала запуск обновления. Текущая версия продолжает работать. Проверенный DMG доступен в Finder.",
+                en: "macOS blocked the update from opening. The current version is still running. The verified DMG is available in Finder."
+            )
         case .destinationInUse:
             UpdateLocalization.text(ru: "В «Программах» уже есть другая копия Selective Remote. Запустите её для обновления.", en: "Applications already contains another copy of Selective Remote. Open that copy to update it.")
         }
@@ -461,6 +467,7 @@ enum UpdateInstaller {
                 try markWebDownload(quarantinedApp, sourceURL: update.manifest.downloadURL)
                 guard try UpdatePublisherVerifier.communityRequirement(at: quarantinedApp) == publisherRequirement
                 else { throw UpdateInstallerError.invalidApplicationSignature }
+                try requireCommunityLaunchAssessment(at: quarantinedApp)
                 return MountedSelectiveRemoteUpdate(
                     dmgURL: dmgURL, mountURL: mountURL, appURL: quarantinedApp,
                     publisherRequirement: publisherRequirement, privateImageDirectory: directory
@@ -473,6 +480,26 @@ enum UpdateInstaller {
             try? files.removeItem(at: directory)
             throw error
         }
+    }
+
+    private static func requireCommunityLaunchAssessment(at appURL: URL) throws {
+        let process = Process()
+        let finished = DispatchSemaphore(value: 0)
+        process.executableURL = URL(filePath: "/usr/sbin/spctl")
+        process.arguments = ["--assess", "--type", "execute", appURL.path]
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        process.terminationHandler = { _ in finished.signal() }
+        try process.run()
+
+        guard finished.wait(timeout: .now() + 15) == .success else {
+            if process.isRunning { process.terminate() }
+            throw UpdateInstallerError.installerLaunchFailed
+        }
+        if process.terminationStatus == 3 {
+            throw UpdateInstallerError.communityLaunchRejected
+        }
+        guard process.terminationStatus == 0 else { throw UpdateInstallerError.installerLaunchFailed }
     }
 
     private static func attachUpdateImage(_ dmgURL: URL) throws -> (URL, URL) {

@@ -483,7 +483,10 @@ def press_install(parent, app, package, previous_build, candidate_version, langu
     result = subprocess.run([gui / "run.sh", "test", app, package, str(previous_build), candidate_version, language],
                             capture_output=True, timeout=240, check=False)
     if result.returncode == 0:
-        return
+        if b"INSTALL_UI_OK replacement_relaunched=true signed_download_retained=true" in result.stdout:
+            return "relaunched"
+        if b"INSTALL_UI_LAUNCH_BLOCKED installed_app_preserved=true signed_download_retained=true" in result.stdout:
+            return "macos_launch_blocked"
     blocker = {
         67: "desktop_accessibility_not_authorized",
         68: "sidebar_install_control_unavailable",
@@ -602,20 +605,28 @@ def verify_channel(root, assets, served, baseline, candidates, previous_build, k
         emit(event="vault_continuity", channel=channel, cloud_revision_applied=2,
              cloud_applying_build=previous_build, same_pid=True, profiles_preserved=True, **evidence)
         try:
-            press_install(parent, app, downloaded_package, previous_build, candidate_version, language)
+            outcome = press_install(parent, app, downloaded_package, previous_build, candidate_version, language)
         except RuntimeError:
             emit_install_observation(app, downloaded_package, previous_pid, previous_build, manifest["build"])
             raise
-        running = exact_processes(app)
-        if len(running) != 1 or previous_pid in running or int(app_info(app)["CFBundleVersion"]) != manifest["build"]:
-            raise RuntimeError("the running replacement does not match the expected build")
-        run("/usr/bin/codesign", "--verify", "--deep", "--strict", app)
-        run("/usr/bin/xattr", "-p", "com.apple.quarantine", app, capture_output=True)
         if (not downloaded_package.is_file() or hashlib.sha256(downloaded_package.read_bytes()).hexdigest()
                 != manifest["sha256"]):
             raise RuntimeError("installation did not retain the verified Community image")
         if json.loads(preferences().get(CURRENT_PROFILE_KEY, b"null")) != current_profiles:
             raise RuntimeError("installation changed the fixture profile collection")
+        run("/usr/bin/codesign", "--verify", "--deep", "--strict", app)
+        if outcome == "macos_launch_blocked":
+            unchanged_app()
+            if hashlib.sha256((app / EXECUTABLE).read_bytes()).hexdigest() != original_executable:
+                raise RuntimeError("the application changed despite the denied macOS launch assessment")
+            emit(event="community_install", channel=channel, outcome=outcome,
+                 version=candidate_version, language=language, configured_theme=theme,
+                 previous_pid_preserved=True, verified_dmg_retained=True, profiles_preserved=True)
+            return
+        running = exact_processes(app)
+        if len(running) != 1 or previous_pid in running or int(app_info(app)["CFBundleVersion"]) != manifest["build"]:
+            raise RuntimeError("the running replacement does not match the expected build")
+        run("/usr/bin/xattr", "-p", "com.apple.quarantine", app, capture_output=True)
         emit(event="community_install", channel=channel, outcome="verified_replacement_relaunched",
              version=candidate_version, language=language, configured_theme=theme,
              previous_pid_exited=True, quarantine_preserved=True, profiles_preserved=True)

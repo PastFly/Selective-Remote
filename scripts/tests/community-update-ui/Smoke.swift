@@ -89,6 +89,19 @@ final class CommunityInstallSmoke: XCTestCase {
             Thread.sleep(forTimeInterval: 0.3)
         } while Date() < deadline
 
+        if replacementPID == nil,
+           runningAt(appURL, identifier: identifier).map(\.processIdentifier) == [processID],
+           NSDictionary(contentsOf: appURL.appendingPathComponent("Contents/Info.plist"))?["CFBundleVersion"] as? String == expectedBuild {
+            let notice = app.descendants(matching: .any).matching(identifier: "update-install-error").firstMatch
+            if notice.exists, notice.label.contains(expectedLaunchBlockNotice) {
+                XCTAssertTrue(app.buttons["update-reveal-image"].isEnabled, "The verified DMG could not be revealed")
+                XCTAssertTrue(FileManager.default.fileExists(atPath: dmgURL.path), "The original Community download was removed")
+                XCTAssertFalse(try imageIsMounted(dmgURL), "The original image was left mounted")
+                print("INSTALL_UI_LAUNCH_BLOCKED installed_app_preserved=true signed_download_retained=true")
+                return
+            }
+        }
+
         XCTAssertNotNil(replacementPID, "The verified replacement did not relaunch under stock macOS policy")
         XCTAssertTrue(FileManager.default.fileExists(atPath: dmgURL.path), "The original Community download was removed")
         XCTAssertFalse(try imageIsMounted(dmgURL), "The original image was left mounted")

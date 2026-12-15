@@ -268,6 +268,7 @@ struct UpdateExperiencePopover: View {
                         .padding(10)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(Color.red.opacity(0.07), in: RoundedRectangle(cornerRadius: 10))
+                        .accessibilityIdentifier("update-install-error")
                 }
 
                 VStack(alignment: .leading, spacing: 4) {
@@ -293,6 +294,7 @@ struct UpdateExperiencePopover: View {
                         Button("Показать DMG") {
                             model.revealDownloadedUpdate()
                         }
+                        .accessibilityIdentifier("update-reveal-image")
                         .disabled(model.updateDownloadStage == .installing)
                     } else if !model.isDownloadingUpdate {
                         Button("Сохранить DMG…") {

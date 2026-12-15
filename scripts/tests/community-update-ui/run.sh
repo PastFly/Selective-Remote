@@ -31,6 +31,9 @@ lines = [
     "let expectedBuild = " + json.dumps(build, ensure_ascii=False),
     "let candidateVersion = " + json.dumps(version, ensure_ascii=False),
     "let expectedInstallLabel = " + json.dumps("Установить" if language == "russian" else "Install", ensure_ascii=False),
+    "let expectedLaunchBlockNotice = " + json.dumps(
+        "macOS заблокировала запуск обновления" if language == "russian"
+        else "macOS blocked the update from opening", ensure_ascii=False),
 ]
 Path("Inputs.swift").write_text("\n".join(lines) + "\n")
 PY
@@ -46,6 +49,8 @@ if DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}" 
     if [[ "$action" == test ]]; then
         if /usr/bin/grep -Fq 'INSTALL_UI_OK replacement_relaunched=true signed_download_retained=true' "Private-${action}.log"; then
             echo "INSTALL_UI_OK replacement_relaunched=true signed_download_retained=true"
+        elif /usr/bin/grep -Fq 'INSTALL_UI_LAUNCH_BLOCKED installed_app_preserved=true signed_download_retained=true' "Private-${action}.log"; then
+            echo "INSTALL_UI_LAUNCH_BLOCKED installed_app_preserved=true signed_download_retained=true"
         else
             echo "XCUITest completed without an acceptance receipt" >&2
             exit 65
