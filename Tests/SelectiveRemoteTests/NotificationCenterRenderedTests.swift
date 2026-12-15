@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import Testing
+import Vision
 @testable import SelectiveRemote
 
 @Suite("Notification Center rendered matrix")
@@ -24,11 +25,11 @@ struct NotificationCenterRenderedTests {
         let output = ProcessInfo.processInfo.environment["SR_CAPTURE_NOTIFICATION_MATRIX"]
 
         for state in ["empty", "device", "invitation", "syncError", "conflict",
-                      "failClosed", "hostIdentity", "mixed", "read", "resolved"] {
+                      "failClosed", "hostIdentity", "mixed", "read", "resolved", "grouped", "cleared"] {
             defaults.removePersistentDomain(forName: suite)
             let center = MacNotificationCenter(defaults: defaults, installationID: local)
             if ["device", "invitation", "syncError", "conflict", "failClosed",
-                "mixed", "read", "resolved"].contains(state) {
+                "mixed", "read", "resolved", "grouped", "cleared"].contains(state) {
                 center.setAccount(account)
             }
             if ["hostIdentity", "mixed"].contains(state) {
@@ -36,6 +37,12 @@ struct NotificationCenterRenderedTests {
             }
             if ["device", "mixed", "read", "resolved"].contains(state) {
                 center.reconcileDevices([host])
+            }
+            if ["grouped", "cleared"].contains(state) {
+                center.reconcileDevices([host, invitation])
+            }
+            if state == "cleared" {
+                center.clear()
             }
             if ["invitation", "mixed"].contains(state) {
                 center.reconcileInvitations([(id: invitation, teamID: team)])
@@ -79,6 +86,24 @@ struct NotificationCenterRenderedTests {
                         let bitmap = NSBitmapImageRep(cgImage: captured)
                         window.orderOut(nil)
                         #expect(bitmap.colorAt(x: width / 2, y: 35) != nil)
+                        if ["grouped", "cleared"].contains(state) {
+                            let english = locale.usesEnglish
+                            let recognition = VNRecognizeTextRequest()
+                            recognition.recognitionLevel = .accurate
+                            recognition.recognitionLanguages = [english ? "en-US" : "ru-RU"]
+                            try VNImageRequestHandler(cgImage: captured).perform([recognition])
+                            let text = (recognition.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+                                .joined(separator: " ")
+                            let heading = english ? "Devices awaiting review" : "Устройства ожидают проверки"
+                            if state == "grouped" {
+                                #expect(text.components(separatedBy: heading).count == 2, "\(text)")
+                                #expect(text.contains(english ? "Pending requests: 2" : "Запросов на проверку: 2"), "\(text)")
+                                #expect(text.contains(english ? "Clear Notifications" : "Очистить уведомления"), "\(text)")
+                            } else {
+                                #expect(text.contains(english ? "No items need your attention" : "Нет событий"), "\(text)")
+                                #expect(!text.contains(heading), "\(text)")
+                            }
+                        }
                         if let output {
                             let name = "\(state)-\(locale.rawValue)-\(scheme == .dark ? "graphite" : "light")-\(width).png"
                             let url = URL(fileURLWithPath: output).appending(path: name)

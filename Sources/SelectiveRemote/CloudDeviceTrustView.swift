@@ -286,14 +286,19 @@ struct SelectiveRemoteCloudDeviceTrustView: View {
         guard let coordinator else { return }
         do {
             let checked = try await coordinator.inspect()
+            let latest = try await client.deviceTrustRequests(endpoint: endpoint)
+            guard !Task.isCancelled else { return }
             inspection = checked
-            requests = try await client.deviceTrustRequests(endpoint: endpoint)
+            requests = latest
             if checked.rekeyCommitted {
                 successMessage = text("Новый ключ подтверждён и сохранён в Keychain. Перезапустите Team Vault синхронизацию.",
                     "The new key is certified and saved in Keychain. Restart Team Vault sync.")
             }
             errorMessage = nil
-        } catch { recordFailure(error) }
+        } catch {
+            guard !Task.isCancelled else { return }
+            recordFailure(error)
+        }
     }
 
     private func finishApprovedChallenges() async {
@@ -302,30 +307,39 @@ struct SelectiveRemoteCloudDeviceTrustView: View {
             do {
                 try await Task.sleep(for: .seconds(3))
                 guard !isBusy else { continue }
-                let now = Int(Date().timeIntervalSince1970)
-                let live = challenges.filter { $0.value.challenge.expiresAt > now }
-                if live.count != challenges.count {
+                let expiryCheckTime = Int(Date().timeIntervalSince1970)
+                let expired = challenges.filter { $0.value.challenge.expiresAt <= expiryCheckTime }
+                if !expired.isEmpty {
                     await refresh()
-                    challenges = live
+                    guard !Task.isCancelled else { return }
+                    for (requestID, approval) in expired where challenges[requestID]?.challengeID == approval.challengeID {
+                        challenges.removeValue(forKey: requestID)
+                    }
                     return
                 }
                 let latest = try await client.deviceTrustRequests(endpoint: endpoint)
                 guard !Task.isCancelled, !isBusy else { continue }
                 requests = latest
-                guard let request = latest.first(where: {
-                    $0.status == "answered" && $0.challengeState == "answered"
-                        && live[$0.requestID]?.challengeID == $0.challengeID
-                        && live[$0.requestID] != nil
-                }), let challenge = live[request.requestID] else { continue }
+                let now = Int(Date().timeIntervalSince1970)
+                guard let request = latest.first(where: { request in
+                    guard request.status == "answered", request.challengeState == "answered",
+                          let approval = challenges[request.requestID]
+                    else { return false }
+                    return approval.challengeID == request.challengeID && approval.challenge.expiresAt > now
+                }), let challenge = challenges[request.requestID] else { continue }
                 isBusy = true
                 defer { isBusy = false }
                 try await coordinator.finishApproval(challenge)
                 await refresh()
-                challenges[request.requestID] = nil
+                guard !Task.isCancelled else { return }
+                if challenges[request.requestID]?.challengeID == challenge.challengeID {
+                    challenges.removeValue(forKey: request.requestID)
+                }
                 return
             } catch is CancellationError {
                 return
             } catch {
+                guard !Task.isCancelled else { return }
                 recordFailure(error)
                 return
             }
