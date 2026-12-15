@@ -65,6 +65,18 @@ bool staleDisplayPropertyEvent(const SDL_Event& event)
             return false;
     }
 }
+
+void logDesktopCloseRequest(const SDL_Event& event)
+{
+    if (event.type != SDL_EVENT_WINDOW_CLOSE_REQUESTED)
+        return;
+
+    const char* desktopTitle = std::getenv("SELECTIVE_RDP_DESKTOP_WINDOW_TITLE");
+    SDL_Window* window = SDL_GetWindowFromID(event.window.windowID);
+    const char* title = window ? SDL_GetWindowTitle(window) : nullptr;
+    if (desktopTitle && title && std::strcmp(title, desktopTitle) == 0)
+        std::fputs("[SelectiveRemote] RDP desktop window close requested\n", stderr);
+}
 #endif
 
 struct TargetPlacement
@@ -700,8 +712,7 @@ extern "C" int SDLCALL selective_SDL_PeepEvents(
     Uint32 maxType
 )
 {
-    if (!events || (numevents != 1) || (action != SDL_GETEVENT) ||
-        !staleDisplayEventGuardEnabled())
+    if (!events || (numevents != 1) || (action != SDL_GETEVENT))
     {
         return SDL_PeepEvents(events, numevents, action, minType, maxType);
     }
@@ -712,7 +723,10 @@ extern "C" int SDLCALL selective_SDL_PeepEvents(
         if (rc <= 0)
             return rc;
         if (!staleDisplayPropertyEvent(events[0]))
+        {
+            logDesktopCloseRequest(events[0]);
             return rc;
+        }
 
         std::fprintf(
             stderr,

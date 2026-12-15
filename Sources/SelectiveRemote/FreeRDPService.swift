@@ -336,6 +336,7 @@ final class FreeRDPService {
         processEnvironment.removeValue(forKey: "SELECTIVE_RDP_FULLSCREEN_SAFE_SINGLE")
         processEnvironment.removeValue(forKey: "SELECTIVE_RDP_STALE_DISPLAY_EVENT_GUARD")
         processEnvironment.removeValue(forKey: "SELECTIVE_RDP_APP_LOCAL_DISPLAY_LAYOUT")
+        processEnvironment.removeValue(forKey: "SELECTIVE_RDP_DESKTOP_WINDOW_TITLE")
 
         // SDL-FreeRDP probes monitor geometry in logical macOS coordinates, but
         // real Retina windows normally use a 2x HIGH_PIXEL_DENSITY backing.
@@ -350,6 +351,8 @@ final class FreeRDPService {
             usesBundledClient: executable.lastPathComponent == "SelectiveRemoteSession"
         ) {
             processEnvironment = try hidingMonitorProbes(in: processEnvironment)
+            processEnvironment["SELECTIVE_RDP_DESKTOP_WINDOW_TITLE"] =
+                sessionWindowTitle(for: profile)
         }
         if fullscreenLogicalBacking {
             processEnvironment["SELECTIVE_RDP_FORCE_LOGICAL_FULLSCREEN"] = "1"

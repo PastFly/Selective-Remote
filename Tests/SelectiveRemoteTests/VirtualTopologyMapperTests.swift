@@ -801,6 +801,34 @@ func acceptsSDLWindowCloseAsNormalExit() {
     ))
 }
 
+@Test("Отмена при закрытии рабочего стола требует явного события")
+func acceptsEstablishedSDLDesktopCloseWithoutHidingUnexpectedCancel() {
+    let desktop = "[INFO][com.freerdp.gdi] Local framebuffer format"
+    let close = "[SelectiveRemote] RDP desktop window close requested"
+    let cancel = "ERRCONNECT_CONNECT_CANCELLED [0x0002000B]"
+
+    #expect(SessionTerminationClassifier.isExpected(
+        status: 145,
+        log: "\(desktop)\n\(close)\n\(cancel)",
+        disconnectRequested: false
+    ))
+    #expect(!SessionTerminationClassifier.isExpected(
+        status: 145,
+        log: "\(desktop)\n\(cancel)",
+        disconnectRequested: false
+    ))
+    #expect(!SessionTerminationClassifier.isExpected(
+        status: 145,
+        log: "\(close)\n\(cancel)",
+        disconnectRequested: false
+    ))
+    #expect(!SessionTerminationClassifier.isExpected(
+        status: 145,
+        log: "\(desktop)\n\(close)\nERRCONNECT_LOGON_FAILURE",
+        disconnectRequested: false
+    ))
+}
+
 @Test("Предупреждения запуска не выдаются за готовую RDP-сессию")
 func detectsEstablishedRemoteDesktopFromLog() {
     let startupOnly = """
