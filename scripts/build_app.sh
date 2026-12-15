@@ -275,7 +275,8 @@ case "$RELEASE_MODE" in
         ;;
 esac
 
-swift test
+# AppKit rendering and asynchronous UI tests share the main actor.
+swift test --no-parallel
 swift build -c release
 
 HOMEBREW_PREFIX="$(brew --prefix)"

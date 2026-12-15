@@ -211,7 +211,8 @@ jobs:
           test -s "$RUNNER_TEMP/release-notes.md"
 
       - name: Test
-        run: swift test
+        # AppKit rendering and asynchronous UI tests share the main actor.
+        run: swift test --no-parallel
 
       - name: Test isolated Keychain writer regressions
         run: |
