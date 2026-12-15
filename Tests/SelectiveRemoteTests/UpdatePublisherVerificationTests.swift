@@ -141,6 +141,36 @@ struct UpdatePublisherVerificationTests {
         #expect(!UpdateBundleRelease.matches(info, manifest: preview))
     }
 
+    @Test("Community startup leaves a receipt only in the private install directory")
+    func communityStartupReceiptIsScoped() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appending(path: UUID().uuidString)
+        try files.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? files.removeItem(at: root) }
+        let bundle = root.appending(path: "Selective Remote.app", directoryHint: .isDirectory)
+        let stage = root.appending(path: ".selective-remote-update.fixture", directoryHint: .isDirectory)
+        try files.createDirectory(at: stage, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        let args = ["SelectiveRemote", "--selective-remote-update-started", stage.path]
+        UpdateInstallationScript.acknowledgeCommunityLaunch(bundleURL: bundle.appending(path: "Different.app"),
+                                                             arguments: args)
+        let started = stage.appending(path: "Started")
+        #expect(!files.fileExists(atPath: started.path))
+
+        let link = root.appending(path: ".selective-remote-update.link")
+        try files.createSymbolicLink(at: link, withDestinationURL: stage)
+        UpdateInstallationScript.acknowledgeCommunityLaunch(
+            bundleURL: bundle, arguments: ["SelectiveRemote", "--selective-remote-update-started", link.path]
+        )
+        #expect(!files.fileExists(atPath: started.path))
+
+        try files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: stage.path)
+        UpdateInstallationScript.acknowledgeCommunityLaunch(bundleURL: bundle, arguments: args)
+        #expect(!files.fileExists(atPath: started.path))
+        try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: stage.path)
+        UpdateInstallationScript.acknowledgeCommunityLaunch(bundleURL: bundle, arguments: args)
+        #expect(files.fileExists(atPath: started.path))
+    }
+
     @Test("Transactional installer verifies and opens the replacement before deleting its backup")
     func postCopyPublisherVerificationPrecedesBackupDeletion() throws {
         let script = UpdateInstallationScript.make()

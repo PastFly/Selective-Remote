@@ -424,13 +424,14 @@ enum UpdateInstaller {
 
     static func mountValidatedCommunityDMG(
         _ dmgURL: URL,
-        expected update: CommunitySignedUpdate
+        expected update: CommunitySignedUpdate,
+        installedBundle: Bundle = .main
     ) async throws -> MountedSelectiveRemoteUpdate {
         let files = FileManager.default
-        guard case let .configured(trust) = CommunityUpdateTrust.configuration(),
+        guard case let .configured(trust) = CommunityUpdateTrust.configuration(in: installedBundle),
               trust.bundleIdentifier == update.bundleIdentifier, trust.storageEpoch == update.storageEpoch
         else { throw UpdateInstallerError.communityTrustMismatch }
-        let currentBuild = Int(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "") ?? 0
+        let currentBuild = Int(installedBundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "") ?? 0
         guard currentBuild > 0, update.manifest.build > currentBuild else {
             throw UpdateInstallerError.bundleReleaseMismatch
         }

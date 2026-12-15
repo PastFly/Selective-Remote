@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 struct UpdatePublisherIdentity: Equatable, Sendable {
@@ -154,6 +155,34 @@ enum UpdateBundleRelease {
 
 enum UpdateInstallationScript {
     static let rollbackArgument = "--selective-remote-update-rolled-back"
+    private static let launchReceiptArgument = "--selective-remote-update-started"
+    private static let launchReceiptFile = "Started"
+
+    static func acknowledgeCommunityLaunch(
+        bundleURL: URL = Bundle.main.bundleURL,
+        arguments: [String] = ProcessInfo.processInfo.arguments
+    ) {
+        guard let argument = arguments.firstIndex(of: launchReceiptArgument),
+              argument + 1 < arguments.count, arguments[argument + 1].hasPrefix("/")
+        else { return }
+
+        let directory = URL(filePath: arguments[argument + 1], directoryHint: .isDirectory).standardizedFileURL
+        let parent = bundleURL.deletingLastPathComponent().resolvingSymlinksInPath()
+        guard bundleURL.lastPathComponent == "Selective Remote.app",
+              !bundleURL.path.contains("/AppTranslocation/"),
+              directory.deletingLastPathComponent().resolvingSymlinksInPath() == parent,
+              directory.lastPathComponent.hasPrefix(".selective-remote-update.")
+        else { return }
+
+        let work = open(directory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+        guard work >= 0 else { return }
+        defer { close(work) }
+        var status = stat()
+        guard fstat(work, &status) == 0, status.st_uid == getuid(), status.st_mode & 0o077 == 0
+        else { return }
+        let receipt = openat(work, launchReceiptFile, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, mode_t(0o600))
+        if receipt >= 0 { close(receipt) }
+    }
 
     static func make() -> String {
         #"""
@@ -174,7 +203,9 @@ BACKUP=""
 INSTALLED_ID=""
 cleanup() {
     status=$?
-    /usr/bin/hdiutil detach "$MOUNT" >/dev/null 2>&1 || true
+    if [ -n "$MOUNT" ]; then
+        /usr/bin/hdiutil detach "$MOUNT" >/dev/null 2>&1 || true
+    fi
     if [ -n "$PRIVATE_IMAGE_DIRECTORY" ]; then
         /bin/rm -rf "$PRIVATE_IMAGE_DIRECTORY"
     fi
@@ -229,6 +260,7 @@ CANDIDATE="$WORK/Replacement.app"
 if [ -n "$PRIVATE_IMAGE_DIRECTORY" ]; then
     # Refuse the handoff if the copy lost its downloaded-app quarantine.
     /usr/bin/xattr -p com.apple.quarantine "$CANDIDATE" >/dev/null || rollback
+    if /usr/bin/hdiutil detach "$MOUNT" >/dev/null 2>&1; then MOUNT=""; fi
 fi
 
 [ ! -L "$DST" ] || rollback
@@ -243,7 +275,22 @@ CANDIDATE_ID=$(/usr/bin/stat -f '%d:%i' "$CANDIDATE") || rollback
 [ ! -e "$CANDIDATE" ] || rollback
 INSTALLED_ID="$CANDIDATE_ID"
 /usr/bin/codesign --verify --deep --strict -R "$PUBLISHER_REQUIREMENT" "$DST" || rollback
-if /usr/bin/open "$DST"; then
+if [ -n "$PRIVATE_IMAGE_DIRECTORY" ]; then
+    RECEIPT="$WORK/\#(launchReceiptFile)"
+    /usr/bin/open "$DST" --args \#(launchReceiptArgument) "$WORK" || rollback
+    remaining=100
+    while [ ! -f "$RECEIPT" ] && [ "$remaining" -gt 0 ]; do
+        remaining=$((remaining - 1))
+        /bin/sleep 0.2
+    done
+    # Launch Services may accept a request without starting the application.
+    # Keep the old app until the replacement has opened its workspace and window.
+    if [ -f "$RECEIPT" ] && [ ! -L "$RECEIPT" ] &&
+        [ "$(/usr/bin/stat -f '%d:%i' "$DST" 2>/dev/null)" = "$INSTALLED_ID" ] &&
+        /usr/bin/codesign --verify --deep --strict -R "$PUBLISHER_REQUIREMENT" "$DST"; then
+        /bin/rm -rf "$BACKUP"
+    fi
+elif /usr/bin/open "$DST"; then
     /bin/rm -rf "$BACKUP"
 else
     rollback

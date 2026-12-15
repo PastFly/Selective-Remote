@@ -237,6 +237,83 @@ struct UpdateExperienceTests {
         #expect(view.contains("when there are no active sessions or transfers"))
     }
 
+    @Test("A verified Community image is staged under the host's launch policy",
+          .enabled(if: ProcessInfo.processInfo.environment["SR_TEST_DISPOSABLE_COMMUNITY_IMAGE"] == "1"))
+    func stagesVerifiedCommunityImage() async throws {
+        let files = FileManager.default
+        let directory = files.temporaryDirectory.appending(path: UUID().uuidString)
+        try files.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? files.removeItem(at: directory) }
+
+        let updateSource = directory.appending(path: "source")
+        let candidate = updateSource.appending(path: "Selective Remote.app")
+        let origin = directory.appending(path: "Installed Fixture.app")
+        let identifier = "local.selectiveremote.test.community-install"
+        let publicKey = Curve25519.Signing.PrivateKey().publicKey.rawRepresentation.base64EncodedString()
+        let feedURL = "https://updates.example.test/stable.json"
+        let source = directory.appending(path: "fixture.c")
+        try "int main(void) { return 0; }\n".write(to: source, atomically: true, encoding: .utf8)
+        for (bundle, build) in [(origin, "177"), (candidate, "178")] {
+            let contents = bundle.appending(path: "Contents")
+            let executables = contents.appending(path: "MacOS")
+            try files.createDirectory(at: executables, withIntermediateDirectories: true)
+            try runFixtureTool("/usr/bin/clang", [
+                source.path, "-o", executables.appending(path: "Fixture").path,
+            ])
+            let info: [String: Any] = [
+                "CFBundleIdentifier": identifier, "CFBundleExecutable": "Fixture",
+                "CFBundlePackageType": "APPL", "CFBundleVersion": build, "CFBundleShortVersionString": "0.32.15",
+                "SelectiveRemoteCommunityUpdatePublicKey": publicKey,
+                "SelectiveRemoteCommunityUpdateFeedURL": feedURL,
+                "SelectiveRemoteCommunityUpdateStorageEpoch": 1,
+            ]
+            try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
+                .write(to: contents.appending(path: "Info.plist"))
+            try runFixtureTool("/usr/bin/codesign", ["--force", "--sign", "-", bundle.path])
+        }
+
+        let image = directory.appending(path: "SignedFixture.dmg")
+        try runFixtureTool("/usr/bin/hdiutil", [
+            "create", "-quiet", "-format", "UDZO", "-srcfolder", updateSource.path,
+            "-volname", "Selective Remote Staged Update Fixture", image.path,
+        ])
+        let bytes = try Data(contentsOf: image)
+        let installedBundle = try #require(Bundle(url: origin))
+        let update = CommunitySignedUpdate(
+            manifest: .init(version: "0.32.15", build: 178,
+                            downloadURL: try #require(URL(string: "https://updates.example.test/fixture.dmg")),
+                            releaseNotesURL: nil, releaseNotesHistoryURL: nil, releaseNotesHistoryENURL: nil,
+                            minimumMacOS: nil),
+            sha256: SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined(),
+            byteCount: Int64(bytes.count), storageEpoch: 1, bundleIdentifier: identifier
+        )
+        let prepared = try await UpdateInstaller.mountValidatedCommunityDMG(
+            image, expected: update, installedBundle: installedBundle
+        )
+        defer {
+            try? runFixtureTool("/usr/bin/hdiutil", ["detach", prepared.mountURL.path])
+            if let staging = prepared.privateImageDirectory { try? files.removeItem(at: staging) }
+        }
+        #expect(prepared.dmgURL == image)
+        #expect(try Data(contentsOf: image) == bytes)
+        #expect(Bundle(url: prepared.appURL)?.object(forInfoDictionaryKey: "CFBundleVersion") as? String == "178")
+        #expect(try UpdatePublisherVerifier.communityRequirement(at: prepared.appURL) == prepared.publisherRequirement)
+        try runFixtureTool("/usr/bin/xattr", ["-p", "com.apple.quarantine", prepared.appURL.path])
+    }
+
+    private func runFixtureTool(_ path: String, _ arguments: [String]) throws {
+        let process = Process()
+        process.executableURL = URL(filePath: path)
+        process.arguments = arguments
+        let output = Pipe()
+        process.standardOutput = output
+        process.standardError = output
+        try process.run()
+        let data = try output.fileHandleForReading.readToEnd() ?? Data()
+        process.waitUntilExit()
+        _ = try #require(process.terminationStatus == 0, Comment(rawValue: String(decoding: data, as: UTF8.self)))
+    }
+
     @Test("Opening a signed Community image rechecks its bytes and refuses links")
     @MainActor
     func communityImageRechecksTheDownloadedFile() async throws {

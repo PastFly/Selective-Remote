@@ -306,6 +306,10 @@ struct UpdateExperiencePopover: View {
                             model.requestAvailableUpdateInstallation()
                         }
                         .buttonStyle(.borderedProminent)
+                        .help(UpdateLocalization.text(
+                            ru: "При первом запуске macOS может запросить подтверждение.",
+                            en: "macOS may ask for confirmation on first launch."
+                        ))
                     } else if model.canOpenDownloadedCommunityUpdate {
                         Button(UpdateLocalization.text(ru: "Открыть DMG", en: "Open DMG")) {
                             model.openDownloadedCommunityUpdate()

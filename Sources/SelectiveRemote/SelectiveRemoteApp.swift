@@ -285,6 +285,7 @@ struct SelectiveRemoteApp: App {
                         }
                     }
             }
+            .onAppear { UpdateInstallationScript.acknowledgeCommunityLaunch() }
             .onChange(of: appLock.isLocked, initial: true) { previous, locked in
                 model.personalVaultEnrollmentAllowed = !locked
                 if locked { model.cancelPersonalVaultEnrollment() }
