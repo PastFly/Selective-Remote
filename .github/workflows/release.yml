@@ -89,7 +89,9 @@ jobs:
           node scripts/official_release_preflight.mjs
 
       - name: Install build dependencies
-        run: brew install freerdp sdl3
+        run: |
+          brew update
+          brew install freerdp sdl3
 
       - name: Configure required Developer ID signing and notarization
         shell: bash

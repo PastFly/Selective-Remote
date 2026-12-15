@@ -21,40 +21,6 @@
 namespace
 {
 #if !defined(SELECTIVE_RDP_TESTING)
-Uint32 SDLCALL restoreQuitEvents(
-    void*,
-    SDL_TimerID,
-    Uint32
-)
-{
-    // Discard any delayed close event created by the temporary monitor
-    // probing windows before returning normal quit handling to SDL-FreeRDP.
-    SDL_FlushEvent(SDL_EVENT_QUIT);
-    SDL_SetEventEnabled(SDL_EVENT_QUIT, true);
-    std::fputs("[SelectiveRemote] Restored SDL quit events after startup\n", stderr);
-    return 0;
-}
-
-void suppressStartupQuitEvents()
-{
-    static std::once_flag once;
-    std::call_once(once, [] {
-        SDL_SetEventEnabled(SDL_EVENT_QUIT, false);
-        SDL_FlushEvent(SDL_EVENT_QUIT);
-        std::fputs("[SelectiveRemote] Suppressing stale SDL quit events during startup\n", stderr);
-
-        constexpr Uint32 suppressionMilliseconds = 5000;
-        if (SDL_AddTimer(suppressionMilliseconds, restoreQuitEvents, nullptr) == 0)
-        {
-            std::fprintf(
-                stderr,
-                "[SelectiveRemote] Failed to arm SDL quit restore timer: %s\n",
-                SDL_GetError()
-            );
-        }
-    });
-}
-
 bool staleDisplayEventGuardEnabled()
 {
     const char* raw = std::getenv("SELECTIVE_RDP_STALE_DISPLAY_EVENT_GUARD");
@@ -98,6 +64,18 @@ bool staleDisplayPropertyEvent(const SDL_Event& event)
         default:
             return false;
     }
+}
+
+void logDesktopCloseRequest(const SDL_Event& event)
+{
+    if (event.type != SDL_EVENT_WINDOW_CLOSE_REQUESTED)
+        return;
+
+    const char* desktopTitle = std::getenv("SELECTIVE_RDP_DESKTOP_WINDOW_TITLE");
+    SDL_Window* window = SDL_GetWindowFromID(event.window.windowID);
+    const char* title = window ? SDL_GetWindowTitle(window) : nullptr;
+    if (desktopTitle && title && std::strcmp(title, desktopTitle) == 0)
+        std::fputs("[SelectiveRemote] RDP desktop window close requested\n", stderr);
 }
 #endif
 
@@ -492,10 +470,6 @@ extern "C" BOOL selective_freerdp_set_monitor_def_array_sorted(
     size_t count
 )
 {
-#if !defined(SELECTIVE_RDP_TESTING)
-    suppressStartupQuitEvents();
-#endif
-
     const char* raw = std::getenv("SELECTIVE_RDP_MONITOR_LAYOUT");
     if (!raw || (count < 2) || !monitors)
         return storeMonitorDefinitions(settings, monitors, count);
@@ -581,9 +555,9 @@ extern "C" SDL_Window* SDLCALL selective_SDL_CreateWindowWithProperties(
 
     if (isProbe)
     {
-        // FreeRDP explicitly creates these as visible, then takes every screen
-        // fullscreen just to measure its backing pixel size. With the built-in
-        // direct-bounds fallback enabled, a hidden 64x64 probe is sufficient.
+        // FreeRDP normally opens a temporary fullscreen window per display.
+        // Keep the measurement out of AppKit's visible window lifecycle and
+        // return the display bounds from the size interposers below.
         SDL_SetBooleanProperty(
             properties,
             SDL_PROP_WINDOW_CREATE_HIDDEN_BOOLEAN,
@@ -738,8 +712,7 @@ extern "C" int SDLCALL selective_SDL_PeepEvents(
     Uint32 maxType
 )
 {
-    if (!events || (numevents != 1) || (action != SDL_GETEVENT) ||
-        !staleDisplayEventGuardEnabled())
+    if (!events || (numevents != 1) || (action != SDL_GETEVENT))
     {
         return SDL_PeepEvents(events, numevents, action, minType, maxType);
     }
@@ -750,7 +723,10 @@ extern "C" int SDLCALL selective_SDL_PeepEvents(
         if (rc <= 0)
             return rc;
         if (!staleDisplayPropertyEvent(events[0]))
+        {
+            logDesktopCloseRequest(events[0]);
             return rc;
+        }
 
         std::fprintf(
             stderr,

@@ -1,3 +1,9 @@
+## 0.32.14
+
+- RDP display measurement runs in hidden windows. This prevents apps that quit other apps on window close from ending the connection during startup.
+- Manual RDP layouts place the third display without overlapping its neighbours.
+- The RDP pointer keeps its position on the correct display when crossing between displays.
+
 ## 0.32.13
 
 - Community verifies the Ed25519 signature of update manifests on Stable and Pre-release. It checks the disk image size and SHA-256 during download and verifies the image again before opening it.

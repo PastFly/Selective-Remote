@@ -148,6 +148,42 @@ int main()
         "manual vertical topology was not preserved"
     );
 
+    // A mixed-size two-to-three display transition must write a complete fresh
+    // MonitorDefArray, not truncate to the previous allocation or keep one origin.
+    rdpMonitor three[3] = {};
+    three[0] = monitors[0];
+    three[1] = monitors[1];
+    three[2].orig_screen = 17;
+    three[2].width = 1920;
+    three[2].height = 1080;
+    three[2].x = 9000;
+    three[2].y = 1200;
+    if (setenv("SELECTIVE_RDP_MONITOR_LAYOUT", "2:-2560:0:0;3:0:0:1;17:0:-1080:0", 1) != 0)
+        return 1;
+    passed &= expect(
+        selective_freerdp_set_monitor_def_array_sorted(settings, three, 3) &&
+            freerdp_settings_get_uint32(settings, FreeRDP_MonitorCount) == 3,
+        "three-monitor negotiation dropped a display after changing layout"
+    );
+    const auto* mainRDP = static_cast<const rdpMonitor*>(
+        freerdp_settings_get_pointer_array(settings, FreeRDP_MonitorDefArray, 0)
+    );
+    const auto* left = static_cast<const rdpMonitor*>(
+        freerdp_settings_get_pointer_array(settings, FreeRDP_MonitorDefArray, 1)
+    );
+    const auto* upper = static_cast<const rdpMonitor*>(
+        freerdp_settings_get_pointer_array(settings, FreeRDP_MonitorDefArray, 2)
+    );
+    passed &= expect(
+        left && left->orig_screen == 2 && left->x == -2560 && left->y == 0 &&
+            !left->is_primary &&
+            mainRDP && mainRDP->orig_screen == 3 && mainRDP->x == 0 &&
+            mainRDP->y == 0 && mainRDP->is_primary &&
+            upper && upper->orig_screen == 17 && upper->x == 0 && upper->y == -1080 &&
+            upper->width == 1920 && upper->height == 1080 && !upper->is_primary,
+        "three-monitor negotiation lost the primary, negative origins or mixed size"
+    );
+
     freerdp_settings_free(settings);
     if (!passed)
         return 1;

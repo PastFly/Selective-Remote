@@ -619,6 +619,19 @@ func buildsDynamicWindowArguments() throws {
     #expect(!service.requiresMonitorInterposer(profile: profile, monitorLayoutCount: 0))
 }
 
+@Test("Оконный RDP из пакета скрывает служебные окна измерения мониторов")
+func bundledFixedWindowUsesMonitorInterposer() {
+    var profile = ConnectionProfile()
+    profile.rdpWindowMode = .fixedWindow
+    profile.startFullScreen = false
+
+    #expect(FreeRDPService().requiresMonitorInterposer(
+        profile: profile,
+        monitorLayoutCount: 0,
+        usesBundledClient: true
+    ))
+}
+
 @Test("Fn подключает модуль очереди SDL без изменения модулей FreeRDP")
 func configuresFnLanguageShortcut() {
     var profile = ConnectionProfile()
@@ -784,6 +797,34 @@ func acceptsSDLWindowCloseAsNormalExit() {
     #expect(!SessionTerminationClassifier.isExpected(
         status: 131,
         log: "ERRCONNECT_LOGON_FAILURE",
+        disconnectRequested: false
+    ))
+}
+
+@Test("Отмена при закрытии рабочего стола требует явного события")
+func acceptsEstablishedSDLDesktopCloseWithoutHidingUnexpectedCancel() {
+    let desktop = "[INFO][com.freerdp.gdi] Local framebuffer format"
+    let close = "[SelectiveRemote] RDP desktop window close requested"
+    let cancel = "ERRCONNECT_CONNECT_CANCELLED [0x0002000B]"
+
+    #expect(SessionTerminationClassifier.isExpected(
+        status: 145,
+        log: "\(desktop)\n\(close)\n\(cancel)",
+        disconnectRequested: false
+    ))
+    #expect(!SessionTerminationClassifier.isExpected(
+        status: 145,
+        log: "\(desktop)\n\(cancel)",
+        disconnectRequested: false
+    ))
+    #expect(!SessionTerminationClassifier.isExpected(
+        status: 145,
+        log: "\(close)\n\(cancel)",
+        disconnectRequested: false
+    ))
+    #expect(!SessionTerminationClassifier.isExpected(
+        status: 145,
+        log: "\(desktop)\n\(close)\nERRCONNECT_LOGON_FAILURE",
         disconnectRequested: false
     ))
 }
@@ -1527,4 +1568,67 @@ private func namedDisplay(
         isBuiltIn: false,
         isSystemMain: x == 0
     )
+}
+
+@Test("Three separated displays attach to different edges without overlap")
+func threeDisplayGapNormalizationDoesNotOverlap() {
+    let mappings = [
+        SDLDisplayMapping(
+            displayID: "primary",
+            monitor: SDLMonitor(id: 2, name: "Primary", width: 1920, height: 1080,
+                                x: 0, y: 0, isSystemPrimary: true)
+        ),
+        SDLDisplayMapping(
+            displayID: "upper",
+            monitor: SDLMonitor(id: 5, name: "Upper", width: 1280, height: 1024,
+                                x: 5000, y: 5000, isSystemPrimary: false)
+        ),
+        SDLDisplayMapping(
+            displayID: "far",
+            monitor: SDLMonitor(id: 17, name: "Far", width: 1600, height: 900,
+                                x: 8000, y: 4000, isSystemPrimary: false)
+        )
+    ]
+    let origins = [
+        "primary": VirtualDisplayPosition(x: 0, y: 0),
+        "upper": VirtualDisplayPosition(x: 5000, y: 5000),
+        "far": VirtualDisplayPosition(x: 8000, y: 4000)
+    ]
+    let expected = [
+        SDLMonitorPlacement(monitorID: 2, x: 0, y: 0, isPrimary: true),
+        SDLMonitorPlacement(monitorID: 5, x: 1920, y: 1079, isPrimary: false),
+        SDLMonitorPlacement(monitorID: 17, x: 3200, y: 2102, isPrimary: false)
+    ]
+    let actual = SDLTopologyMapper.arrange(
+        mappings: mappings, primaryDisplayID: "primary", mode: .custom, customOrigins: origins
+    )
+    #expect(actual == expected)
+    #expect(SDLTopologyMapper.arrange(
+        mappings: mappings.reversed(), primaryDisplayID: "primary",
+        mode: .custom, customOrigins: origins
+    ) == expected)
+}
+
+@Test("Snapping a third display does not reuse an occupied monitor edge")
+func threeDisplaySnapSkipsOccupiedEdge() {
+    let mappings = [
+        SDLDisplayMapping(displayID: "primary", monitor: sdlMonitor(id: 2, x: 0, width: 100)),
+        SDLDisplayMapping(displayID: "near", monitor: sdlMonitor(id: 5, x: 105, width: 100)),
+        SDLDisplayMapping(displayID: "far", monitor: sdlMonitor(id: 17, x: 110, width: 100))
+    ]
+    let result = SDLTopologyMapper.arrange(
+        mappings: mappings,
+        primaryDisplayID: "primary",
+        mode: .custom,
+        customOrigins: [
+            "primary": VirtualDisplayPosition(x: 0, y: 0),
+            "near": VirtualDisplayPosition(x: 105, y: 0),
+            "far": VirtualDisplayPosition(x: 110, y: 0)
+        ]
+    )
+    #expect(result == [
+        SDLMonitorPlacement(monitorID: 2, x: 0, y: 0, isPrimary: true),
+        SDLMonitorPlacement(monitorID: 5, x: 100, y: 0, isPrimary: false),
+        SDLMonitorPlacement(monitorID: 17, x: 200, y: 0, isPrimary: false)
+    ])
 }

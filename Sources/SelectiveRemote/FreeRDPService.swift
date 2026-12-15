@@ -210,11 +210,15 @@ final class FreeRDPService {
 
     func requiresMonitorInterposer(
         profile: ConnectionProfile,
-        monitorLayoutCount: Int
+        monitorLayoutCount: Int,
+        usesBundledClient: Bool = false
     ) -> Bool {
         let fullscreenLogicalBacking =
             profile.rdpWindowMode == .fullScreen && profile.startFullScreen
-        return fullscreenLogicalBacking
+        // Visible measurement windows can be mistaken for the last windows
+        // of the helper by macOS utilities that quit apps on window close.
+        return usesBundledClient
+            || fullscreenLogicalBacking
             || monitorLayoutCount > 1
             || profile.rdpWindowMode == .dynamicWindow
     }
@@ -225,10 +229,14 @@ final class FreeRDPService {
         }
 
         let process = Process()
-        process.executableURL = try sessionExecutableURL()
+        let executable = try sessionExecutableURL()
+        process.executableURL = executable
         process.currentDirectoryURL = bundledSessionFrameworksURL()
         process.arguments = ["/list:monitor"]
-        process.environment = launchEnvironment(from: ProcessInfo.processInfo.environment)
+        let environment = launchEnvironment(from: ProcessInfo.processInfo.environment)
+        process.environment = executable.lastPathComponent == "SelectiveRemoteSession"
+            ? try hidingMonitorProbes(in: environment)
+            : environment
 
         let output = Pipe()
         process.standardOutput = output
@@ -328,6 +336,7 @@ final class FreeRDPService {
         processEnvironment.removeValue(forKey: "SELECTIVE_RDP_FULLSCREEN_SAFE_SINGLE")
         processEnvironment.removeValue(forKey: "SELECTIVE_RDP_STALE_DISPLAY_EVENT_GUARD")
         processEnvironment.removeValue(forKey: "SELECTIVE_RDP_APP_LOCAL_DISPLAY_LAYOUT")
+        processEnvironment.removeValue(forKey: "SELECTIVE_RDP_DESKTOP_WINDOW_TITLE")
 
         // SDL-FreeRDP probes monitor geometry in logical macOS coordinates, but
         // real Retina windows normally use a 2x HIGH_PIXEL_DENSITY backing.
@@ -338,13 +347,12 @@ final class FreeRDPService {
 
         if requiresMonitorInterposer(
             profile: profile,
-            monitorLayoutCount: monitorLayout.count
+            monitorLayoutCount: monitorLayout.count,
+            usesBundledClient: executable.lastPathComponent == "SelectiveRemoteSession"
         ) {
-            let interposer = try monitorInterposerURL()
-            processEnvironment["DYLD_INSERT_LIBRARIES"] = prependPath(
-                interposer.path,
-                to: processEnvironment["DYLD_INSERT_LIBRARIES"]
-            )
+            processEnvironment = try hidingMonitorProbes(in: processEnvironment)
+            processEnvironment["SELECTIVE_RDP_DESKTOP_WINDOW_TITLE"] =
+                sessionWindowTitle(for: profile)
         }
         if fullscreenLogicalBacking {
             processEnvironment["SELECTIVE_RDP_FORCE_LOGICAL_FULLSCREEN"] = "1"
@@ -1012,7 +1020,7 @@ final class FreeRDPService {
         )
     }
 
-    private func monitorInterposerURL() throws -> URL {
+    private func hidingMonitorProbes(in environment: [String: String]) throws -> [String: String] {
         guard let frameworks = bundledSessionFrameworksURL() else {
             throw FreeRDPError.monitorInterposerNotFound
         }
@@ -1020,7 +1028,12 @@ final class FreeRDPService {
         guard fileManager.fileExists(atPath: url.path) else {
             throw FreeRDPError.monitorInterposerNotFound
         }
-        return url
+        var updated = environment
+        updated["DYLD_INSERT_LIBRARIES"] = prependPath(
+            url.path,
+            to: environment["DYLD_INSERT_LIBRARIES"]
+        )
+        return updated
     }
 
     func parseMonitorList(_ text: String) -> [SDLMonitor] {

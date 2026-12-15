@@ -50,9 +50,13 @@ enum SessionTerminationClassifier {
         if status == SIGTERM || status == SIGKILL {
             return log.contains("[SelectiveRemote Host] SIGTERM:")
         }
-        return status == 131
-            && log.contains("ERRCONNECT_CONNECT_CANCELLED")
-            && log.contains("Connection aborted by user")
+        guard log.contains("ERRCONNECT_CONNECT_CANCELLED") else { return false }
+        if status == 145 {
+            return SessionLogClassifier.hasEstablishedDesktop(log)
+                && log.split(whereSeparator: \.isNewline)
+                    .contains("[SelectiveRemote] RDP desktop window close requested")
+        }
+        return status == 131 && log.contains("Connection aborted by user")
     }
 }
 
