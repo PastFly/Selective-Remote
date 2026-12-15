@@ -317,7 +317,12 @@ struct SelectiveRemoteCloudDeviceTrustView: View {
                     }
                     return
                 }
-                let latest = try await client.deviceTrustRequests(endpoint: endpoint)
+                let latest: [SelectiveRemoteCloudDeviceTrustRequest]
+                do {
+                    latest = try await client.deviceTrustRequests(endpoint: endpoint)
+                } catch where Self.shouldRetryApprovalStatusRead(error) {
+                    continue
+                }
                 guard !Task.isCancelled, !isBusy else { continue }
                 requests = latest
                 let now = Int(Date().timeIntervalSince1970)
@@ -344,6 +349,22 @@ struct SelectiveRemoteCloudDeviceTrustView: View {
                 return
             }
         }
+    }
+
+    nonisolated static func shouldRetryApprovalStatusRead(_ error: Error) -> Bool {
+        if let transportError = error as? URLError {
+            switch transportError.code {
+            case .timedOut, .cannotFindHost, .cannotConnectToHost, .networkConnectionLost,
+                 .dnsLookupFailed, .notConnectedToInternet:
+                return true
+            default:
+                return false
+            }
+        }
+        guard case let .serviceError(status, _) = error as? SelectiveRemoteCloudError else {
+            return false
+        }
+        return [408, 429, 500, 502, 503, 504].contains(status)
     }
 
     private func recordFailure(_ error: Error) {

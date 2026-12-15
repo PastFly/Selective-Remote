@@ -247,6 +247,24 @@ struct ReleaseConvergenceDeviceTrustTests {
         ) == 2)
     }
 
+    @Test("Automatic approval retries temporary status reads and stops on trust or session errors")
+    func automaticApprovalStatusRetryPolicy() {
+        let retry = SelectiveRemoteCloudDeviceTrustView.shouldRetryApprovalStatusRead
+        #expect(retry(URLError(.networkConnectionLost)))
+        #expect(retry(URLError(.timedOut)))
+        for status in [408, 429, 500, 502, 503, 504] {
+            #expect(retry(SelectiveRemoteCloudError.serviceError(status, nil)))
+        }
+
+        #expect(!retry(CancellationError()))
+        #expect(!retry(URLError(.cancelled)))
+        #expect(!retry(URLError(.serverCertificateUntrusted)))
+        #expect(!retry(SelectiveRemoteCloudError.authenticationRequired))
+        #expect(!retry(SelectiveRemoteCloudError.invalidResponse))
+        #expect(!retry(SelectiveRemoteCloudError.serviceError(409, nil)))
+        #expect(!retry(SelectiveRemoteDeviceTrustError.invalidSignature))
+    }
+
     @Test func unknownErrorsAndStatusesDoNotExposeServerContent() {
         for english in [false, true] {
             let secret = "internal_identifier_secret"
