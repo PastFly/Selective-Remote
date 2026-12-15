@@ -277,6 +277,23 @@ esac
 swift test
 swift build -c release
 
+HOMEBREW_PREFIX="$(brew --prefix)"
+FREERDP_PREFIX="$(brew --prefix freerdp)"
+SDL_FREERDP="$FREERDP_PREFIX/bin/sdl-freerdp"
+if [[ ! -x "$SDL_FREERDP" ]]; then
+    echo "Ошибка: $SDL_FREERDP не найден. Выполните: brew reinstall freerdp" >&2
+    exit 1
+fi
+FREERDP_VERSION="$("$SDL_FREERDP" /version)"
+FREERDP_VERSION_PATTERN='FreeRDP version 3\.([0-9]+)\.([0-9]+)'
+# Older SDL clients send the wrong mouse coordinates when focus changes between monitors.
+if [[ ! "$FREERDP_VERSION" =~ $FREERDP_VERSION_PATTERN ]] \
+    || (( BASH_REMATCH[1] < 34 || (BASH_REMATCH[1] == 34 && BASH_REMATCH[2] < 2) )); then
+    echo "Ошибка: для упаковки нужен FreeRDP 3.34.2 или более новый 3.x. Установлено: $FREERDP_VERSION" >&2
+    exit 1
+fi
+echo "[SelectiveRemote] Bundling $FREERDP_VERSION"
+
 if [[ -d "$APP" ]]; then
     rm -rf "$APP"
 fi
@@ -303,15 +320,14 @@ xcrun swiftc \
     -o "$SSH_ASKPASS_HELPER"
 xcrun swiftc -O -parse-as-library -target "$BUILD_ARCH-apple-macos14.0" "$ROOT/Native/SSHProxyCommand.swift" -framework Foundation -o "$SSH_PROXY_HELPER"
 
-HOMEBREW_PREFIX="$(brew --prefix)"
-FREERDP_PREFIX="$(brew --prefix freerdp)"
-SDL_FREERDP="$FREERDP_PREFIX/bin/sdl-freerdp"
 FREERDP_INCLUDE="$FREERDP_PREFIX/include/freerdp3"
 WINPR_INCLUDE="$FREERDP_PREFIX/include/winpr3"
 SDL_PREFIX="$(brew --prefix sdl3)"
 SDL_INCLUDE="$SDL_PREFIX/include"
-OPENSSL_PREFIX="$(brew --prefix openssl@3 2>/dev/null || true)"
-OPENSSL_LEGACY_SOURCE="$OPENSSL_PREFIX/lib/ossl-modules/legacy.dylib"
+OPENSSL_CRYPTO_LIBRARY="$(/usr/bin/otool -L "$FREERDP_PREFIX/lib/libfreerdp3.dylib" \
+    | awk '$1 ~ /\/libcrypto\.[0-9]+\.dylib$/ { print $1; exit }')"
+# The provider must use the OpenSSL ABI linked by this FreeRDP build.
+OPENSSL_LEGACY_SOURCE="${OPENSSL_CRYPTO_LIBRARY%/*}/ossl-modules/legacy.dylib"
 OPENSSL_LEGACY_MODULE="$OPENSSL_MODULES_DIR/legacy.dylib"
 INTERPOSER="$FRAMEWORKS_DIR/SelectiveRemoteMonitorInterposer.dylib"
 INTERPOSER_CPP_OBJECT="$ROOT/.build/MonitorTopologyInterposer.o"
@@ -328,16 +344,12 @@ if [[ ! -f "$FREERDP_INCLUDE/freerdp/settings.h" ]]; then
     echo "Ошибка: заголовки FreeRDP не найдены. Выполните: brew reinstall freerdp" >&2
     exit 1
 fi
-if [[ ! -x "$SDL_FREERDP" ]]; then
-    echo "Ошибка: $SDL_FREERDP не найден. Выполните: brew reinstall freerdp" >&2
-    exit 1
-fi
 if [[ ! -f "$SDL_INCLUDE/SDL3/SDL.h" ]]; then
     echo "Ошибка: заголовки SDL3 не найдены. Выполните: brew reinstall sdl3" >&2
     exit 1
 fi
-if [[ -z "$OPENSSL_PREFIX" || ! -f "$OPENSSL_LEGACY_SOURCE" ]]; then
-    echo "Ошибка: модуль OpenSSL legacy не найден. Выполните: brew reinstall openssl@3 freerdp" >&2
+if [[ "$OPENSSL_CRYPTO_LIBRARY" != /* || ! -f "$OPENSSL_LEGACY_SOURCE" ]]; then
+    echo "Ошибка: модуль legacy OpenSSL, с которым связан FreeRDP, не найден: $OPENSSL_LEGACY_SOURCE" >&2
     exit 1
 fi
 if [[ ! -f "$SESSION_ENTITLEMENTS" ]]; then

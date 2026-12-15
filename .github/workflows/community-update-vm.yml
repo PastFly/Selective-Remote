@@ -36,7 +36,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Install build dependencies
-        run: brew install freerdp sdl3
+        run: |
+          brew update
+          brew install freerdp sdl3
       - name: Check signed auto-download, Open DMG and retained Vault session
         env:
           UPDATE_CHANNEL: ${{ matrix.channel }}

@@ -2,6 +2,7 @@
 
 - RDP display measurement runs in hidden windows. This prevents apps that quit other apps on window close from ending the connection during startup.
 - Manual RDP layouts place the third display without overlapping its neighbours.
+- The RDP pointer keeps its position on the correct display when crossing between displays.
 
 ## 0.32.13
 

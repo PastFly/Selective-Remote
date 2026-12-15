@@ -32,7 +32,9 @@ jobs:
           swift --version | grep -E 'Swift version 6\.'
 
       - name: Install build dependencies
-        run: brew install freerdp sdl3
+        run: |
+          brew update
+          brew install freerdp sdl3
 
       - name: Build ad-hoc signed DMG
         run: ./scripts/build_app.sh
@@ -49,3 +51,23 @@ jobs:
             dist/*.dmg.sha256
           if-no-files-found: error
           retention-days: 7
+
+  install:
+    name: Test DMG install (${{ matrix.scenario }})
+    needs: build
+    runs-on: macos-15
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [clean, upgrade]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: SelectiveRemote-test-${{ github.event.pull_request.number || github.run_number }}-arm64
+          path: downloaded-dmg
+      - name: Launch the verified DMG in an offline test session
+        run: python3 scripts/tests/community_install_smoke.py downloaded-dmg ${{ matrix.scenario }}
