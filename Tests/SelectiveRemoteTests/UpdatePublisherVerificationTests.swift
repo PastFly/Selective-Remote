@@ -189,23 +189,28 @@ struct UpdatePublisherVerificationTests {
         #expect(files.fileExists(atPath: started.path))
     }
 
-    @Test("Transactional installer verifies and opens the replacement before deleting its backup")
-    func postCopyPublisherVerificationPrecedesBackupDeletion() throws {
+    @Test("Community updater exposes recovery before atomic publication and checks readiness before cleanup")
+    func communityPublicationIsRecoverable() throws {
         let script = UpdateInstallationScript.make()
         let copy = try #require(script.range(of: #"/usr/bin/ditto --extattr --qtn "$SRC" "$CANDIDATE""#))
-        let verify = try #require(script.range(of: #"/usr/bin/codesign --verify --deep --strict -R "$PUBLISHER_REQUIREMENT" "$DST""#))
-        let launch = try #require(script.range(of: #""$HANDOFF" launch "$DST""#, range: verify.upperBound..<script.endIndex))
-        let deleteBackup = try #require(script.range(of: #"/bin/rm -rf "$BACKUP""#, range: verify.upperBound..<script.endIndex))
-
-        let preflight = try #require(script.range(
+        let verify = try #require(script.range(
             of: #"/usr/bin/codesign --verify --deep --strict -R "$PUBLISHER_REQUIREMENT" "$CANDIDATE""#
         ))
-        let move = try #require(script.range(of: #"move_without_replacing "$DST" "$BACKUP""#))
-        #expect(copy.lowerBound < preflight.lowerBound)
-        #expect(preflight.lowerBound < move.lowerBound)
-        #expect(move.lowerBound < verify.lowerBound)
-        #expect(verify.lowerBound < launch.lowerBound)
-        #expect(launch.lowerBound < deleteBackup.lowerBound)
+        let link = try #require(script.range(of: #""$HANDOFF" link "$WORK/Resume.command" "$RECOVERY_LINK""#))
+        let publish = try #require(script.range(of: #""$HANDOFF" publish "$DST" "$ORIGIN" "$CANDIDATE""#))
+        let pending = try #require(script.range(of: #"0) "$WORK/Resume.command" || true ;;"#))
+        #expect(copy.lowerBound < verify.lowerBound)
+        #expect(verify.lowerBound < link.lowerBound)
+        #expect(link.lowerBound < publish.lowerBound)
+        #expect(publish.lowerBound < pending.lowerBound)
+
+        let discard = try #require(script.range(of: #""$WORK/UpdateHandoff" discard-unpublished "$DST""#))
+        let launch = try #require(script.range(of: #""$WORK/UpdateHandoff" launch "$DST""#))
+        let confirmed = try #require(script.range(of: #"[ -f "$WORK/Started" ]"#))
+        let remove = try #require(script.range(of: #"/bin/rm -rf "$WORK""#, range: confirmed.upperBound..<script.endIndex))
+        #expect(discard.lowerBound < launch.lowerBound)
+        #expect(launch.lowerBound < confirmed.lowerBound)
+        #expect(confirmed.lowerBound < remove.lowerBound)
     }
 
     @Test("Mounted update verifies both the installed trust root and candidate before install")

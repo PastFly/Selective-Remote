@@ -250,8 +250,10 @@ PRIVATE_IMAGE_DIRECTORY="$9"
 RECOVERY_HELPER="${10}"
 PREVIOUS_REQUIREMENT="${11}"
 LANGUAGE="${12}"
+PREVIOUS_ID="${13}"
 
 WORK=""
+RECOVERY_LINK=""
 HANDOFF=""
 KEEP_WORK=0
 BACKUP=""
@@ -264,8 +266,16 @@ cleanup() {
     if [ -n "$PRIVATE_IMAGE_DIRECTORY" ]; then
         /bin/rm -rf "$PRIVATE_IMAGE_DIRECTORY"
     fi
-    if [ -n "$WORK" ] && [ ! -e "$BACKUP" ] && [ "$KEEP_WORK" = "0" ]; then
-        /bin/rm -rf "$WORK"
+    if [ -n "$WORK" ] && [ "$KEEP_WORK" = "0" ]; then
+        if [ -n "$PRIVATE_IMAGE_DIRECTORY" ]; then
+            if [ -n "$RECOVERY_LINK" ] &&
+                [ "$(/usr/bin/readlink "$RECOVERY_LINK" 2>/dev/null)" = "$WORK/Resume.command" ]; then
+                /bin/rm -f "$RECOVERY_LINK"
+            fi
+            /bin/rm -rf "$WORK"
+        elif [ ! -e "$BACKUP" ]; then
+            /bin/rm -rf "$WORK"
+        fi
     fi
     if [ "$status" = "0" ]; then
         if [ "$CLEANUP_DMG" = "1" ]; then
@@ -278,27 +288,27 @@ trap cleanup EXIT
 
 reopen_previous_app() {
     if [ -n "$PRIVATE_IMAGE_DIRECTORY" ]; then
-        /usr/bin/open "$1" --args \#(rollbackArgument) >/dev/null 2>&1 || true
+        if [ "$(/usr/bin/stat -f '%d:%i' "$1" 2>/dev/null)" = "$PREVIOUS_ID" ] &&
+            /usr/bin/codesign --verify --deep --strict -R "$PREVIOUS_REQUIREMENT" "$1"; then
+            /usr/bin/open "$1" --args \#(rollbackArgument) >/dev/null 2>&1 || true
+        fi
     else
         /usr/bin/open "$1" >/dev/null 2>&1 || true
     fi
 }
 
-move_without_replacing() {
-    if [ -n "$HANDOFF" ]; then
-        "$HANDOFF" move "$1" "$2"
-    else
-        /bin/mv -nh "$1" "$2"
-    fi
-}
-
 rollback() {
+    if [ -n "$PRIVATE_IMAGE_DIRECTORY" ]; then
+        # Community uses this path only before the candidate is published.
+        reopen_previous_app "$ORIGIN"
+        exit 1
+    fi
     if [ -n "$INSTALLED_ID" ] &&
         [ "$(/usr/bin/stat -f '%d:%i' "$DST" 2>/dev/null || true)" = "$INSTALLED_ID" ]; then
-        move_without_replacing "$DST" "$WORK/Failed.app" || true
+        /bin/mv -nh "$DST" "$WORK/Failed.app" || true
     fi
     if [ -n "$BACKUP" ] && [ -d "$BACKUP" ]; then
-        move_without_replacing "$BACKUP" "$DST" || true
+        /bin/mv -nh "$BACKUP" "$DST" || true
         if [ -d "$BACKUP" ]; then
             reopen_previous_app "$BACKUP"
             exit 1
@@ -318,6 +328,10 @@ done
 WORK=$(/usr/bin/mktemp -d "${DST%/*}/.selective-remote-update.XXXXXX") || rollback
 BACKUP="$WORK/Previous.app"
 CANDIDATE="$WORK/Replacement.app"
+if [ -n "$PRIVATE_IMAGE_DIRECTORY" ] && [ "$ORIGIN" = "$DST" ]; then
+    # Atomic exchange leaves the prior bundle at this exact path.
+    CANDIDATE="$BACKUP"
+fi
 /usr/bin/ditto --extattr --qtn "$SRC" "$CANDIDATE" || rollback
 /usr/bin/codesign --verify --deep --strict -R "$PUBLISHER_REQUIREMENT" "$CANDIDATE" || rollback
 if [ -n "$PRIVATE_IMAGE_DIRECTORY" ]; then
@@ -333,36 +347,108 @@ fi
 CANDIDATE_ID=$(/usr/bin/stat -f '%d:%i' "$CANDIDATE") || rollback
 if [ -n "$HANDOFF" ]; then
     printf '%s\n' "$CANDIDATE_ID" > "$WORK/Expected" || rollback
+    RECOVERY_LINK="${DST%/*}/Selective Remote Update.command"
+    WORK_ID=$(/usr/bin/stat -f '%d:%i' "$WORK") || rollback
+    /bin/cat > "$WORK/Recover.sh" <<'RECOVERY_DRIVER' || rollback
+#!/bin/sh
+set -eu
+
+DST="$1"
+ORIGIN="$2"
+WORK="$3"
+CANDIDATE_REQUIREMENT="$4"
+PREVIOUS_REQUIREMENT="$5"
+LANGUAGE="$6"
+INSTALLED_ID="$7"
+PREVIOUS_ID="$8"
+WORK_ID="$9"
+RECOVERY_LINK="${DST%/*}/Selective Remote Update.command"
+
+verify_work() {
+    [ "${WORK%/*}" = "${DST%/*}" ] || return 1
+    case "${WORK##*/}" in .selective-remote-update.*) ;; *) return 1 ;; esac
+    [ ! -L "$WORK" ] && [ "$(/usr/bin/stat -f '%d:%i' "$WORK" 2>/dev/null)" = "$WORK_ID" ]
+}
+
+verify_previous() {
+    [ "$(/usr/bin/stat -f '%d:%i' "$ORIGIN" 2>/dev/null)" = "$PREVIOUS_ID" ] &&
+        /usr/bin/codesign --verify --deep --strict -R "$PREVIOUS_REQUIREMENT" "$ORIGIN"
+}
+
+verify_work || exit 1
+STAGED="$WORK/Replacement.app"
+if [ "$DST" = "$ORIGIN" ]; then STAGED="$WORK/Previous.app"; fi
+result=0
+if "$WORK/UpdateHandoff" discard-unpublished "$DST" "$ORIGIN" "$STAGED" "$PREVIOUS_ID" "$INSTALLED_ID" \
+    "$PREVIOUS_REQUIREMENT" "$CANDIDATE_REQUIREMENT"; then
+    verify_previous || exit 1
+    /usr/bin/open "$ORIGIN" --args \#(rollbackArgument) >/dev/null 2>&1 || true
+    result=20
+elif [ -f "$WORK/Restoring" ] && [ ! -L "$WORK/Restoring" ] &&
+    [ "$(/usr/bin/stat -f '%Lp:%u:%l' "$WORK/Restoring" 2>/dev/null)" = "600:$(/usr/bin/id -u):1" ] &&
+    { [ "$DST" = "$ORIGIN" ] || { [ ! -e "$DST" ] && [ ! -L "$DST" ]; }; } &&
+    verify_previous; then
+    /usr/bin/open "$ORIGIN" --args \#(rollbackArgument) >/dev/null 2>&1 || true
+    result=20
+else
+    "$WORK/UpdateHandoff" launch "$DST" "$ORIGIN" "$WORK" "$CANDIDATE_REQUIREMENT" \
+        "$PREVIOUS_REQUIREMENT" "$LANGUAGE" "$INSTALLED_ID" || result=$?
 fi
+if [ "$result" = "0" ]; then
+    [ -f "$WORK/Started" ] && [ ! -L "$WORK/Started" ] &&
+        [ "$(/usr/bin/stat -f '%d:%i' "$DST" 2>/dev/null)" = "$INSTALLED_ID" ] &&
+        /usr/bin/codesign --verify --deep --strict -R "$CANDIDATE_REQUIREMENT" "$DST" || exit 1
+elif [ "$result" = "20" ]; then
+    verify_previous || exit 1
+else
+    exit "$result"
+fi
+
+verify_work || exit 1
+if [ "$(/usr/bin/readlink "$RECOVERY_LINK" 2>/dev/null)" = "$WORK/Resume.command" ]; then
+    /bin/rm -f "$RECOVERY_LINK"
+fi
+/bin/rm -rf "$WORK"
+RECOVERY_DRIVER
+    # Finder can resume the same checked handoff after Quit or restart. Quote each
+    # argument for Bash, and publish the shortcut before exchanging app directories.
+    /bin/bash -c '
+        printf "%s\n" "#!/bin/bash"
+        printf "exec /bin/sh"
+        for value do printf " %q" "$value"; done
+        printf "\n"
+    ' recovery "$WORK/Recover.sh" "$DST" "$ORIGIN" "$WORK" "$PUBLISHER_REQUIREMENT" \
+        "$PREVIOUS_REQUIREMENT" "$LANGUAGE" "$CANDIDATE_ID" "$PREVIOUS_ID" "$WORK_ID" \
+        > "$WORK/Resume.command" || rollback
+    /bin/chmod 700 "$WORK/Resume.command" || rollback
+    "$HANDOFF" link "$WORK/Resume.command" "$RECOVERY_LINK" || rollback
+
+    # The candidate might become visible after the native call. Only the recovery
+    # helper may restore the previous copy, under the lease and before storage starts.
+    KEEP_WORK=1
+    result=0
+    "$HANDOFF" publish "$DST" "$ORIGIN" "$CANDIDATE" "$PREVIOUS_ID" "$CANDIDATE_ID" \
+        "$PREVIOUS_REQUIREMENT" "$PUBLISHER_REQUIREMENT" || result=$?
+    case "$result" in
+        0) "$WORK/Resume.command" || true ;;
+        64|70) KEEP_WORK=0; rollback ;;
+        *) /usr/bin/open -R "$RECOVERY_LINK" >/dev/null 2>&1 || true ;;
+    esac
+    exit 0
+fi
+
 [ ! -L "$DST" ] || rollback
 if [ "$ORIGIN" = "$DST" ]; then
     [ -d "$DST" ] || rollback
-    move_without_replacing "$DST" "$BACKUP" || rollback
+    /bin/mv -nh "$DST" "$BACKUP" || rollback
 else
     [ ! -e "$DST" ] || rollback
 fi
-move_without_replacing "$CANDIDATE" "$DST" || rollback
+/bin/mv -nh "$CANDIDATE" "$DST" || rollback
 [ ! -e "$CANDIDATE" ] || rollback
 INSTALLED_ID="$CANDIDATE_ID"
 /usr/bin/codesign --verify --deep --strict -R "$PUBLISHER_REQUIREMENT" "$DST" || rollback
-if [ -n "$HANDOFF" ]; then
-    KEEP_WORK=1
-    result=0
-    "$HANDOFF" launch "$DST" "$ORIGIN" "$WORK" "$PUBLISHER_REQUIREMENT" \
-        "$PREVIOUS_REQUIREMENT" "$LANGUAGE" "$INSTALLED_ID" || result=$?
-    if [ "$result" = "0" ] && [ -f "$WORK/Started" ] && [ ! -L "$WORK/Started" ] &&
-        [ "$(/usr/bin/stat -f '%d:%i' "$DST" 2>/dev/null)" = "$INSTALLED_ID" ] &&
-        /usr/bin/codesign --verify --deep --strict -R "$PUBLISHER_REQUIREMENT" "$DST"; then
-        /bin/rm -rf "$BACKUP"
-        KEEP_WORK=0
-    elif [ "$result" = "20" ]; then
-        KEEP_WORK=0
-    elif [ "$result" = "64" ]; then
-        # The helper rejected its inputs before requesting any launch.
-        KEEP_WORK=0
-        rollback
-    fi
-elif /usr/bin/open "$DST"; then
+if /usr/bin/open "$DST"; then
     /bin/rm -rf "$BACKUP"
 else
     rollback

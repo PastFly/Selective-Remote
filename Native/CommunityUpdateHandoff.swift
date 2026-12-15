@@ -16,6 +16,15 @@ private enum FileIdentity {
         }
     }
 
+    init(in directory: Int32, named name: String) {
+        var info = stat()
+        if fstatat(directory, name, &info, AT_SYMLINK_NOFOLLOW) == 0 {
+            self = .present(info)
+        } else {
+            self = errno == ENOENT ? .missing : .unreadable
+        }
+    }
+
     var directoryID: String? {
         guard case let .present(info) = self,
               info.st_mode & mode_t(S_IFMT) == mode_t(S_IFDIR)
@@ -38,6 +47,230 @@ private func exclusiveMove(_ source: URL, to destination: URL) -> Bool {
         oldFD, source.lastPathComponent, newFD, destination.lastPathComponent,
         UInt32(RENAME_EXCL | RENAME_NOFOLLOW_ANY)
     ) == 0
+}
+
+private func linkRecoveryCommand(_ sourcePath: String, destinationPath: String) -> Int32 {
+    guard sourcePath.hasPrefix("/"), destinationPath.hasPrefix("/") else { return 64 }
+    let source = URL(filePath: sourcePath).standardizedFileURL
+    let destination = URL(filePath: destinationPath).standardizedFileURL
+    let work = source.deletingLastPathComponent()
+    let parent = destination.deletingLastPathComponent().resolvingSymlinksInPath()
+    guard source.lastPathComponent == "Resume.command",
+          destination.lastPathComponent == "Selective Remote Update.command",
+          work.lastPathComponent.hasPrefix(".selective-remote-update."),
+          work.deletingLastPathComponent().resolvingSymlinksInPath() == parent
+    else { return 64 }
+
+    let parentFD = open(parent.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+    guard parentFD >= 0 else { return 1 }
+    defer { close(parentFD) }
+    let workFD = openat(parentFD, work.lastPathComponent, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+    guard workFD >= 0 else { return 1 }
+    defer { close(workFD) }
+
+    var stage = stat()
+    guard fstat(workFD, &stage) == 0, stage.st_uid == getuid(), stage.st_mode & 0o077 == 0,
+          FileIdentity(at: work).directoryID == "\(stage.st_dev):\(stage.st_ino)",
+          case let .present(command) = FileIdentity(in: workFD, named: source.lastPathComponent),
+          command.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG), command.st_uid == getuid(),
+          command.st_mode & 0o077 == 0, command.st_mode & 0o100 != 0, command.st_nlink == 1
+    else { return 1 }
+
+    return symlinkat(sourcePath, parentFD, destination.lastPathComponent) == 0 ? 0 : 1
+}
+
+private func signatureMatches(_ bundle: URL, requirement: String) -> Bool {
+    guard FileIdentity(at: bundle).directoryID != nil else { return false }
+    let process = Process()
+    process.executableURL = URL(filePath: "/usr/bin/codesign")
+    process.arguments = ["--verify", "--deep", "--strict", "-R", requirement, bundle.path]
+    process.standardOutput = FileHandle.nullDevice
+    process.standardError = FileHandle.nullDevice
+    do { try process.run() }
+    catch { return false }
+    process.waitUntilExit()
+    return process.terminationReason == .exit && process.terminationStatus == 0
+}
+
+private func isLocalAPFS(directory: Int32) -> Bool {
+    var filesystem = statfs()
+    guard fstatfs(directory, &filesystem) == 0, filesystem.f_flags & UInt32(MNT_LOCAL) != 0 else {
+        return false
+    }
+    let type = withUnsafeBytes(of: filesystem.f_fstypename) {
+        String(decoding: $0.prefix(while: { $0 != 0 }), as: UTF8.self)
+    }
+    // Leave the installed copy in place on volumes whose exchange behavior we have not verified.
+    return type == "apfs"
+}
+
+private enum RecoveryLockError: Error { case active, unavailable }
+
+private func privateRegularFile(_ info: stat) -> Bool {
+    info.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG) &&
+        info.st_uid == getuid() && info.st_mode & 0o077 == 0 && info.st_nlink == 1
+}
+
+private func lockRecovery(in work: Int32) throws -> Int32 {
+    let name = "Recovery.lock"
+    let lock = openat(work, name, O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK, mode_t(0o600))
+    guard lock >= 0 else { throw RecoveryLockError.unavailable }
+    var info = stat()
+    guard fstat(lock, &info) == 0, privateRegularFile(info),
+          case let .present(entry) = FileIdentity(in: work, named: name),
+          privateRegularFile(entry), entry.st_dev == info.st_dev, entry.st_ino == info.st_ino
+    else {
+        close(lock)
+        throw RecoveryLockError.unavailable
+    }
+    guard flock(lock, LOCK_EX | LOCK_NB) == 0 else {
+        let code = errno
+        close(lock)
+        if code == EWOULDBLOCK || code == EAGAIN { throw RecoveryLockError.active }
+        throw RecoveryLockError.unavailable
+    }
+    return lock
+}
+
+private struct Publication {
+    enum Action: Equatable { case publish, discardUnpublished }
+
+    private let destination: URL
+    private let origin: URL
+    private let source: URL
+    private let oldID: String
+    private let newID: String
+    private let oldRequirement: String
+    private let newRequirement: String
+
+    init?(_ arguments: [String]) {
+        guard arguments.count == 7, arguments[0...2].allSatisfy({ $0.hasPrefix("/") }) else { return nil }
+        destination = URL(filePath: arguments[0], directoryHint: .isDirectory).standardizedFileURL
+        origin = URL(filePath: arguments[1], directoryHint: .isDirectory).standardizedFileURL
+        source = URL(filePath: arguments[2], directoryHint: .isDirectory).standardizedFileURL
+        oldID = arguments[3]
+        newID = arguments[4]
+        oldRequirement = arguments[5]
+        newRequirement = arguments[6]
+
+        let work = source.deletingLastPathComponent()
+        guard destination.lastPathComponent == "Selective Remote.app",
+              origin.pathExtension.caseInsensitiveCompare("app") == .orderedSame,
+              source.pathExtension.caseInsensitiveCompare("app") == .orderedSame,
+              origin != source, destination != source,
+              origin != destination || source.lastPathComponent == "Previous.app",
+              work.lastPathComponent.hasPrefix(".selective-remote-update."),
+              work.deletingLastPathComponent().resolvingSymlinksInPath() ==
+                destination.deletingLastPathComponent().resolvingSymlinksInPath(),
+              !oldID.isEmpty, !newID.isEmpty, oldID != newID,
+              !oldRequirement.isEmpty, !newRequirement.isEmpty
+        else { return nil }
+    }
+
+    func perform(_ action: Action) -> Int32 {
+        let work = source.deletingLastPathComponent()
+        let destinationParent = destination.deletingLastPathComponent().resolvingSymlinksInPath()
+        let originParent = origin.deletingLastPathComponent().resolvingSymlinksInPath()
+        let workFD = open(work.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard workFD >= 0 else { return 70 }
+        defer { close(workFD) }
+        let destinationFD = open(destinationParent.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard destinationFD >= 0 else { return 70 }
+        defer { close(destinationFD) }
+        let originFD = open(originParent.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard originFD >= 0 else { return 70 }
+        defer { close(originFD) }
+
+        let swapping = origin == destination
+        var workInfo = stat()
+        var destinationParentInfo = stat()
+        guard fstat(workFD, &workInfo) == 0, workInfo.st_uid == getuid(), workInfo.st_mode & 0o077 == 0,
+              fstat(destinationFD, &destinationParentInfo) == 0, workInfo.st_dev == destinationParentInfo.st_dev,
+              FileIdentity(in: destinationFD, named: work.lastPathComponent).directoryID ==
+                "\(workInfo.st_dev):\(workInfo.st_ino)"
+        else { return 70 }
+        let lock: Int32
+        do { lock = try lockRecovery(in: workFD) }
+        catch RecoveryLockError.active { return 72 }
+        catch { return 71 }
+        defer { close(lock) }
+
+        let lease: NativeStorageLease?
+        if action == .publish {
+            do { lease = try NativeStorageLease() }
+            catch { return 70 }
+        } else {
+            lease = nil
+        }
+        defer { withExtendedLifetime(lease) {} }
+
+        let installed = FileIdentity(in: destinationFD, named: destination.lastPathComponent)
+        if swapping {
+            guard installed.directoryID == oldID else { return 70 }
+        } else {
+            guard case .missing = installed else { return 70 }
+        }
+        guard FileIdentity(at: origin).directoryID == oldID,
+              signatureMatches(origin, requirement: oldRequirement),
+              FileIdentity(in: originFD, named: origin.lastPathComponent).directoryID == oldID
+        else { return 70 }
+
+        if action == .discardUnpublished {
+            return discardUnpublished(in: workFD) ? 0 : 70
+        }
+
+        guard !swapping || isLocalAPFS(directory: destinationFD),
+              FileIdentity(at: source).directoryID == newID,
+              signatureMatches(source, requirement: newRequirement),
+              FileIdentity(in: originFD, named: origin.lastPathComponent).directoryID == oldID,
+              FileIdentity(in: workFD, named: source.lastPathComponent).directoryID == newID,
+              !swapping || FileIdentity(in: destinationFD, named: destination.lastPathComponent).directoryID == oldID
+        else { return 70 }
+
+        let flags = UInt32((swapping ? RENAME_SWAP : RENAME_EXCL) | RENAME_NOFOLLOW_ANY)
+        guard renameatx_np(workFD, source.lastPathComponent, destinationFD, destination.lastPathComponent, flags) == 0,
+              FileIdentity(in: destinationFD, named: destination.lastPathComponent).directoryID == newID,
+              FileIdentity(at: destination).directoryID == newID,
+              signatureMatches(destination, requirement: newRequirement)
+        else { return 71 }
+        if swapping {
+            guard FileIdentity(in: workFD, named: source.lastPathComponent).directoryID == oldID,
+                  FileIdentity(at: source).directoryID == oldID,
+                  signatureMatches(source, requirement: oldRequirement)
+            else { return 71 }
+        } else {
+            guard FileIdentity(in: originFD, named: origin.lastPathComponent).directoryID == oldID,
+                  FileIdentity(at: origin).directoryID == oldID,
+                  signatureMatches(origin, requirement: oldRequirement),
+                  case .missing = FileIdentity(in: workFD, named: source.lastPathComponent)
+            else { return 71 }
+        }
+        return 0
+    }
+
+    private func discardUnpublished(in directory: Int32) -> Bool {
+        for name in ["Restoring", "Initializing", "Started"] {
+            guard case .missing = FileIdentity(in: directory, named: name) else { return false }
+        }
+        let discardName = "Failed.app"
+        let discarded = source.deletingLastPathComponent().appending(path: discardName, directoryHint: .isDirectory)
+        let staged = FileIdentity(in: directory, named: source.lastPathComponent)
+        if case .missing = staged {
+            // An interrupted discard can leave the signed package here until the shell cleans up.
+            return FileIdentity(in: directory, named: discardName).directoryID == newID &&
+                FileIdentity(at: discarded).directoryID == newID &&
+                signatureMatches(discarded, requirement: newRequirement)
+        }
+        guard staged.directoryID == newID,
+              FileIdentity(at: source).directoryID == newID,
+              signatureMatches(source, requirement: newRequirement),
+              FileIdentity(in: directory, named: source.lastPathComponent).directoryID == newID,
+              renameatx_np(directory, source.lastPathComponent, directory, discardName,
+                           UInt32(RENAME_EXCL | RENAME_NOFOLLOW_ANY)) == 0
+        else { return false }
+        return FileIdentity(in: directory, named: discardName).directoryID == newID &&
+            FileIdentity(at: discarded).directoryID == newID
+    }
 }
 
 private struct PendingUpdate {
@@ -81,7 +314,7 @@ private struct PendingUpdate {
               work.lastPathComponent.hasPrefix(".selective-remote-update."),
               case let .present(info) = FileIdentity(at: work),
               info.st_mode & mode_t(S_IFMT) == mode_t(S_IFDIR),
-              info.st_uid == getuid(), info.st_mode & 0o077 == 0
+              info.st_uid == getuid() && info.st_mode & 0o077 == 0
         else { return nil }
         workID = "\(info.st_dev):\(info.st_ino)"
 
@@ -89,7 +322,7 @@ private struct PendingUpdate {
         guard let backup = Bundle(url: previousURL),
               let identifier = backup.bundleIdentifier,
               let executable = backup.executableURL,
-              Self.signatureMatches(previousURL, requirement: previousRequirement)
+              signatureMatches(previousURL, requirement: previousRequirement)
         else { return nil }
         bundleIdentifier = identifier
         executableName = executable.lastPathComponent
@@ -97,23 +330,31 @@ private struct PendingUpdate {
 
     private func matchesInstalledCopy() -> Bool {
         FileIdentity(at: destination).directoryID == installedID &&
-            Self.signatureMatches(destination, requirement: candidateRequirement)
+            signatureMatches(destination, requirement: candidateRequirement)
     }
 
     func canLaunch() -> Bool {
         guard let fd = openWorkDirectory() else { return false }
         defer { close(fd) }
+        guard case .missing = marker("Restoring", in: fd) else { return false }
         return expectedCopyMatches(in: fd) && matchesInstalledCopy()
     }
 
     func started() -> Bool {
         guard let fd = openWorkDirectory() else { return false }
         defer { close(fd) }
-        guard case let .present(info) = marker("Started", in: fd),
+        guard case .missing = marker("Restoring", in: fd),
+              case let .present(info) = marker("Started", in: fd),
               privateRegularFile(info),
               expectedCopyMatches(in: fd)
         else { return false }
         return matchesInstalledCopy()
+    }
+
+    func lockTransaction() throws -> Int32 {
+        guard let work = openWorkDirectory() else { throw RecoveryLockError.unavailable }
+        defer { close(work) }
+        return try lockRecovery(in: work)
     }
 
     @MainActor func restore() throws -> URL {
@@ -130,42 +371,81 @@ private struct PendingUpdate {
               case .missing = marker("Started", in: fd)
         else { throw RestoreError.storageStarted }
         guard let previousID = FileIdentity(at: previous).directoryID,
-              Self.signatureMatches(previous, requirement: previousRequirement)
+              signatureMatches(previous, requirement: previousRequirement)
         else { throw RestoreError.previousCopyUnavailable }
 
-        let failed = work.appending(path: "Failed.app", directoryHint: .isDirectory)
-        let movedCandidate: Bool
-        switch FileIdentity(at: destination) {
+        let parent = destination.deletingLastPathComponent().resolvingSymlinksInPath()
+        let parentFD = open(parent.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard parentFD >= 0 else { throw RestoreError.installedCopyChanged }
+        defer { close(parentFD) }
+        guard FileIdentity(in: parentFD, named: work.lastPathComponent).directoryID == workID
+        else { throw RestoreError.installedCopyChanged }
+
+        let destinationName = destination.lastPathComponent
+        let previousName = previous.lastPathComponent
+        switch FileIdentity(in: parentFD, named: destinationName) {
         case .missing:
             // Gatekeeper or the user may have moved the candidate to Trash.
-            movedCandidate = false
+            try recordRestoring(in: fd)
+            if origin == destination {
+                guard FileIdentity(in: fd, named: previousName).directoryID == previousID,
+                      renameatx_np(fd, previousName, parentFD, destinationName,
+                                   UInt32(RENAME_EXCL | RENAME_NOFOLLOW_ANY)) == 0
+                else { throw RestoreError.moveFailed }
+            }
         case .present:
             guard matchesInstalledCopy() else { throw RestoreError.installedCopyChanged }
-            guard FileIdentity(at: work).directoryID == workID,
-                  exclusiveMove(destination, to: failed)
-            else { throw RestoreError.moveFailed }
-            guard FileIdentity(at: failed).directoryID == installedID else {
-                _ = exclusiveMove(failed, to: destination)
-                throw RestoreError.installedCopyChanged
+            if origin == destination {
+                guard isLocalAPFS(directory: parentFD) else { throw RestoreError.moveFailed }
+                try recordRestoring(in: fd)
+                guard FileIdentity(in: fd, named: previousName).directoryID == previousID,
+                      FileIdentity(in: parentFD, named: destinationName).directoryID == installedID,
+                      renameatx_np(fd, previousName, parentFD, destinationName,
+                                   UInt32(RENAME_SWAP | RENAME_NOFOLLOW_ANY)) == 0,
+                      FileIdentity(in: fd, named: previousName).directoryID == installedID,
+                      signatureMatches(previous, requirement: candidateRequirement)
+                else { throw RestoreError.moveFailed }
+            } else {
+                let failedName = "Failed.app"
+                try recordRestoring(in: fd)
+                guard FileIdentity(at: origin).directoryID == previousID,
+                      FileIdentity(in: parentFD, named: destinationName).directoryID == installedID,
+                      renameatx_np(parentFD, destinationName, fd, failedName,
+                                   UInt32(RENAME_EXCL | RENAME_NOFOLLOW_ANY)) == 0
+                else { throw RestoreError.moveFailed }
+                guard FileIdentity(in: fd, named: failedName).directoryID == installedID else {
+                    _ = renameatx_np(fd, failedName, parentFD, destinationName,
+                                     UInt32(RENAME_EXCL | RENAME_NOFOLLOW_ANY))
+                    throw RestoreError.installedCopyChanged
+                }
             }
-            movedCandidate = true
         case .unreadable:
             throw RestoreError.installedCopyChanged
         }
 
-        if origin == destination {
-            guard FileIdentity(at: work).directoryID == workID else { throw RestoreError.moveFailed }
-            guard exclusiveMove(previous, to: destination) else {
-                if movedCandidate, FileIdentity(at: failed).directoryID == installedID {
-                    _ = exclusiveMove(failed, to: destination)
-                }
-                throw RestoreError.moveFailed
-            }
-            guard FileIdentity(at: destination).directoryID == previousID,
-                  Self.signatureMatches(destination, requirement: previousRequirement)
-            else { throw RestoreError.moveFailed }
-        }
+        guard FileIdentity(at: origin).directoryID == previousID,
+              signatureMatches(origin, requirement: previousRequirement)
+        else { throw RestoreError.moveFailed }
         return origin
+    }
+
+    private func recordRestoring(in directory: Int32) throws {
+        let name = "Restoring"
+        let flags = O_RDWR | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK
+        var file = openat(directory, name, flags | O_CREAT | O_EXCL, mode_t(0o600))
+        if file < 0 && errno == EEXIST {
+            // Resume an interrupted restore only after the caller has checked the bundle identities again.
+            file = openat(directory, name, flags)
+        }
+        guard file >= 0 else { throw RestoreError.moveFailed }
+        defer { close(file) }
+        var info = stat()
+        guard fstat(file, &info) == 0, privateRegularFile(info), info.st_size == 0,
+              fsync(file) == 0, fsync(directory) == 0,
+              case let .present(live) = marker(name, in: directory),
+              privateRegularFile(live), live.st_size == 0,
+              live.st_dev == info.st_dev, live.st_ino == info.st_ino
+        else { throw RestoreError.moveFailed }
     }
 
     private func openWorkDirectory() -> Int32? {
@@ -179,9 +459,7 @@ private struct PendingUpdate {
     }
 
     private func marker(_ name: String, in fd: Int32) -> FileIdentity {
-        var info = stat()
-        if fstatat(fd, name, &info, AT_SYMLINK_NOFOLLOW) == 0 { return .present(info) }
-        return errno == ENOENT ? .missing : .unreadable
+        FileIdentity(in: fd, named: name)
     }
 
     private func expectedCopyMatches(in directory: Int32) -> Bool {
@@ -198,11 +476,6 @@ private struct PendingUpdate {
               case let .present(current) = marker("Expected", in: directory)
         else { return false }
         return privateRegularFile(current) && current.st_ino == info.st_ino && current.st_dev == info.st_dev
-    }
-
-    private func privateRegularFile(_ info: stat) -> Bool {
-        info.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG) &&
-            info.st_uid == getuid() && info.st_mode & 0o077 == 0 && info.st_nlink == 1
     }
 
     @MainActor func appIsRunning() -> Bool {
@@ -223,18 +496,6 @@ private struct PendingUpdate {
         return process.terminationReason != .exit || process.terminationStatus != 1
     }
 
-    private static func signatureMatches(_ bundle: URL, requirement: String) -> Bool {
-        guard FileIdentity(at: bundle).directoryID != nil else { return false }
-        let process = Process()
-        process.executableURL = URL(filePath: "/usr/bin/codesign")
-        process.arguments = ["--verify", "--deep", "--strict", "-R", requirement, bundle.path]
-        process.standardOutput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
-        do { try process.run() }
-        catch { return false }
-        process.waitUntilExit()
-        return process.terminationReason == .exit && process.terminationStatus == 0
-    }
 }
 
 @MainActor
@@ -480,8 +741,19 @@ private struct CommunityUpdateHandoff {
             let source = URL(filePath: arguments[1]).standardizedFileURL
             let destination = URL(filePath: arguments[2]).standardizedFileURL
             Darwin.exit(exclusiveMove(source, to: destination) ? 0 : 1)
+        case "publish", "discard-unpublished":
+            guard let publication = Publication(Array(arguments.dropFirst())) else { Darwin.exit(64) }
+            Darwin.exit(publication.perform(arguments.first == "publish" ? .publish : .discardUnpublished))
+        case "link":
+            guard arguments.count == 3 else { Darwin.exit(64) }
+            Darwin.exit(linkRecoveryCommand(arguments[1], destinationPath: arguments[2]))
         case "launch":
             guard let update = PendingUpdate(Array(arguments.dropFirst())) else { Darwin.exit(64) }
+            let recoveryLock: Int32
+            do { recoveryLock = try update.lockTransaction() }
+            catch RecoveryLockError.active { Darwin.exit(72) }
+            catch { Darwin.exit(71) }
+            defer { close(recoveryLock) }
             let controller = RecoveryController(update: update)
             let application = NSApplication.shared
             application.setActivationPolicy(.prohibited)

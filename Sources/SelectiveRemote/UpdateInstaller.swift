@@ -541,11 +541,17 @@ enum UpdateInstaller {
 
             let recoveryHelper = origin.appending(path: "Contents/Helpers/SelectiveRemoteCommunityUpdate")
             var previousRequirement = ""
+            var previousIdentity = ""
             if isCommunity {
                 guard files.isExecutableFile(atPath: recoveryHelper.path) else {
                     throw UpdateInstallerError.installerLaunchFailed
                 }
                 previousRequirement = try UpdatePublisherVerifier.communityRequirement(at: origin)
+                var info = stat()
+                guard lstat(origin.path, &info) == 0,
+                      info.st_mode & mode_t(S_IFMT) == mode_t(S_IFDIR)
+                else { throw UpdateInstallerError.installerLaunchFailed }
+                previousIdentity = "\(info.st_dev):\(info.st_ino)"
             }
 
             let launcher = files.temporaryDirectory.appendingPathComponent(
@@ -571,6 +577,7 @@ enum UpdateInstaller {
                 isCommunity ? recoveryHelper.path : "",
                 previousRequirement,
                 UpdateLocalization.usesEnglish ? "en" : "ru",
+                previousIdentity,
             ]
             process.standardOutput = FileHandle.nullDevice
             process.standardError = FileHandle.nullDevice

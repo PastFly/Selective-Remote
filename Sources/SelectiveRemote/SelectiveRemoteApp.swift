@@ -184,8 +184,11 @@ struct SelectiveRemoteApp: App {
 
     private static func acquireStorageLease() -> NativeStorageLease {
         let launchedBundle = Bundle.main.bundleURL
-        if launchedBundle.lastPathComponent == "Failed.app",
-           launchedBundle.deletingLastPathComponent().lastPathComponent.hasPrefix(".selective-remote-update.") {
+        let launchFolder = launchedBundle.deletingLastPathComponent()
+        if launchFolder.lastPathComponent.hasPrefix(".selective-remote-update."),
+           launchedBundle.lastPathComponent == "Failed.app" ||
+             (launchedBundle.lastPathComponent == "Previous.app" &&
+               FileManager.default.fileExists(atPath: launchFolder.appending(path: "Expected").path)) {
             let alert = NSAlert()
             alert.messageText = UpdateLocalization.text(
                 ru: "Установка обновления отменена", en: "Update installation was cancelled"
