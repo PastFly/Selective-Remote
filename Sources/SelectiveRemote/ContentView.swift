@@ -806,8 +806,8 @@ struct ContentView: View {
                         } label: {
                             Label {
                                 Text(
-                                    model.updateOperationDescription ?? version.map {
-                                        UpdateLocalization.text(ru: "Обновление \($0)", en: "Update \($0)")
+                                    model.updateOperationDescription ?? version.map { version in
+                                        UpdateLocalization.text(ru: "Обновление \(version)", en: "Update \(version)")
                                     } ?? UpdateLocalization.text(ru: "Обновления", en: "Updates")
                                 )
                                     .lineLimit(1)
