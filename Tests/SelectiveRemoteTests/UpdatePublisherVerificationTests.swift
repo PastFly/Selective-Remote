@@ -187,6 +187,39 @@ struct UpdatePublisherVerificationTests {
         #expect(!files.fileExists(atPath: started.path))
         try UpdateInstallationScript.recordCommunityStartup("Started", bundleURL: bundle)
         #expect(files.fileExists(atPath: started.path))
+
+        try files.removeItem(at: started)
+        try Data().write(to: stage.appending(path: "Restoring"))
+        #expect(throws: UpdateInstallationScript.StartupReceiptError.self) {
+            try UpdateInstallationScript.recordCommunityStartup("Started", bundleURL: bundle)
+        }
+        #expect(!files.fileExists(atPath: started.path))
+    }
+
+    @Test("An update directory keeps its identity across a rename")
+    func communityDirectoryIdentityRejectsReplacementsAndLinks() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appending(path: UUID().uuidString)
+        try files.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? files.removeItem(at: root) }
+        let before = root.appending(path: "Before", directoryHint: .isDirectory)
+        let after = root.appending(path: "After", directoryHint: .isDirectory)
+        try files.createDirectory(at: before, withIntermediateDirectories: false)
+        let identity = try #require(CommunityUpdateDirectoryIdentity(at: before))
+        let persistent = try #require(identity.persistentValue)
+        let volume = try #require(before.resourceValues(forKeys: [.volumeUUIDStringKey]).volumeUUIDString)
+        #expect(persistent.hasPrefix(volume.lowercased() + ":"))
+        var info = stat()
+        try #require(lstat(before.path, &info) == 0)
+        #expect(identity.matches("\(info.st_dev):\(info.st_ino)"))
+
+        try files.moveItem(at: before, to: after)
+        #expect(CommunityUpdateDirectoryIdentity(at: after)?.matches(persistent) == true)
+        try files.createDirectory(at: before, withIntermediateDirectories: false)
+        #expect(CommunityUpdateDirectoryIdentity(at: before)?.matches(persistent) == false)
+        try files.removeItem(at: before)
+        try files.createSymbolicLink(at: before, withDestinationURL: after)
+        #expect(CommunityUpdateDirectoryIdentity(at: before) == nil)
     }
 
     @Test("Community updater exposes recovery before atomic publication and checks readiness before cleanup")

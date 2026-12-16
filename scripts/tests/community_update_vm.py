@@ -106,6 +106,27 @@ def exact_processes(app):
     return executable_processes(app / EXECUTABLE)
 
 
+def replacement_processes(app):
+    executable = app / EXECUTABLE
+    result = subprocess.run(
+        ["/usr/bin/pgrep", "-u", str(os.getuid()), "-x", executable.name],
+        capture_output=True, text=True, check=False,
+    )
+    if result.returncode not in (0, 1):
+        raise RuntimeError("the replacement process could not be inspected")
+    processes = {}
+    for value in result.stdout.split():
+        pid = int(value)
+        path = Path(read("/bin/ps", "-p", value, "-o", "comm="))
+        bundle = path.parents[2]
+        if path != bundle / EXECUTABLE or bundle.name != app.name:
+            raise RuntimeError("another copy of the fixture app is running")
+        if bundle not in (app, Path("/System/Volumes/Data" + str(app))) and "AppTranslocation" not in bundle.parts:
+            raise RuntimeError("the launched bundle has an unexpected location")
+        processes[pid] = bundle
+    return processes
+
+
 def process_exited(pid):
     try:
         os.kill(pid, 0)
@@ -589,11 +610,9 @@ def verify_pending_handoff(app, entries, previous_cdhash, previous_build, previo
         raise RuntimeError("the candidate changed before pending handoff verification")
     expected = work / "Expected"
     expected_info = expected.lstat()
-    installed_identity = f"{expected_identity[0]}:{expected_identity[1]}\n"
     if (
         not stat.S_ISREG(expected_info.st_mode) or expected_info.st_uid != os.getuid()
         or expected_info.st_mode & 0o077 or expected_info.st_nlink != 1 or expected_info.st_size > 64
-        or expected.read_text(encoding="ascii") != installed_identity
     ):
         raise RuntimeError("the pending transaction did not identify the installed candidate")
     shortcut = app.with_name(RECOVERY_SHORTCUT_NAME)
@@ -614,6 +633,8 @@ def verify_pending_handoff(app, entries, previous_cdhash, previous_build, previo
     run("/usr/bin/codesign", "--verify", "--strict", helper)
     if cdhash(helper) != cdhash(previous / UPDATE_HELPER):
         raise RuntimeError("the pending transaction recovery helper identity is invalid")
+    if expected.read_text(encoding="ascii").strip() != read(helper, "identity", app):
+        raise RuntimeError("the pending receipt does not identify the installed fixture")
     wait_until(lambda: executable_processes(helper), "the verified recovery helper is unavailable", timeout=15)
     with require_idle_storage_lease():
         if not process_exited(previous_pid) or any(os.path.lexists(work / name) for name in ("Initializing", "Started")):
@@ -671,7 +692,7 @@ def wait_for_operator_confirmation():
         "After the new Selective Remote window opens, type OPENED here and press Return.",
         flush=True,
     )
-    if not select.select([sys.stdin], [], [], OPERATOR_TIMEOUT)[0] or sys.stdin.readline().strip() != "OPENED":
+    if not select.select([sys.stdin], [], [], OPERATOR_TIMEOUT)[0] or sys.stdin.readline().strip().casefold() != "opened":
         raise RuntimeError("the operator did not report opening the verified fixture")
 
 
@@ -720,6 +741,7 @@ def verify_channel(root, assets, served, baseline, candidates, previous_build, k
     original_executable = hashlib.sha256((app / EXECUTABLE).read_bytes()).hexdigest()
     previous_cdhash = cdhash(app)
     preserve_for_vm_teardown = False
+    verified_replacement = None
 
     try:
         with mounted(candidate, parent / "candidate-keychain-mount") as replacement:
@@ -850,20 +872,29 @@ def verify_channel(root, assets, served, baseline, candidates, previous_build, k
             require_stock_gatekeeper()
         wait_until(lambda: install_work_entries(app) <= prior_work and not os.path.lexists(shortcut),
                    "the backup and recovery shortcut were not retired after the verified replacement opened its window")
-        running = exact_processes(app)
-        if len(running) != 1 or previous_pid in running or (window_pid is not None and running != {window_pid}):
-            raise RuntimeError("the process with the verified replacement window is not the sole installed application")
+        running = replacement_processes(app) if operator_guest else {pid: app for pid in exact_processes(app)}
+        if len(running) != 1 or previous_pid in running or (window_pid is not None and set(running) != {window_pid}):
+            raise RuntimeError("the process with the verified replacement window is not the sole running application")
+        pid, running_bundle = next(iter(running.items()))
+        verify_bundle_identity(running_bundle, candidate_cdhash, manifest["build"])
+        verified_replacement = (pid, running_bundle)
         if installed_file_identity(app) != installed_identity:
             raise RuntimeError("the installed candidate changed before startup confirmation")
         verify_bundle_identity(app, candidate_cdhash, manifest["build"])
+        def same_replacement():
+            if operator_guest:
+                return replacement_processes(app) == running
+            return exact_processes(app) == set(running)
+
         reads = cloud.authenticated_current_reads()
-        wait_until(lambda: exact_processes(app) == running and cloud.authenticated_current_reads() > reads,
+        wait_until(lambda: same_replacement() and cloud.authenticated_current_reads() > reads,
                    "the replacement did not perform a fresh read of the synthetic Vault over TLS", timeout=35)
         if not cloud.applied() or cloud.evidence()["unexpected_cloud_mutations"] != 0:
             raise RuntimeError("the replacement did not preserve the synthetic Vault")
-        if installed_file_identity(app) != installed_identity or exact_processes(app) != running:
+        if installed_file_identity(app) != installed_identity or not same_replacement():
             raise RuntimeError("the verified replacement changed during its Vault check")
         verify_bundle_identity(app, candidate_cdhash, manifest["build"])
+        verify_bundle_identity(running_bundle, candidate_cdhash, manifest["build"])
         if (not downloaded_package.is_file() or hashlib.sha256(downloaded_package.read_bytes()).hexdigest()
                 != manifest["sha256"]):
             raise RuntimeError("the verified Community image changed during replacement startup")
@@ -872,8 +903,17 @@ def verify_channel(root, assets, served, baseline, candidates, previous_build, k
              version=candidate_version, language=language, configured_theme=theme,
              previous_pid_exited=True, quarantine_preserved=True, profiles_preserved=True,
              window_ready=True, previous_backup_retired=True, recovery_shortcut_retired=True,
+             launch_location="app_translocation" if "AppTranslocation" in running_bundle.parts else "installed",
              replacement_authenticated_read=True, operator_reported_macos_confirmation=operator_guest)
     finally:
+        if operator_guest and verified_replacement:
+            pid, bundle = verified_replacement
+            if pid in executable_processes(bundle / EXECUTABLE):
+                try:
+                    os.kill(pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+                wait_until(lambda: process_exited(pid), "the verified test replacement did not exit")
         if preserve_for_vm_teardown or (operator_guest and install_work_entries(app) - prior_work):
             # Gatekeeper may still be waiting on the disposable guest. Let the VM tear down the
             # recorded pending transaction instead of racing its process or deleting its backup.

@@ -314,6 +314,63 @@ struct UpdateExperienceTests {
         _ = try #require(process.terminationStatus == 0, Comment(rawValue: String(decoding: data, as: UTF8.self)))
     }
 
+    @Test("A running Community copy uses only its confirmed installed application")
+    func confirmedCommunityInstallRequiresBothIdentities() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appending(path: UUID().uuidString)
+        let installed = root.appending(path: "Applications/Selective Remote.app", directoryHint: .isDirectory)
+        let running = root.appending(path: "Running/Selective Remote.app", directoryHint: .isDirectory)
+        let executable = installed.appending(path: "Contents/MacOS/Fixture")
+        try files.createDirectory(at: executable.deletingLastPathComponent(), withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: root) }
+        let code = root.appending(path: "fixture.c")
+        try "int main(void) { return 0; }\n".write(to: code, atomically: true, encoding: .utf8)
+        try runFixtureTool("/usr/bin/clang", [code.path, "-o", executable.path])
+        let info: [String: Any] = [
+            "CFBundleIdentifier": "local.selectiveremote.test.installed-copy", "CFBundleExecutable": "Fixture",
+            "CFBundlePackageType": "APPL", "CFBundleVersion": "178", "CFBundleShortVersionString": "0.32.15",
+        ]
+        try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
+            .write(to: installed.appending(path: "Contents/Info.plist"))
+        try runFixtureTool("/usr/bin/codesign", ["--force", "--sign", "-", installed.path])
+        try files.createDirectory(at: running.deletingLastPathComponent(), withIntermediateDirectories: false)
+        try files.copyItem(at: installed, to: running)
+        let suite = "local.selectiveremote.test.installed-copy.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let requirement = try UpdatePublisherVerifier.communityRequirement(at: installed)
+        let runningCodeMatches: (String) -> Bool = { $0 == requirement }
+        #expect(CommunityInstalledApplication.confirmed(running: running, installed: installed,
+                                                        defaults: defaults, runningCodeMatches: runningCodeMatches) == nil)
+        #expect(CommunityInstalledApplication.verify(running: running, installed: installed,
+                                                     runningCodeMatches: { _ in false }) == nil)
+        let proof = try #require(CommunityInstalledApplication.verify(
+            running: running, installed: installed, runningCodeMatches: runningCodeMatches
+        ))
+        try proof.remember(in: defaults)
+        #expect(CommunityInstalledApplication.confirmed(running: running, installed: installed,
+                                                        defaults: defaults, runningCodeMatches: runningCodeMatches) == proof)
+
+        let impostor = root.appending(path: "Other/Selective Remote.app", directoryHint: .isDirectory)
+        try files.createDirectory(at: impostor.deletingLastPathComponent(), withIntermediateDirectories: false)
+        try files.copyItem(at: installed, to: impostor)
+        var differentInfo = info
+        differentInfo["CFBundleVersion"] = "179"
+        try PropertyListSerialization.data(fromPropertyList: differentInfo, format: .xml, options: 0)
+            .write(to: impostor.appending(path: "Contents/Info.plist"))
+        try runFixtureTool("/usr/bin/codesign", ["--force", "--sign", "-", impostor.path])
+        #expect(CommunityInstalledApplication.confirmed(running: impostor, installed: installed,
+                                                        defaults: defaults, runningCodeMatches: runningCodeMatches) == nil)
+
+        let original = root.appending(path: "Parked.app", directoryHint: .isDirectory)
+        try files.moveItem(at: installed, to: original)
+        try files.copyItem(at: running, to: installed)
+        #expect(try UpdatePublisherVerifier.communityRequirement(at: installed) == requirement)
+        #expect(CommunityInstalledApplication.confirmed(running: running, installed: installed,
+                                                        defaults: defaults, runningCodeMatches: runningCodeMatches) == nil)
+    }
+
     @Test("Opening a signed Community image rechecks its bytes and refuses links")
     @MainActor
     func communityImageRechecksTheDownloadedFile() async throws {

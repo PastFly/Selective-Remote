@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import Security
 
 struct UpdatePublisherIdentity: Equatable, Sendable {
     let bundleIdentifier: String
@@ -120,6 +121,19 @@ enum UpdatePublisherVerifier {
         }
     }
 
+    static func runningCommunityCodeMatches(_ expected: String) -> Bool {
+        var code: SecCode?
+        var requirement: SecRequirement?
+        let flags = SecCSFlags(rawValue: 0)
+        guard expected.hasPrefix("=cdhash "),
+              SecCodeCopySelf(flags, &code) == errSecSuccess,
+              let code,
+              SecRequirementCreateWithString(String(expected.dropFirst()) as CFString, flags, &requirement) == errSecSuccess,
+              let requirement
+        else { return false }
+        return SecCodeCheckValidity(code, flags, requirement) == errSecSuccess
+    }
+
     private static func runCodesign(_ arguments: [String]) throws -> String {
         let process = Process()
         let output = Pipe()
@@ -157,40 +171,61 @@ enum UpdateInstallationScript {
     static let rollbackArgument = "--selective-remote-update-rolled-back"
     enum StartupReceiptError: Error { case unavailable }
 
-    // Launch Services may restart this app directly from System Settings without the original arguments.
+    // System Settings may open the replacement with its own launch arguments and location.
     static func recordCommunityStartup(_ marker: String, bundleURL: URL = Bundle.main.bundleURL) throws {
         guard marker == "Initializing" || marker == "Started",
               bundleURL.lastPathComponent == "Selective Remote.app"
         else { return }
 
-        let isTranslocated = bundleURL.path.contains("/AppTranslocation/")
-        guard !isTranslocated || marker == "Initializing" else { return }
-        let installedBundle = isTranslocated
-            ? URL(filePath: "/Applications/Selective Remote.app", directoryHint: .isDirectory)
-            : bundleURL
-        var installed = stat()
-        guard lstat(installedBundle.path, &installed) == 0,
-              installed.st_mode & mode_t(S_IFMT) == mode_t(S_IFDIR)
+        let running = bundleURL.standardizedFileURL
+        let destination = CommunityInstalledApplication.destination
+        if try recordCommunityStartup(marker, at: running) { return }
+
+        // Pick only our fixed installation destination. A matching pending update
+        // and the running code's identity are required for a launch from another URL.
+        guard running != destination,
+              !pendingUpdateDirectories(beside: destination).isEmpty,
+              let verified = CommunityInstalledApplication.verify(running: running)
         else { return }
-        let installedID = "\(installed.st_dev):\(installed.st_ino)"
-        let parent = installedBundle.deletingLastPathComponent()
-        guard let directories = try? FileManager.default.contentsOfDirectory(
-            at: parent, includingPropertiesForKeys: nil
-        ) else { return }
-        let pending = directories.filter { $0.lastPathComponent.hasPrefix(".selective-remote-update.") }
-        if isTranslocated, !pending.isEmpty {
-            // The copied code could still write to storage. Disallow rollback even though
-            // a translocated process cannot acknowledge startup at the installed path.
-            guard let runningRequirement = try? UpdatePublisherVerifier.communityRequirement(at: bundleURL),
-                  runningRequirement == (try? UpdatePublisherVerifier.communityRequirement(at: installedBundle))
-            else { return }
-        }
-        for directory in pending {
-            if try writeReceipt(marker, in: directory, installedID: installedID) { return }
-        }
+        _ = try recordCommunityStartup(marker, at: destination, verified: verified)
     }
 
-    private static func writeReceipt(_ marker: String, in directory: URL, installedID: String) throws -> Bool {
+    private static func pendingUpdateDirectories(beside bundle: URL) -> [URL] {
+        let parent = bundle.deletingLastPathComponent()
+        let directories = try? FileManager.default.contentsOfDirectory(at: parent, includingPropertiesForKeys: nil)
+        return (directories ?? []).filter { $0.lastPathComponent.hasPrefix(".selective-remote-update.") }
+    }
+
+    private static func recordCommunityStartup(
+        _ marker: String,
+        at installedBundle: URL,
+        verified: CommunityInstalledApplication? = nil
+    ) throws -> Bool {
+        var installed = stat()
+        guard lstat(installedBundle.path, &installed) == 0,
+              let identity = CommunityUpdateDirectoryIdentity(at: installedBundle, matching: installed),
+              verified?.stillIdentifies(installedBundle, matching: installed) != false
+        else { return false }
+        let confirmsInstall = marker == "Started" && installedBundle == CommunityInstalledApplication.destination
+        for directory in pendingUpdateDirectories(beside: installedBundle) {
+            if try writeReceipt(marker, in: directory, identity: identity, confirm: confirmsInstall ? {
+                guard let proof = verified ?? CommunityInstalledApplication.verify(running: installedBundle),
+                      proof.stillIdentifies(installedBundle, matching: installed)
+                else { throw StartupReceiptError.unavailable }
+                try proof.remember(in: .standard)
+            } : nil) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func writeReceipt(
+        _ marker: String,
+        in directory: URL,
+        identity: CommunityUpdateDirectoryIdentity,
+        confirm: (() throws -> Void)?
+    ) throws -> Bool {
         let work = open(directory.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)
         guard work >= 0 else { return false }
         defer { close(work) }
@@ -208,13 +243,16 @@ enum UpdateInstallationScript {
         var bytes = [UInt8](repeating: 0, count: 64)
         let count = bytes.withUnsafeMutableBytes { read(expected, $0.baseAddress, $0.count) }
         guard count > 0, count < bytes.count,
-              String(decoding: bytes.prefix(count), as: UTF8.self)
-                .trimmingCharacters(in: .newlines) == installedID
+              identity.matches(String(decoding: bytes.prefix(count), as: UTF8.self).trimmingCharacters(in: .newlines))
         else { return false }
 
+        var restoring = stat()
+        guard fstatat(work, "Restoring", &restoring, AT_SYMLINK_NOFOLLOW) == -1, errno == ENOENT
+        else { throw StartupReceiptError.unavailable }
         if marker == "Started", !validPrivateReceipt("Initializing", in: work) {
             throw StartupReceiptError.unavailable
         }
+        try confirm?()
         let receipt = openat(work, marker, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, mode_t(0o600))
         if receipt >= 0 {
             close(receipt)
@@ -251,6 +289,7 @@ RECOVERY_HELPER="${10}"
 PREVIOUS_REQUIREMENT="${11}"
 LANGUAGE="${12}"
 PREVIOUS_ID="${13}"
+RECOVERY_REQUIREMENT="${14:-}"
 
 WORK=""
 RECOVERY_LINK=""
@@ -288,7 +327,8 @@ trap cleanup EXIT
 
 reopen_previous_app() {
     if [ -n "$PRIVATE_IMAGE_DIRECTORY" ]; then
-        if [ "$(/usr/bin/stat -f '%d:%i' "$1" 2>/dev/null)" = "$PREVIOUS_ID" ] &&
+        if /usr/bin/codesign --verify --strict -R "$RECOVERY_REQUIREMENT" "$RECOVERY_HELPER" &&
+            [ "$("$RECOVERY_HELPER" identity "$1" 2>/dev/null)" = "$PREVIOUS_ID" ] &&
             /usr/bin/codesign --verify --deep --strict -R "$PREVIOUS_REQUIREMENT" "$1"; then
             /usr/bin/open "$1" --args \#(rollbackArgument) >/dev/null 2>&1 || true
         fi
@@ -337,18 +377,18 @@ fi
 if [ -n "$PRIVATE_IMAGE_DIRECTORY" ]; then
     /usr/bin/codesign --verify --deep --strict -R "$PREVIOUS_REQUIREMENT" "$ORIGIN" || rollback
     /usr/bin/ditto --extattr --qtn "$RECOVERY_HELPER" "$WORK/UpdateHandoff" || rollback
-    /usr/bin/codesign --verify --strict "$WORK/UpdateHandoff" || rollback
+    /usr/bin/codesign --verify --strict -R "$RECOVERY_REQUIREMENT" "$WORK/UpdateHandoff" || rollback
     HANDOFF="$WORK/UpdateHandoff"
     # Refuse the handoff if the copy lost its downloaded-app quarantine.
     /usr/bin/xattr -p com.apple.quarantine "$CANDIDATE" >/dev/null || rollback
     if /usr/bin/hdiutil detach "$MOUNT" >/dev/null 2>&1; then MOUNT=""; fi
 fi
 
-CANDIDATE_ID=$(/usr/bin/stat -f '%d:%i' "$CANDIDATE") || rollback
 if [ -n "$HANDOFF" ]; then
+    CANDIDATE_ID=$("$HANDOFF" identity "$CANDIDATE") || rollback
     printf '%s\n' "$CANDIDATE_ID" > "$WORK/Expected" || rollback
     RECOVERY_LINK="${DST%/*}/Selective Remote Update.command"
-    WORK_ID=$(/usr/bin/stat -f '%d:%i' "$WORK") || rollback
+    WORK_ID=$("$HANDOFF" identity "$WORK") || rollback
     /bin/cat > "$WORK/Recover.sh" <<'RECOVERY_DRIVER' || rollback
 #!/bin/sh
 set -eu
@@ -362,16 +402,19 @@ LANGUAGE="$6"
 INSTALLED_ID="$7"
 PREVIOUS_ID="$8"
 WORK_ID="$9"
+RECOVERY_REQUIREMENT="${10}"
 RECOVERY_LINK="${DST%/*}/Selective Remote Update.command"
 
 verify_work() {
     [ "${WORK%/*}" = "${DST%/*}" ] || return 1
     case "${WORK##*/}" in .selective-remote-update.*) ;; *) return 1 ;; esac
-    [ ! -L "$WORK" ] && [ "$(/usr/bin/stat -f '%d:%i' "$WORK" 2>/dev/null)" = "$WORK_ID" ]
+    [ ! -L "$WORK" ] && [ ! -L "$WORK/UpdateHandoff" ] &&
+        /usr/bin/codesign --verify --strict -R "$RECOVERY_REQUIREMENT" "$WORK/UpdateHandoff" &&
+        [ "$("$WORK/UpdateHandoff" identity "$WORK" 2>/dev/null)" = "$WORK_ID" ]
 }
 
 verify_previous() {
-    [ "$(/usr/bin/stat -f '%d:%i' "$ORIGIN" 2>/dev/null)" = "$PREVIOUS_ID" ] &&
+    [ "$("$WORK/UpdateHandoff" identity "$ORIGIN" 2>/dev/null)" = "$PREVIOUS_ID" ] &&
         /usr/bin/codesign --verify --deep --strict -R "$PREVIOUS_REQUIREMENT" "$ORIGIN"
 }
 
@@ -396,7 +439,7 @@ else
 fi
 if [ "$result" = "0" ]; then
     [ -f "$WORK/Started" ] && [ ! -L "$WORK/Started" ] &&
-        [ "$(/usr/bin/stat -f '%d:%i' "$DST" 2>/dev/null)" = "$INSTALLED_ID" ] &&
+        [ "$("$WORK/UpdateHandoff" identity "$DST" 2>/dev/null)" = "$INSTALLED_ID" ] &&
         /usr/bin/codesign --verify --deep --strict -R "$CANDIDATE_REQUIREMENT" "$DST" || exit 1
 elif [ "$result" = "20" ]; then
     verify_previous || exit 1
@@ -418,7 +461,7 @@ RECOVERY_DRIVER
         for value do printf " %q" "$value"; done
         printf "\n"
     ' recovery "$WORK/Recover.sh" "$DST" "$ORIGIN" "$WORK" "$PUBLISHER_REQUIREMENT" \
-        "$PREVIOUS_REQUIREMENT" "$LANGUAGE" "$CANDIDATE_ID" "$PREVIOUS_ID" "$WORK_ID" \
+        "$PREVIOUS_REQUIREMENT" "$LANGUAGE" "$CANDIDATE_ID" "$PREVIOUS_ID" "$WORK_ID" "$RECOVERY_REQUIREMENT" \
         > "$WORK/Resume.command" || rollback
     /bin/chmod 700 "$WORK/Resume.command" || rollback
     "$HANDOFF" link "$WORK/Resume.command" "$RECOVERY_LINK" || rollback
@@ -437,6 +480,7 @@ RECOVERY_DRIVER
     exit 0
 fi
 
+CANDIDATE_ID=$(/usr/bin/stat -f '%d:%i' "$CANDIDATE") || rollback
 [ ! -L "$DST" ] || rollback
 if [ "$ORIGIN" = "$DST" ]; then
     [ -d "$DST" ] || rollback

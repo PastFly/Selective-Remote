@@ -515,19 +515,21 @@ enum UpdateInstaller {
         _ mounted: MountedSelectiveRemoteUpdate,
         retention: UpdateDMGRetention
     ) throws {
-        let origin = Bundle.main.bundleURL.standardizedFileURL
+        let running = Bundle.main.bundleURL.standardizedFileURL
         let files = FileManager.default
         let isCommunity = mounted.privateImageDirectory != nil
+        let destination = isCommunity ? CommunityInstalledApplication.destination : running
         var scriptURL: URL?
         do {
-            guard origin.pathExtension.lowercased() == "app" else {
+            guard running.pathExtension.lowercased() == "app" else {
                 throw UpdateInstallerError.applicationMissing
             }
+            let confirmed = isCommunity && running != destination
+                ? CommunityInstalledApplication.confirmed(running: running) : nil
+            let origin = confirmed == nil ? running : destination
             if origin.path.contains("/AppTranslocation/") {
                 throw UpdateInstallerError.translocatedApplication
             }
-            let destination = isCommunity
-                ? URL(filePath: "/Applications/Selective Remote.app", directoryHint: .isDirectory) : origin
             let destinationInfo = try? destination.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
             if destinationInfo?.isSymbolicLink == true ||
                 (origin != destination && files.fileExists(atPath: destination.path)) {
@@ -542,16 +544,19 @@ enum UpdateInstaller {
             let recoveryHelper = origin.appending(path: "Contents/Helpers/SelectiveRemoteCommunityUpdate")
             var previousRequirement = ""
             var previousIdentity = ""
+            var recoveryRequirement = ""
             if isCommunity {
                 guard files.isExecutableFile(atPath: recoveryHelper.path) else {
                     throw UpdateInstallerError.installerLaunchFailed
                 }
-                previousRequirement = try UpdatePublisherVerifier.communityRequirement(at: origin)
+                previousRequirement = try confirmed?.requirement ?? UpdatePublisherVerifier.communityRequirement(at: origin)
+                recoveryRequirement = try UpdatePublisherVerifier.communityRequirement(at: recoveryHelper)
                 var info = stat()
                 guard lstat(origin.path, &info) == 0,
-                      info.st_mode & mode_t(S_IFMT) == mode_t(S_IFDIR)
+                      let identity = CommunityUpdateDirectoryIdentity(at: origin, matching: info),
+                      confirmed?.stillIdentifies(origin, matching: info) != false
                 else { throw UpdateInstallerError.installerLaunchFailed }
-                previousIdentity = "\(info.st_dev):\(info.st_ino)"
+                previousIdentity = identity.recordedValue
             }
 
             let launcher = files.temporaryDirectory.appendingPathComponent(
@@ -578,6 +583,7 @@ enum UpdateInstaller {
                 previousRequirement,
                 UpdateLocalization.usesEnglish ? "en" : "ru",
                 previousIdentity,
+                recoveryRequirement,
             ]
             process.standardOutput = FileHandle.nullDevice
             process.standardError = FileHandle.nullDevice

@@ -323,6 +323,7 @@ xcrun swiftc \
 xcrun swiftc -O -parse-as-library -target "$BUILD_ARCH-apple-macos14.0" "$ROOT/Native/SSHProxyCommand.swift" -framework Foundation -o "$SSH_PROXY_HELPER"
 xcrun swiftc -O -parse-as-library -target "$BUILD_ARCH-apple-macos14.0" \
     "$ROOT/Native/CommunityUpdateHandoff.swift" \
+    "$ROOT/Sources/SelectiveRemote/CommunityUpdateDirectoryIdentity.swift" \
     "$ROOT/Sources/SelectiveRemote/NativeStorageLease.swift" \
     -framework AppKit -o "$COMMUNITY_UPDATE_HELPER"
 
