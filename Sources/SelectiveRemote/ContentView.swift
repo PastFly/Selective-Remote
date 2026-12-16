@@ -825,7 +825,7 @@ struct ContentView: View {
                             UpdateLocalization.text(ru: "Обновления Selective Remote",
                                                     en: "Selective Remote Updates")
                         )
-                        .popover(isPresented: $model.showsUpdatePopover, arrowEdge: .top) {
+                        .popover(isPresented: $model.showsUpdatePopover, arrowEdge: .bottom) {
                             UpdateExperiencePopover(model: model)
                         }
                         .transition(.opacity.combined(with: .scale(scale: 0.96)))

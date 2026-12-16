@@ -248,6 +248,22 @@ struct UpdateExperiencePopover: View {
     @ObservedObject var model: AppModel
 
     var body: some View {
+        ViewThatFits(in: .vertical) {
+            panelContent
+            ScrollView {
+                panelContent
+            }
+        }
+        .frame(width: 430)
+        .onAppear {
+            model.markAvailableUpdateSeen()
+        }
+        .onDisappear {
+            model.dismissUpdateMessage()
+        }
+    }
+
+    private var panelContent: some View {
         VStack(alignment: .leading, spacing: 16) {
             if model.updateInstallationRolledBack {
                 Label(
@@ -402,13 +418,6 @@ struct UpdateExperiencePopover: View {
             }
         }
         .padding(18)
-        .frame(width: 430)
-        .onAppear {
-            model.markAvailableUpdateSeen()
-        }
-        .onDisappear {
-            model.dismissUpdateMessage()
-        }
     }
 
     private func updateHeader(version: String) -> some View {
