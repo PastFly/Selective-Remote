@@ -279,7 +279,8 @@ struct UpdateExperiencePopover: View {
 
                 VStack(alignment: .leading, spacing: 4) {
                     Toggle(
-                        "Автоматически загружать обновления",
+                        UpdateLocalization.text(ru: "Автоматически загружать обновления",
+                                                en: "Automatically download updates"),
                         isOn: $model.automaticallyDownloadUpdates
                     )
                     .disabled(model.isDownloadingUpdate || model.updateDownloadStage == .installing)
@@ -293,17 +294,17 @@ struct UpdateExperiencePopover: View {
 
                 HStack(spacing: 8) {
                     if model.availableUpdateManifest != nil {
-                        Button("Что нового") { model.openAvailableReleaseNotes() }
+                        Button(UpdateLocalization.text(ru: "Что нового", en: "What's New")) { model.openAvailableReleaseNotes() }
                     }
                     Spacer()
                     if model.downloadedUpdateDMGURL != nil {
-                        Button("Показать DMG") {
+                        Button(UpdateLocalization.text(ru: "Показать DMG", en: "Show DMG")) {
                             model.revealDownloadedUpdate()
                         }
                         .accessibilityIdentifier("update-reveal-image")
                         .disabled(model.updateDownloadStage == .installing)
                     } else if !model.isDownloadingUpdate {
-                        Button("Сохранить DMG…") {
+                        Button(UpdateLocalization.text(ru: "Сохранить DMG…", en: "Save DMG…")) {
                             model.downloadAvailableUpdateChoosingDestination()
                         }
                     }
@@ -369,7 +370,7 @@ struct UpdateExperiencePopover: View {
                 }
                 .buttonStyle(.borderedProminent)
             } else if model.isCheckingForUpdates {
-                ProgressView("Проверяем обновления…")
+                ProgressView(UpdateLocalization.text(ru: "Проверяем обновления…", en: "Checking for updates…"))
             } else {
                 VStack(alignment: .leading, spacing: 10) {
                     let checkNeedsAttention = model.updateCheckFailed || model.incompatibleUpdate != nil
@@ -385,11 +386,14 @@ struct UpdateExperiencePopover: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     HStack {
-                        Button("Что нового") {
+                        Button(UpdateLocalization.text(ru: "Что нового", en: "What's New")) {
                             model.openInstalledReleaseNotes()
                         }
                         Spacer()
-                        Button("Проверить сейчас", systemImage: "arrow.clockwise") {
+                        Button(
+                            UpdateLocalization.text(ru: "Проверить сейчас", en: "Check Now"),
+                            systemImage: "arrow.clockwise"
+                        ) {
                             model.checkForUpdates()
                         }
                         .disabled(model.isCheckingForUpdates)

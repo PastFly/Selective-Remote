@@ -177,7 +177,7 @@ struct UpdateExperienceTests {
         #expect(model.contains("destinationURL != nil"))
         #expect(installer.contains("destinationURL requestedDestinationURL: URL? = nil"))
         #expect(installer.contains("requestedDestinationURL.standardizedFileURL"))
-        #expect(view.contains("Button(\"Сохранить DMG…\")"))
+        #expect(view.contains("Button(UpdateLocalization.text(ru: \"Сохранить DMG…\", en: \"Save DMG…\"))"))
         #expect(view.contains("Пользовательский каталог · DMG сохраняется после установки"))
         #expect(view.contains("Место автоматической загрузки"))
         #expect(view.contains("Использовать системный каталог"))

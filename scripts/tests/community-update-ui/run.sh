@@ -36,7 +36,7 @@ lines = [
     "let expectedBuild = " + json.dumps(build, ensure_ascii=False),
     "let candidateBuild = " + json.dumps(candidate_build, ensure_ascii=False),
     "let candidateVersion = " + json.dumps(version, ensure_ascii=False),
-    "let expectedInstallLabel = " + json.dumps("Установить" if language == "russian" else "Install", ensure_ascii=False),
+    "let fixtureLanguage = " + json.dumps(language, ensure_ascii=False),
 ]
 Path("Inputs.swift").write_text("\n".join(lines) + "\n")
 PY

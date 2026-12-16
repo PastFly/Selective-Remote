@@ -76,7 +76,18 @@ final class CommunityInstallSmoke: XCTestCase {
         XCTAssertTrue(indicator.isHittable, "Sidebar update indicator was not interactable")
         indicator.click()
 
-        let install = app.buttons.matching(NSPredicate(format: "label == %@", expectedInstallLabel)).firstMatch
+        let usesRussian = fixtureLanguage == "russian"
+        let notes = app.buttons[usesRussian ? "Что нового" : "What's New"]
+        XCTAssertTrue(notes.waitForExistence(timeout: 12), "The sidebar release notes did not use the selected language")
+        let image = app.buttons["update-reveal-image"]
+        XCTAssertTrue(image.exists, "The sidebar did not offer to show the verified disk image")
+        XCTAssertEqual(image.label, usesRussian ? "Показать DMG" : "Show DMG")
+        let toggleLabel = usesRussian ? "Автоматически загружать обновления" : "Automatically download updates"
+        let autoDownload = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label == %@", toggleLabel)).firstMatch
+        XCTAssertTrue(autoDownload.exists, "The sidebar automatic download control did not use the selected language")
+
+        let install = app.buttons[usesRussian ? "Установить" : "Install"]
         XCTAssertTrue(install.waitForExistence(timeout: 12), "Install control was not on the sidebar update surface")
         XCTAssertTrue(install.isHittable, "Install control was not interactable")
         install.click()
