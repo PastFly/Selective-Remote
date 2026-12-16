@@ -1,8 +1,6 @@
-name: Test DMG
+name: Package Community 0.32.15
 
 on:
-  pull_request:
-    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -21,9 +19,23 @@ jobs:
       DEVELOPER_DIR: /Applications/Xcode_16.2.app/Contents/Developer
       SELECTIVEREMOTE_UPDATE_FEED_URL: https://raw.githubusercontent.com/PastFly/Selective-Remote/main/Resources/updates.json
       SELECTIVEREMOTE_RELEASE_MODE: community
+      SELECTIVEREMOTE_COMMUNITY_UPDATE_PUBLIC_KEY: "9VQsFoounkFhP/xnBXDCtxtzwyRNR7LP7GrdXkybsKQ="
+      SELECTIVEREMOTE_COMMUNITY_UPDATE_FEED_URL: https://raw.githubusercontent.com/PastFly/Selective-Remote/community-updates/stable.json
+      SELECTIVEREMOTE_COMMUNITY_PRERELEASE_UPDATE_FEED_URL: https://raw.githubusercontent.com/PastFly/Selective-Remote/community-updates/prerelease.json
+      SELECTIVEREMOTE_COMMUNITY_UPDATE_STORAGE_EPOCH: "1"
     steps:
       - name: Checkout
         uses: actions/checkout@v6
+        with:
+          ref: 2a116d141b36ee8ab4dbedce72fdd1bcaa2b9e32
+          persist-credentials: false
+
+      - name: Verify source revision and target platform
+        run: |
+          test "$(git rev-parse HEAD)" = 2a116d141b36ee8ab4dbedce72fdd1bcaa2b9e32
+          test "$(git rev-parse 'HEAD^{tree}')" = ca40d6135a9bc13083372a5f8f90f13ff9635895
+          test "$(uname -m)" = arm64
+          test "$(sw_vers -productVersion | cut -d. -f1)" = 15
 
       - name: Select Swift 6 toolchain
         run: |
@@ -42,13 +54,38 @@ jobs:
       - name: Test packaged managed Jump Host transport
         run: python3 Tests/SSHPasswordE2E/run_managed_transport.py "dist/Selective Remote.app/Contents/Helpers/SelectiveRemoteSSHProxy"
 
-      - name: Upload test DMG
+      - name: Verify the distribution app and record provenance
+        shell: bash
+        run: |
+          app='dist/Selective Remote.app'
+          plist="$app/Contents/Info.plist"
+          /usr/bin/codesign --verify --deep --strict "$app"
+          test "$(/usr/bin/plutil -extract CFBundleIdentifier raw "$plist")" = local.selectiveremote
+          test "$(/usr/bin/plutil -extract CFBundleShortVersionString raw "$plist")" = 0.32.15
+          test "$(/usr/bin/plutil -extract CFBundleVersion raw "$plist")" = 178
+          test "$(/usr/bin/plutil -extract LSMinimumSystemVersion raw "$plist")" = 15.0
+          test "$(/usr/bin/plutil -extract SelectiveRemoteCommunityUpdatePublicKey raw "$plist")" = "$SELECTIVEREMOTE_COMMUNITY_UPDATE_PUBLIC_KEY"
+          test "$(/usr/bin/plutil -extract SelectiveRemoteCommunityUpdateFeedURL raw "$plist")" = "$SELECTIVEREMOTE_COMMUNITY_UPDATE_FEED_URL"
+          test "$(/usr/bin/plutil -extract SelectiveRemoteCommunityPrereleaseUpdateFeedURL raw "$plist")" = "$SELECTIVEREMOTE_COMMUNITY_PRERELEASE_UPDATE_FEED_URL"
+          test "$(/usr/bin/plutil -extract SelectiveRemoteCommunityUpdateStorageEpoch raw -expect integer "$plist")" = "$SELECTIVEREMOTE_COMMUNITY_UPDATE_STORAGE_EPOCH"
+          test "$(/usr/bin/lipo -archs "$app/Contents/MacOS/SelectiveRemote")" = arm64
+          {
+            git show -s --format='source_commit=%H%nsource_tree=%T'
+            sw_vers
+            xcodebuild -version
+            brew list --versions freerdp sdl3
+          } > dist/community-provenance.txt
+          cd dist
+          /usr/bin/shasum -a 256 -c SelectiveRemote-0.32.15-arm64.dmg.sha256
+
+      - name: Upload the verified Community DMG
         uses: actions/upload-artifact@v4
         with:
-          name: SelectiveRemote-test-${{ github.event.pull_request.number || github.run_number }}-arm64
+          name: SelectiveRemote-community-0.32.15-arm64
           path: |
             dist/*.dmg
             dist/*.dmg.sha256
+            dist/community-provenance.txt
           if-no-files-found: error
           retention-days: 7
 
@@ -64,10 +101,11 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
+          ref: 2a116d141b36ee8ab4dbedce72fdd1bcaa2b9e32
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
-          name: SelectiveRemote-test-${{ github.event.pull_request.number || github.run_number }}-arm64
+          name: SelectiveRemote-community-0.32.15-arm64
           path: downloaded-dmg
       - name: Launch the verified DMG in an offline test session
         run: python3 scripts/tests/community_install_smoke.py downloaded-dmg ${{ matrix.scenario }}
