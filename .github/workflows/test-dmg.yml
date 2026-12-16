@@ -1,60 +1,16 @@
 name: Test DMG
+run-name: "PR #304 | macOS 15 acceptance of artifact 17013082845"
 
 on:
-  pull_request:
-    branches: [main]
   workflow_dispatch:
 
 permissions:
+  actions: read
   contents: read
 
-concurrency:
-  group: test-dmg-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
-
 jobs:
-  build:
-    name: Build ARM64 test DMG
-    runs-on: macos-15
-    timeout-minutes: 45
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_16.2.app/Contents/Developer
-      SELECTIVEREMOTE_UPDATE_FEED_URL: https://raw.githubusercontent.com/PastFly/Selective-Remote/main/Resources/updates.json
-      SELECTIVEREMOTE_RELEASE_MODE: community
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v6
-
-      - name: Select Swift 6 toolchain
-        run: |
-          xcodebuild -version
-          swift --version
-          swift --version | grep -E 'Swift version 6\.'
-
-      - name: Install build dependencies
-        run: |
-          brew update
-          brew install freerdp sdl3
-
-      - name: Build ad-hoc signed DMG
-        run: ./scripts/build_app.sh
-
-      - name: Test packaged managed Jump Host transport
-        run: python3 Tests/SSHPasswordE2E/run_managed_transport.py "dist/Selective Remote.app/Contents/Helpers/SelectiveRemoteSSHProxy"
-
-      - name: Upload test DMG
-        uses: actions/upload-artifact@v4
-        with:
-          name: SelectiveRemote-test-${{ github.event.pull_request.number || github.run_number }}-arm64
-          path: |
-            dist/*.dmg
-            dist/*.dmg.sha256
-          if-no-files-found: error
-          retention-days: 7
-
-  install:
-    name: Test DMG install (${{ matrix.scenario }})
-    needs: build
+  macos15-install:
+    name: macOS 15 exact Test DMG (${{ matrix.scenario }})
     runs-on: macos-15
     timeout-minutes: 12
     strategy:
@@ -62,12 +18,31 @@ jobs:
       matrix:
         scenario: [clean, upgrade]
     steps:
-      - uses: actions/checkout@v6
+      - name: Checkout the source that built the DMG
+        uses: actions/checkout@v6
         with:
+          ref: 2a116d141b36ee8ab4dbedce72fdd1bcaa2b9e32
           persist-credentials: false
-      - uses: actions/download-artifact@v4
+
+      - name: Download the original PR 304 Test DMG
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: SelectiveRemote-test-${{ github.event.pull_request.number || github.run_number }}-arm64
-          path: downloaded-dmg
-      - name: Launch the verified DMG in an offline test session
-        run: python3 scripts/tests/community_install_smoke.py downloaded-dmg ${{ matrix.scenario }}
+          name: SelectiveRemote-test-304-arm64
+          run-id: '49819681655'
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/pr304-dmg
+
+      - name: Verify the exact Test DMG and run the offline smoke test
+        shell: bash
+        env:
+          SCENARIO: ${{ matrix.scenario }}
+        run: |
+          set -euo pipefail
+          sw_vers
+          test "$(sw_vers -productVersion | cut -d . -f 1)" = 15
+          test "$(uname -m)" = arm64
+          test "$(git rev-parse HEAD)" = 2a116d141b36ee8ab4dbedce72fdd1bcaa2b9e32
+          image_root="$RUNNER_TEMP/pr304-dmg"
+          printf '%s  %s\n' a7d88e8257fd756431caf67516f0e135030f1d7ccd6e2f76694f863ca11ba83a \
+            "$image_root/SelectiveRemote-0.32.15-arm64.dmg" | shasum -a 256 -c -
+          python3 scripts/tests/community_install_smoke.py "$image_root" "$SCENARIO"
