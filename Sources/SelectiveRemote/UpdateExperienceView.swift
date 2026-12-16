@@ -196,6 +196,12 @@ private struct UpdateSettingsView: View {
                 systemImage: "info.circle"
             )
             .foregroundStyle(.secondary)
+        } else if model.updateInstallationRolledBack {
+            Label(
+                UpdateLocalization.text(ru: "Восстановлена предыдущая версия", en: "Previous version restored"),
+                systemImage: "exclamationmark.circle"
+            )
+            .foregroundStyle(.secondary)
         } else if model.lastSuccessfulUpdateCheckDate == nil {
             Text(UpdateLocalization.key("updates.last_check.never"))
                 .foregroundStyle(.secondary)
@@ -366,14 +372,15 @@ struct UpdateExperiencePopover: View {
                 ProgressView("Проверяем обновления…")
             } else {
                 VStack(alignment: .leading, spacing: 10) {
-                    Label(
-                        model.updateMessage ?? UpdateLocalization.text(ru: "Новых обновлений нет",
-                                                                        en: "You're up to date"),
-                        systemImage: model.updateCheckFailed || model.incompatibleUpdate != nil
-                            ? "exclamationmark.circle" : "checkmark.circle.fill"
-                    )
-                    .foregroundStyle(model.updateCheckFailed || model.incompatibleUpdate != nil
-                        ? Color.secondary : Color.green)
+                    let checkNeedsAttention = model.updateCheckFailed || model.incompatibleUpdate != nil
+                    if !model.updateInstallationRolledBack || checkNeedsAttention {
+                        Label(
+                            model.updateMessage ?? UpdateLocalization.text(ru: "Новых обновлений нет",
+                                                                            en: "You're up to date"),
+                            systemImage: checkNeedsAttention ? "exclamationmark.circle" : "checkmark.circle.fill"
+                        )
+                        .foregroundStyle(checkNeedsAttention ? Color.secondary : Color.green)
+                    }
                     Text(lastCheckText)
                         .font(.caption)
                         .foregroundStyle(.secondary)
