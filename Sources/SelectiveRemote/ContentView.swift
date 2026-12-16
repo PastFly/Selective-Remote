@@ -151,6 +151,7 @@ struct ContentView: View {
     @State private var showsNotifications = false
     @State private var notificationAccountEndpoint: String?
     @State private var notificationAccountID: UUID?
+    @State private var pairedDeviceProofsInFlight: Set<UUID> = []
     @State private var profileToShare: CloudProfileShareSelection?
     @State private var personalHostPendingDeletion: ConnectionProfile?
     @State private var showsPersonalFolderCreator = false
@@ -2655,8 +2656,11 @@ struct ContentView: View {
                   let ownID, let offered = signed.first(where: {
                       $0.deviceID == ownID && $0.keyVersion == 1
                           && $0.status == "challenged" && $0.challengeState == "offered"
-                  })
+                  }),
+                  let challengeID = offered.challengeID,
+                  self.pairedDeviceProofsInFlight.insert(challengeID).inserted
             else { return }
+            defer { self.pairedDeviceProofsInFlight.remove(challengeID) }
             let trust = SelectiveRemoteCloudDeviceTrustCoordinator(endpoint: endpoint,
                 client: cloudClient, accountID: user.id, deviceID: ownID)
             // A locally paired Mac can prove possession of its own key in the background.
