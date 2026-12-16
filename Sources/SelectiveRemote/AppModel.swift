@@ -403,16 +403,19 @@ final class AppModel: NSObject, ObservableObject {
         availableUpdateManifest?.downloadURL ?? availableGitHubRelease?.download?.url
     }
     @Published private(set) var isDownloadingUpdate = false
-    @Published private(set) var updateDownloadProgress = 0.0
+    @Published private(set) var updateDownloadProgress: UpdateDownloadProgress?
     @Published private(set) var updateDownloadStage: UpdateDownloadStage = .idle
     private enum UpdateInstallRequest { case user, automatic }
     @Published private var updateInstallRequest: UpdateInstallRequest?
     var isUpdateInstallationQueued: Bool { updateInstallRequest != nil }
+    var updateDownloadProgressDetail: String? {
+        updateDownloadProgress?.detail(locale: UpdateLocalization.locale)
+    }
     var updateOperationDescription: String? {
         switch updateDownloadStage {
         case .downloading:
-            let percent = Int(updateDownloadProgress * 100)
-            return UpdateLocalization.text(ru: "Загрузка DMG… \(percent)%", en: "Downloading DMG… \(percent)%")
+            let title = UpdateLocalization.text(ru: "Загрузка DMG…", en: "Downloading DMG…")
+            return updateDownloadProgressDetail.map { "\(title) \($0)" } ?? title
         case .verifying:
             return UpdateLocalization.text(ru: "Проверка DMG…", en: "Verifying DMG…")
         case .installing:
@@ -5331,7 +5334,7 @@ final class AppModel: NSObject, ObservableObject {
         downloadedUpdateDMGURL = nil
         downloadedUpdateUsesCustomDestination = false
         updateInstallError = nil
-        updateDownloadProgress = 0
+        updateDownloadProgress = nil
         updateDownloadStage = .idle
     }
 
@@ -5487,7 +5490,7 @@ final class AppModel: NSObject, ObservableObject {
         let publishedByteCount = availableCommunityUpdate?.byteCount
         let generation = updateChannelGeneration
         isDownloadingUpdate = true
-        updateDownloadProgress = 0
+        updateDownloadProgress = nil
         updateDownloadStage = .downloading
         updateInstallError = nil
         updateDownloadTask = Task { @MainActor [weak self] in
@@ -5506,7 +5509,8 @@ final class AppModel: NSObject, ObservableObject {
                     publishedSHA256: publishedSHA256,
                     publishedByteCount: publishedByteCount,
                     progress: { [weak self] value in
-                        guard let self, self.updateChannelGeneration == generation else { return }
+                        guard let self, self.updateChannelGeneration == generation,
+                              self.updateDownloadProgress != value else { return }
                         self.updateDownloadProgress = value
                     },
                     stage: { [weak self] stage in

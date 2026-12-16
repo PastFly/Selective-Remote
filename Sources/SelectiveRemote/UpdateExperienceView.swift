@@ -486,7 +486,7 @@ struct UpdateExperiencePopover: View {
             updateStep(
                 title: UpdateLocalization.text(ru: "Загрузка", en: "Download"),
                 detail: model.updateDownloadStage == .downloading
-                    ? "\(Int(model.updateDownloadProgress * 100))%"
+                    ? model.updateDownloadProgressDetail
                     : nil,
                 state: downloadStepState
             )
@@ -513,7 +513,8 @@ struct UpdateExperiencePopover: View {
             }
 
             if model.updateDownloadStage == .downloading {
-                ProgressView(value: model.updateDownloadProgress)
+                ProgressView(value: model.updateDownloadProgress?.fractionCompleted)
+                    .progressViewStyle(.linear)
                     .padding(.top, 2)
             }
         }

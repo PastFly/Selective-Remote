@@ -13,6 +13,41 @@ struct UpdateExperienceTests {
         return try String(contentsOf: root.appendingPathComponent(relativePath), encoding: .utf8)
     }
 
+    @Test func downloadProgressUsesTheResponseSizeWhenThereIsNoPublishedSize() {
+        let progress = UpdateDownloadProgress(
+            receivedBytes: 2_621_440, responseByteCount: 3_145_728, publishedByteCount: nil
+        )
+        #expect(progress.detail(locale: Locale(identifier: "en_US")) == "83%")
+    }
+
+    @Test func downloadProgressUsesTheSignedSizeForAResponseWithoutContentLength() {
+        let progress = UpdateDownloadProgress(
+            receivedBytes: 750_000, responseByteCount: NSURLSessionTransferSizeUnknown, publishedByteCount: 3_000_000
+        )
+        #expect(progress.fractionCompleted == 0.25)
+        #expect(progress.detail(locale: Locale(identifier: "ru_RU")) == "25%")
+    }
+
+    @Test func downloadProgressShowsBytesWhenThereIsNoTotalAndAvoidsFalseZero() {
+        let unknownTotal = UpdateDownloadProgress(
+            receivedBytes: 2_000_000, responseByteCount: NSURLSessionTransferSizeUnknown, publishedByteCount: nil
+        )
+        #expect(unknownTotal.fractionCompleted == nil)
+        #expect(unknownTotal.detail(locale: Locale(identifier: "en_US"))?.contains("MB") == true)
+        #expect(unknownTotal.detail(locale: Locale(identifier: "ru_RU"))?.contains("МБ") == true)
+
+        let early = UpdateDownloadProgress(
+            receivedBytes: 65_536, responseByteCount: 45_000_000, publishedByteCount: nil
+        )
+        #expect(early.detail(locale: Locale(identifier: "en_US")) == "<1%")
+
+        let waiting = UpdateDownloadProgress(
+            receivedBytes: 0, responseByteCount: 45_000_000, publishedByteCount: nil
+        )
+        #expect(waiting.fractionCompleted == nil)
+        #expect(waiting.detail(locale: Locale(identifier: "en_US")) == nil)
+    }
+
     @Test @MainActor func settingsCloseGuardRestoresOnlyItsOwnChanges() throws {
         _ = NSApplication.shared
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 100),

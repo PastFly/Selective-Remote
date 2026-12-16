@@ -89,6 +89,27 @@ enum UpdateDownloadStage: Equatable, Sendable {
     case installing
 }
 
+struct UpdateDownloadProgress: Equatable, Sendable {
+    let receivedBytes: Int64
+    let responseByteCount: Int64
+    let publishedByteCount: Int64?
+
+    var fractionCompleted: Double? {
+        let totalBytes = publishedByteCount ?? responseByteCount
+        guard receivedBytes > 0, totalBytes > 0 else { return nil }
+        return min(1, Double(receivedBytes) / Double(totalBytes))
+    }
+
+    func detail(locale: Locale) -> String? {
+        guard receivedBytes > 0 else { return nil }
+        if let fractionCompleted {
+            let percent = Int(fractionCompleted * 100)
+            return percent == 0 ? "<1%" : "\(percent)%"
+        }
+        return receivedBytes.formatted(.byteCount(style: .file).locale(locale))
+    }
+}
+
 enum UpdateDMGRetention: Equatable, Sendable {
     case removeAfterInstallation
     case keepAfterInstallation
@@ -196,15 +217,16 @@ private final class UpdateDownloadOperation: @unchecked Sendable {
         self.expectedByteCount = expectedByteCount
     }
 
-    var fractionCompleted: Double {
+    var progress: UpdateDownloadProgress? {
         lock.lock()
         defer { lock.unlock() }
-        if finished { return 1 }
-        guard let task else { return 0 }
-        if let expectedByteCount, expectedByteCount > 0 {
-            return min(1, Double(task.countOfBytesReceived) / Double(expectedByteCount))
-        }
-        return task.progress.fractionCompleted
+        guard let task else { return nil }
+        // The task's Progress can stay at zero while the byte counters advance.
+        return UpdateDownloadProgress(
+            receivedBytes: task.countOfBytesReceived,
+            responseByteCount: task.countOfBytesExpectedToReceive,
+            publishedByteCount: expectedByteCount
+        )
     }
 
     var isFinished: Bool {
@@ -305,7 +327,7 @@ enum UpdateInstaller {
         destinationURL requestedDestinationURL: URL? = nil,
         publishedSHA256: String? = nil,
         publishedByteCount: Int64? = nil,
-        progress: @escaping @MainActor (Double) -> Void,
+        progress: @escaping @MainActor (UpdateDownloadProgress) -> Void,
         stage: @escaping @MainActor (UpdateDownloadStage) -> Void
     ) async throws -> URL {
         guard sourceURL.scheme?.lowercased() == "https",
@@ -334,7 +356,6 @@ enum UpdateInstaller {
             try Task.checkCancellation()
             if cachedChecksum == publishedSHA256 {
                 try markWebDownload(destinationURL, sourceURL: sourceURL)
-                progress(1)
                 return destinationURL
             }
         }
@@ -355,7 +376,9 @@ enum UpdateInstaller {
         let progressTask = Task { @MainActor in
             while !Task.isCancelled && !operation.isFinished {
                 operation.cancelIfOversized()
-                progress(min(max(operation.fractionCompleted, 0), 0.98))
+                if let currentProgress = operation.progress {
+                    progress(currentProgress)
+                }
                 try? await Task.sleep(for: .milliseconds(150))
             }
         }
@@ -363,7 +386,6 @@ enum UpdateInstaller {
 
         let downloadedURL = try await operation.start()
         try Task.checkCancellation()
-        progress(0.985)
         stage(.verifying)
         try await validatePublishedChecksum(for: downloadedURL, sourceURL: sourceURL, publishedSHA256: publishedSHA256)
         try Task.checkCancellation()
@@ -379,7 +401,6 @@ enum UpdateInstaller {
         } else {
             try files.moveItem(at: downloadedURL, to: destinationURL)
         }
-        progress(1)
         return destinationURL
     }
 
