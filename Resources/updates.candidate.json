@@ -1,8 +1,9 @@
 {
-  "version": "0.32.14",
-  "build": 177,
-  "downloadURL": "https://github.com/PastFly/Selective-Remote/releases/download/v0.32.14/SelectiveRemote-0.32.14-arm64.dmg",
-  "releaseNotesURL": "https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.14",
+  "version": "0.32.15",
+  "releaseVersion": "0.32.15",
+  "build": 178,
+  "downloadURL": "https://github.com/PastFly/Selective-Remote/releases/download/v0.32.15/SelectiveRemote-0.32.15-arm64.dmg",
+  "releaseNotesURL": "https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.15",
   "releaseNotesHistoryURL": "https://raw.githubusercontent.com/PastFly/Selective-Remote/main/CHANGELOG.md",
   "releaseNotesHistoryENURL": "https://raw.githubusercontent.com/PastFly/Selective-Remote/main/CHANGELOG_EN.md",
   "minimumMacOS": "15.0"

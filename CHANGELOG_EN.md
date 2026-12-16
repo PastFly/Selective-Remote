@@ -1,3 +1,10 @@
+## 0.32.15
+
+- From Community 0.32.13 and 0.32.14, install the verified DMG in Finder. Starting with this version, select **Install Update** in Community after the app verifies the downloaded image.
+- Download progress appears in the sidebar. If the new version cannot start, the app restores the previous build and shows which version was restored.
+- Notification Center groups repeated device approval requests. Sync status stays visible while a notification is dismissed.
+- Removed a redundant Keychain read when checking for a saved Cloud session.
+
 ## 0.32.14
 
 - RDP display measurement runs in hidden windows. This prevents apps that quit other apps on window close from ending the connection during startup.

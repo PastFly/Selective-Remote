@@ -57,6 +57,39 @@ struct CloudSecureEnvelopeStoreTests {
         #expect(try store.token(for: endpoint) == nil)
     }
 
+    @Test("Checking for a legacy session reads the Cloud envelope once")
+    func missingSessionUsesOneEnvelopeRead() throws {
+        let memory = EnvelopeUpdateMemory()
+        let store = SelectiveRemoteCloudKeychainTokenStore(
+            envelopeStore: memory.store(),
+            legacyReader: { _ in nil },
+            legacyRemover: { _ in }
+        )
+
+        #expect(try store.token(for: endpoint) == nil)
+        #expect(memory.reads == 1)
+        #expect(memory.writes == 0)
+        #expect(memory.deletes == 0)
+    }
+
+    @Test("A legacy session migrates with one envelope read")
+    func legacySessionMigratesWithOneEnvelopeRead() throws {
+        let legacy = String(repeating: "o", count: 43)
+        let keys = ["test-device": Data([1, 2, 3])]
+        let memory = EnvelopeUpdateMemory(.init(teamDevicePrivateKeys: keys))
+        let store = SelectiveRemoteCloudKeychainTokenStore(
+            envelopeStore: memory.store(),
+            legacyReader: { _ in legacy },
+            legacyRemover: { _ in }
+        )
+
+        #expect(try store.token(for: endpoint) == legacy)
+        #expect(memory.reads == 1)
+        #expect(memory.writes == 1)
+        #expect(memory.value?.sessionToken == legacy)
+        #expect(memory.value?.teamDevicePrivateKeys == keys)
+    }
+
     @Test("Missing fallback data neither creates nor deletes an envelope")
     func missingFallbackDoesNotPersist() throws {
         let memory = EnvelopeUpdateMemory()
