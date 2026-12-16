@@ -76,12 +76,12 @@ final class MacNotificationCenter: ObservableObject {
         refreshItems()
     }
 
-    func reconcileDevices(_ pending: [UUID], at: Date = .now) {
+    func reconcileDevices(_ pending: [UUID], complete: Bool = true, at: Date = .now) {
         guard let account else { return }
         account.reconcile(group: .devices, observations: pending.prefix(1_000).map {
             .init(kind: .deviceApproval, scopeID: account.recipient.uuidString,
                   sourceID: $0.uuidString)
-        }, complete: true, at: at)
+        }, complete: complete, at: at)
         persistAccount()
         refreshItems()
     }

@@ -2641,32 +2641,40 @@ struct ContentView: View {
                 (id: $0.id, teamID: $0.teamID)
             })
         }
-        if let devices = try? await cloudClient.pendingDeviceIDs(endpoint: endpoint),
-           cloudEndpoint == sourceEndpoint, cloudSessionAvailable,
-           notificationAccountID == user.id,
-           notificationCenter.currentAccountID == user.id,
-           notificationCenter.sessionRevision == accountRevision {
-            if let signed = try? await cloudClient.deviceTrustRequests(endpoint: endpoint),
-               cloudEndpoint == sourceEndpoint, cloudSessionAvailable,
-               notificationCenter.sessionRevision == accountRevision {
-                let secured = Set(signed.map(\.deviceID))
-                let ownID = UUID(uuidString: cloudDeviceID)
-                let actionable = signed.filter { $0.deviceID != ownID
-                    && ["pending", "challenged", "answered"].contains($0.status) }
-                notificationCenter.reconcileDevices(
-                    actionable.map(\.requestID) + devices.filter { $0 != ownID && !secured.contains($0) })
-                if !Task.isCancelled, let ownID, let offered = signed.first(where: {
-                    $0.deviceID == ownID && $0.keyVersion == 1
-                        && $0.status == "challenged" && $0.challengeState == "offered"
-                }) {
-                    let trust = SelectiveRemoteCloudDeviceTrustCoordinator(endpoint: endpoint,
-                        client: cloudClient, accountID: user.id, deviceID: ownID)
-                    // A locally paired Mac can prove possession of its own key in the background.
-                    // Only the custodian can sign a new device into the directory.
-                    try? await trust.answerPairedDeviceChallenge(offered)
-                }
-            }
+        async let legacyDevices = try? await cloudClient.pendingDeviceIDs(endpoint: endpoint)
+        guard let signed = try? await cloudClient.deviceTrustRequests(endpoint: endpoint),
+              !Task.isCancelled, cloudEndpoint == sourceEndpoint, cloudSessionAvailable,
+              notificationAccountID == user.id,
+              notificationCenter.currentAccountID == user.id,
+              notificationCenter.sessionRevision == accountRevision
+        else { return }
+
+        let ownID = UUID(uuidString: cloudDeviceID)
+        if let ownID, let offered = signed.first(where: {
+            $0.deviceID == ownID && $0.keyVersion == 1
+                && $0.status == "challenged" && $0.challengeState == "offered"
+        }) {
+            let trust = SelectiveRemoteCloudDeviceTrustCoordinator(endpoint: endpoint,
+                client: cloudClient, accountID: user.id, deviceID: ownID)
+            // A locally paired Mac can prove possession of its own key in the background.
+            // Only the custodian can sign a new device into the directory.
+            try? await trust.answerPairedDeviceChallenge(offered)
         }
+
+        let devices = await legacyDevices
+        guard !Task.isCancelled, cloudEndpoint == sourceEndpoint, cloudSessionAvailable,
+              notificationCenter.sessionRevision == accountRevision,
+              UUID(uuidString: cloudDeviceID) == ownID
+        else { return }
+
+        let secured = Set(signed.map(\.deviceID))
+        let actionable = signed.filter {
+            $0.deviceID != ownID && ["pending", "challenged", "answered"].contains($0.status)
+        }
+        notificationCenter.reconcileDevices(
+            actionable.map(\.requestID) + (devices ?? []).filter { $0 != ownID && !secured.contains($0) },
+            complete: devices != nil
+        )
     }
 
     private func openCloudDevices() {

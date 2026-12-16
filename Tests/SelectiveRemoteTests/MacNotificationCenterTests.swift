@@ -88,9 +88,13 @@ struct MacNotificationCenterTests {
         #expect(reloaded.unreadCount == 0)
 
         let newRequest = UUID()
-        reloaded.reconcileDevices([profile, accountB, newRequest], at: at.addingTimeInterval(3))
+        reloaded.reconcileDevices([newRequest], complete: false, at: at.addingTimeInterval(3))
         #expect(reloaded.items.map(\.sourceID) == [newRequest.uuidString])
         #expect(reloaded.attentionCount == 1)
+
+        reloaded.reconcileDevices([profile, accountB, newRequest], at: at.addingTimeInterval(4))
+        #expect(reloaded.items.map(\.sourceID) == [newRequest.uuidString])
+        #expect(reloaded.unreadCount == 1)
     }
 
     @Test("Read state survives local persistence without storing host details")
