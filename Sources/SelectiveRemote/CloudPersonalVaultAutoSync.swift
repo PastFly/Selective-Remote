@@ -507,8 +507,8 @@ actor SelectiveRemotePersonalVaultAutoSync {
         legacyAppliedRevision: Int? = nil,
         onFailure: (@Sendable (SyncIssue) async -> Void)? = nil
     ) -> Task<Void, Never> {
-        guard (try? client.checkScheduledPersonalVaultDevice(
-            endpoint: endpoint, epoch: expectedSessionEpoch, deviceID: deviceID
+        guard (try? client.personalVaultSessionBinding(
+            endpoint: endpoint, deviceID: deviceID, expectedEpoch: expectedSessionEpoch
         )) != nil else {
             return Task { }
         }
@@ -572,12 +572,13 @@ actor SelectiveRemotePersonalVaultAutoSync {
         let sessionEpoch = SelectiveRemotePublicationLifecycle.epoch(endpoint: endpoint)
         let session: SelectiveRemoteCloudSessionBinding
         do {
-            session = try await client.sessionBinding(endpoint: endpoint, expectedEpoch: sessionEpoch)
+            session = try client.personalVaultSessionBinding(
+                endpoint: endpoint, deviceID: deviceID, expectedEpoch: sessionEpoch
+            )
         } catch SelectiveRemoteCloudError.authenticationRequired {
             return sessionEpoch == SelectiveRemotePublicationLifecycle.epoch(endpoint: endpoint)
                 ? .signedOut : .unavailable
         }
-        try await client.checkPersonalVaultSession(session, deviceID: deviceID)
         guard let material = try keyStore.material(endpoint: endpoint, deviceID: deviceID)
         else { return .setupRequired }
         if !material.allowsUpload, !compareInitialImport { return .initialDownloadRequired(nil) }
@@ -665,8 +666,10 @@ actor SelectiveRemotePersonalVaultAutoSync {
         uploadID: UUID,
         sessionEpoch: UUID
     ) async throws -> UploadResult {
-        let session = try await client.sessionBinding(endpoint: endpoint, expectedEpoch: sessionEpoch)
-        try await client.checkPersonalVaultSession(session, deviceID: deviceID)
+        let session = try client.personalVaultSessionBinding(
+            endpoint: endpoint, deviceID: deviceID, expectedEpoch: sessionEpoch
+        )
+        try Task.checkCancellation()
         guard let material = try keyStore.material(endpoint: endpoint, deviceID: deviceID) else { return .unavailable }
         let recovering = !material.allowsUpload
         guard let baseRevision = recovering ? legacyAppliedRevision : material.revision,

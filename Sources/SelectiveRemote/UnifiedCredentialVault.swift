@@ -13,9 +13,9 @@ struct CredentialVaultMigrationReport: Equatable, Sendable {
 /// Stores Selective Remote password secrets and device-bound Cloud state inside
 /// one generic-password Keychain item. Ad-hoc signed builds get a new designated
 /// identity after an update, so legacy per-profile Keychain ACLs can ask for
-/// authorization once per item. A single vault reduces that to one Keychain
-/// authorization. Cooperating writers read and update under the same process
-/// lock; older versions do not honor it and still need storage isolation.
+/// authorization once per item. After activation, only the vault payload needs
+/// decryption. The legacy migration item remains available to older readers.
+/// Cooperating writers hold the same lock. Pre-v2 writers need storage isolation.
 final class UnifiedCredentialVault: @unchecked Sendable {
     static let shared = UnifiedCredentialVault()
     static let service = "local.selectiveremote.credentials.unified.v2"
@@ -23,6 +23,8 @@ final class UnifiedCredentialVault: @unchecked Sendable {
     private static let migrationService = "local.selectiveremote.credentials.unified.v2-migration"
     static let account = "credential-vault"
     private static let protectedDataPrefix = "\u{1E}protected-data\u{1F}"
+    private static let formatCheckpointKey = protectedDataKey(namespace: "vault-format", key: "checkpoint")
+    private static let formatCheckpointPrefix = "inline-checkpoint:v1:"
 
     private static let processLock = NSRecursiveLock()
     // Accessed only while processLock is held, including across nested operations.
@@ -413,27 +415,91 @@ final class UnifiedCredentialVault: @unchecked Sendable {
     }
 
     private func loadCurrent() throws -> [String: String] {
-        let data = try loadVersionedItem()
-        guard let decoded = try? JSONDecoder().decode([String: String].self, from: data) else { throw KeychainError.invalidData }
+        let entries: [String: String]
+        if let witness = try readFormatWitness() {
+            guard let data = try readItem(service: Self.service) else { throw KeychainError.unifiedVaultDisappeared }
+            let current = try Self.decodeEntries(data)
+            guard current[Self.formatCheckpointKey] == witness.base64EncodedString()
+            else { throw KeychainError.invalidData }
+            entries = current
+        } else {
+            entries = try activateFormat()
+        }
         observedExistingItem = true
-        index = Set(decoded.keys.filter { !Self.isProtectedDataKey($0) })
-        return decoded
+        index = Set(entries.keys.filter { !Self.isProtectedDataKey($0) })
+        return entries
     }
 
-    // The checkpoint lives in a distinct Keychain item, not in defaults. It is
-    // committed before the new vault is returned to a caller, so losing the new
-    // item later cannot silently reimport a retired session from the source.
-    // All callers hold the cooperating-process lock throughout this procedure.
-    private func loadVersionedItem() throws -> Data {
-        let markerData = try readItem(service: Self.migrationService)
+    // Preserve the legacy marker and dictionary format for rollback. Publish
+    // the witness only after verifying the protected checkpoint in the payload.
+    // An interrupted activation re-enters via the legacy migration checks.
+    private func activateFormat() throws -> [String: String] {
+        var entries = try Self.decodeEntries(loadLegacyVersionedItem())
+        observedExistingItem = true
+        let witness: Data
+        if let encoded = entries[Self.formatCheckpointKey] {
+            guard let existing = Data(base64Encoded: encoded),
+                  existing.base64EncodedString() == encoded else { throw KeychainError.invalidData }
+            witness = try Self.validateFormatWitness(existing)
+        } else {
+            witness = Data((Self.formatCheckpointPrefix + UUID().uuidString.lowercased()).utf8)
+            entries[Self.formatCheckpointKey] = witness.base64EncodedString()
+            let encoded = try JSONEncoder().encode(entries)
+            try updateItem(encoded, service: Self.service)
+            guard try readItem(service: Self.service) == encoded else { throw KeychainError.invalidData }
+        }
+        let status = SecItemUpdate(itemQuery(service: Self.migrationService) as CFDictionary,
+                                   [kSecAttrGeneric as String: witness] as CFDictionary)
+        guard status == errSecSuccess else { throw KeychainError.unexpectedStatus(status) }
+        return entries
+    }
+
+    // Metadata corroborates a protected checkpoint. It cannot authorize a read,
+    // recover a missing payload, or replace validation of a legacy migration.
+    private func readFormatWitness() throws -> Data? {
+        var query = itemQuery(service: Self.migrationService)
+        query[kSecReturnAttributes as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        if status == errSecItemNotFound { return nil }
+        guard status == errSecSuccess else { throw KeychainError.unexpectedStatus(status) }
+        guard let attributes = result as? [String: Any] else { throw KeychainError.invalidData }
+        guard let value = attributes[kSecAttrGeneric as String] else { return nil }
+        guard let witness = value as? Data else { throw KeychainError.invalidData }
+        return witness.isEmpty ? nil : try Self.validateFormatWitness(witness)
+    }
+
+    private static func validateFormatWitness(_ data: Data) throws -> Data {
+        guard let value = String(data: data, encoding: .utf8), value.hasPrefix(formatCheckpointPrefix)
+        else { throw KeychainError.invalidData }
+        let identifier = String(value.dropFirst(formatCheckpointPrefix.count))
+        guard let uuid = UUID(uuidString: identifier), identifier == uuid.uuidString.lowercased()
+        else { throw KeychainError.invalidData }
+        return data
+    }
+
+    private static func decodeEntries(_ data: Data) throws -> [String: String] {
+        guard let entries = try? JSONDecoder().decode([String: String].self, from: data)
+        else { throw KeychainError.invalidData }
+        return entries
+    }
+
+    // Cooperating callers hold the same lock during legacy migration and
+    // activation. A committed legacy marker rules out reimporting lost data.
+    private func loadLegacyVersionedItem() throws -> Data {
+        let validatedMarker = try readItem(service: Self.migrationService).map { data in
+            guard let value = String(data: data, encoding: .utf8),
+                  value == "committed" || (value.hasPrefix("pending:") && value.count == 72)
+            else { throw KeychainError.invalidData }
+            return value
+        }
         let current = try readItem(service: Self.service)
-        if let markerData {
-            guard let marker = String(data: markerData, encoding: .utf8) else { throw KeychainError.invalidData }
+        if let marker = validatedMarker {
             if marker == "committed" {
                 guard let current else { throw KeychainError.unifiedVaultDisappeared }
                 return current
             }
-            guard marker.hasPrefix("pending:"), marker.count == 72 else { throw KeychainError.invalidData }
             let expected = String(marker.dropFirst(8))
             let candidate: Data
             if let current { candidate = current }
