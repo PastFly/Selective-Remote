@@ -118,34 +118,36 @@ struct UXReliability02110Tests {
         #expect(notes.contains("static func parseInstalledHistory("))
     }
 
-    @Test("Sidebar update and runtime status cannot squeeze the application name")
-    func sidebarUpdateStatusUsesASeparateNonWrappingRow() throws {
+    @Test("The sidebar keeps the brand and update row while the title bar presents sessions")
+    func sidebarUpdateAndTitleBarSessionStatus() throws {
         let content = try source("Sources/SelectiveRemote/ContentView.swift")
-
-        #expect(content.contains("Text(AppBrand.name)"))
-        #expect(content.contains("ru: \"Обновление \\(version)\""))
-        #expect(content.contains("en: \"Update \\(version)\""))
-        #expect(content.contains(".minimumScaleFactor(0.85)"))
-        #expect(content.contains(".fixedSize(horizontal: true, vertical: false)"))
+        let titleBar = try source("Sources/SelectiveRemote/WorkspaceActionToolbar.swift")
         let headerStart = try #require(content.range(of: "private var sidebarHeader: some View {"))
         let remaining = content[headerStart.upperBound...]
         let headerEnd = try #require(remaining.range(of: "private var sidebarHostSearch: some View {"))
         let header = remaining[..<headerEnd.lowerBound]
-        #expect(header.contains("if model.availableUpdateVersion != nil ||"))
-        #expect(header.contains("model.runningSessionCount > 0 ||"))
-        #expect(header.contains("model.runningSSHTunnelCount > 0"))
+        #expect(header.contains("Text(AppBrand.name)"))
+        #expect(header.contains("ru: \"Обновление \\(version)\""))
+        #expect(header.contains("en: \"Update \\(version)\""))
+        #expect(header.contains(".minimumScaleFactor(0.85)"))
+        #expect(header.contains("UpdateExperiencePopover(model: model)"))
+        #expect(!header.contains("connectionCenterSnapshot()"))
+        #expect(content.contains("openConnectionCenter: { setMainArea(.connectionCenter) }"))
+        #expect(titleBar.contains("connectionCenterSnapshot().items"))
+        #expect(titleBar.contains("Button(action: openConnectionCenter)"))
     }
 
     @Test("Main sidebar fills its column and stays aligned to the top")
     func sidebarStaysTopAligned() throws {
         let content = try source("Sources/SelectiveRemote/ContentView.swift")
 
-        #expect(content.contains("private var sidebar: some View"))
-        #expect(content.contains(
-            ".frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)\n"
-                + "        .background {\n"
-                + "            LinearGradient("
-        ))
+        let sidebarStart = try #require(content.range(of: "private var sidebar: some View {"))
+        let remaining = content[sidebarStart.upperBound...]
+        let sidebarEnd = try #require(remaining.range(of: "private var sidebarHeader: some View {"))
+        let sidebar = remaining[..<sidebarEnd.lowerBound]
+        #expect(sidebar.contains(".frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)"))
+        #expect(sidebar.contains(".safeAreaInset(edge: .bottom"))
+        #expect(sidebar.contains("openSettings()"))
     }
 
     @Test("Sidebar Host quick access is persistent, optional, and stable across sections")
