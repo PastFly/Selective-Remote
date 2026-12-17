@@ -135,6 +135,33 @@ struct PersonalVaultAutoSyncCheckTests {
         #expect(tokenStore.reads.count == 1)
     }
 
+    @Test("Scheduled Personal Vault upload reads the stored session once at each preflight")
+    func scheduledUploadReadsSessionOnceAtEachPreflight() async {
+        let endpoint = URL(string: "https://upload-session-reads-\(UUID()).example.invalid")!
+        let tokenStore = PersonalCheckReadOnlySession()
+        let keyStore = PersonalCheckKeyStore(nil)
+        let keyReads = PersonalCheckRequests()
+        keyStore.onRead = { keyReads.record() }
+        let client = SelectiveRemoteCloudAPIClient(tokenStore: tokenStore, dataLoader: { _ in
+            Issue.record("A missing Vault key must not start a scheduled network request")
+            throw URLError(.badURL)
+        })
+        let sync = SelectiveRemotePersonalVaultAutoSync(client: client, keyStore: keyStore)
+        let upload = await sync.schedule(
+            endpoint: endpoint,
+            deviceID: Self.deviceID,
+            expectedSessionEpoch: SelectiveRemotePublicationLifecycle.epoch(endpoint: endpoint),
+            profiles: [],
+            snippets: [],
+            forwarding: [],
+            sshKeys: []
+        )
+
+        await upload.value
+        #expect(keyReads.count == 2)
+        #expect(tokenStore.reads.count == 2)
+    }
+
     @Test("An inbound check propagates Keychain refusal without treating it as a signed-out session")
     func inboundCheckPropagatesKeychainRefusal() async throws {
         let endpoint = URL(string: "https://session-refused-\(UUID()).example.invalid")!

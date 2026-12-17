@@ -666,8 +666,10 @@ actor SelectiveRemotePersonalVaultAutoSync {
         uploadID: UUID,
         sessionEpoch: UUID
     ) async throws -> UploadResult {
-        let session = try await client.sessionBinding(endpoint: endpoint, expectedEpoch: sessionEpoch)
-        try await client.checkPersonalVaultSession(session, deviceID: deviceID)
+        let session = try client.personalVaultSessionBinding(
+            endpoint: endpoint, deviceID: deviceID, expectedEpoch: sessionEpoch
+        )
+        try Task.checkCancellation()
         guard let material = try keyStore.material(endpoint: endpoint, deviceID: deviceID) else { return .unavailable }
         let recovering = !material.allowsUpload
         guard let baseRevision = recovering ? legacyAppliedRevision : material.revision,
