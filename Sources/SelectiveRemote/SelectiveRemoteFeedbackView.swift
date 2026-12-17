@@ -1,0 +1,174 @@
+import Foundation
+import SwiftUI
+
+enum SelectiveRemoteFeedbackKind: Equatable {
+    case bug, idea
+
+    var template: String {
+        switch self {
+        case .bug: "bug_report.yml"
+        case .idea: "feature_request.yml"
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .bug: UpdateLocalization.text(ru: "Сообщить об ошибке", en: "Report a Bug")
+        case .idea: UpdateLocalization.text(ru: "Предложить идею", en: "Suggest an Idea")
+        }
+    }
+}
+
+enum SelectiveRemoteFeedbackErrorCode: String, CaseIterable {
+    case cancelled = "ERRCONNECT_CONNECT_CANCELLED"
+    case transport = "ERRCONNECT_CONNECT_TRANSPORT_FAILED"
+    case dns = "ERRCONNECT_DNS_NAME_NOT_FOUND"
+    case logon = "ERRCONNECT_LOGON_FAILURE"
+}
+
+struct SelectiveRemoteFeedbackDraft {
+    struct Field: Identifiable, Equatable {
+        let id: String
+        let label: String
+        let value: String
+    }
+
+    let kind: SelectiveRemoteFeedbackKind
+    let version: String
+    let macOS: String
+    let errorCode: SelectiveRemoteFeedbackErrorCode?
+
+    var fields: [Field] {
+        guard kind == .bug else { return [] }
+        var fields = [
+            Field(id: "version", label: UpdateLocalization.text(ru: "Версия приложения", en: "App Version"),
+                  value: version),
+            Field(id: "macos", label: "macOS", value: macOS)
+        ]
+        if let errorCode {
+            fields.append(Field(id: "actual", label: UpdateLocalization.text(ru: "Фактическое поведение",
+                                                                              en: "Actual Behavior"),
+                                value: errorCode.rawValue))
+        }
+        return fields
+    }
+
+    @discardableResult
+    func openForm(confirmed: Bool, using open: (URL) -> Void) -> Bool {
+        guard confirmed else { return false }
+        var destination = URLComponents()
+        destination.scheme = "https"
+        destination.host = "github.com"
+        destination.path = "/PastFly/Selective-Remote/issues/new"
+        destination.queryItems = [URLQueryItem(name: "template", value: kind.template)] +
+            fields.map { URLQueryItem(name: $0.id, value: $0.value) }
+        destination.percentEncodedQuery = destination.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+        guard let url = destination.url else { return false }
+        open(url)
+        return true
+    }
+}
+
+struct SelectiveRemoteFeedbackView: View {
+    let kind: SelectiveRemoteFeedbackKind
+    let onClose: () -> Void
+
+    @Environment(\.openURL) private var openURL
+    @State private var errorCode: SelectiveRemoteFeedbackErrorCode?
+    @State private var reviewedDraft: SelectiveRemoteFeedbackDraft?
+    @State private var confirming = false
+    @State private var couldNotOpenBrowser = false
+
+    private var draft: SelectiveRemoteFeedbackDraft {
+        let os = ProcessInfo.processInfo.operatingSystemVersion
+        return .init(
+            kind: kind,
+            version: "\(AppBuildInfo.version) (\(AppBuildInfo.build))",
+            macOS: "\(os.majorVersion).\(os.minorVersion).\(os.patchVersion)",
+            errorCode: errorCode
+        )
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            if kind == .bug {
+                Picker(UpdateLocalization.text(ru: "Код ошибки FreeRDP", en: "FreeRDP Error Code"),
+                       selection: $errorCode) {
+                    Text(UpdateLocalization.text(ru: "Без кода", en: "No Code"))
+                        .tag(SelectiveRemoteFeedbackErrorCode?.none)
+                    ForEach(SelectiveRemoteFeedbackErrorCode.allCases, id: \.self) { code in
+                        Text(code.rawValue).tag(Optional(code))
+                    }
+                }
+                .pickerStyle(.menu)
+                GroupBox(UpdateLocalization.text(ru: "Поля формы GitHub", en: "GitHub Form Fields")) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(draft.fields) { field in
+                            LabeledContent(field.label) {
+                                Text(field.value)
+                                    .textSelection(.enabled)
+                            }
+                        }
+                    }
+                    .padding(4)
+                }
+            } else {
+                Text(UpdateLocalization.text(
+                    ru: "Откроется шаблон «Предложить функцию». Идею можно описать в форме GitHub.",
+                    en: "The feature request template will open. Describe your idea in the GitHub form."
+                ))
+            }
+
+            Text(UpdateLocalization.text(
+                ru: "Заполните остальные поля и отправьте обращение на GitHub.",
+                en: "Fill in the remaining fields and submit your feedback on GitHub."
+            ))
+            .foregroundStyle(.secondary)
+
+            Spacer(minLength: 0)
+            HStack {
+                Spacer()
+                Button(UpdateLocalization.text(ru: "Отмена", en: "Cancel"), role: .cancel, action: onClose)
+                    .keyboardShortcut(.cancelAction)
+                Button(UpdateLocalization.text(ru: "Открыть форму GitHub…", en: "Open GitHub Form…")) {
+                    reviewedDraft = draft
+                    confirming = true
+                }
+                .buttonStyle(.borderedProminent)
+                .accessibilityIdentifier("feedback.preview.continue")
+            }
+        }
+        .padding(20)
+        .frame(minWidth: 480, minHeight: 260)
+        .confirmationDialog(
+            UpdateLocalization.text(ru: "Открыть форму в браузере?", en: "Open the Form in Your Browser?"),
+            isPresented: $confirming,
+            titleVisibility: .visible,
+            presenting: reviewedDraft
+        ) { reviewed in
+            Button(UpdateLocalization.text(ru: "Открыть в браузере", en: "Open in Browser")) {
+                let prepared = reviewed.openForm(confirmed: true) { url in
+                    openURL(url) { accepted in
+                        if accepted {
+                            onClose()
+                        } else {
+                            couldNotOpenBrowser = true
+                        }
+                    }
+                }
+                if !prepared { couldNotOpenBrowser = true }
+            }
+            Button(UpdateLocalization.text(ru: "Отмена", en: "Cancel"), role: .cancel) {}
+        } message: { reviewed in
+            Text(
+                reviewed.fields.isEmpty
+                    ? UpdateLocalization.text(ru: "Шаблон «Предложить функцию»", en: "Feature request template")
+                    : reviewed.fields.map { "\($0.label) · \($0.value)" }.joined(separator: "\n")
+            )
+        }
+        .alert(UpdateLocalization.text(ru: "Не удалось открыть браузер", en: "Could Not Open the Browser"),
+               isPresented: $couldNotOpenBrowser) {
+            Button("OK", role: .cancel) {}
+        }
+    }
+}

@@ -303,6 +303,7 @@ final class AppModel: NSObject, ObservableObject {
     var personalVaultEnrollmentAllowed = true
     weak var mainWorkspaceWindow: NSWindow?
     @Published var requestedTeamHostsRoute: SelectiveRemoteTeamHostsRoute?
+    @Published var cloudSignInPresentation: UUID?
 
     func cancelPersonalVaultEnrollment() {
         personalVaultEnrollmentTask?.cancel()

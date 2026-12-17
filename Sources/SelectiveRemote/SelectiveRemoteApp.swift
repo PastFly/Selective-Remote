@@ -30,6 +30,7 @@ extension Notification.Name {
 final class SelectiveRemoteApplicationDelegate: NSObject, NSApplicationDelegate {
     private var helpWindow: NSWindow?
     private var aboutWindow: NSWindow?
+    private var feedbackWindow: NSWindow?
 
     func applicationWillTerminate(_ notification: Notification) {
         SSHKeyService.stopManagedAgent()
@@ -84,6 +85,31 @@ final class SelectiveRemoteApplicationDelegate: NSObject, NSApplicationDelegate 
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         aboutWindow = window
+    }
+
+    func showFeedbackWindow(_ kind: SelectiveRemoteFeedbackKind) {
+        let controller = NSHostingController(
+            rootView: AppAuxiliaryWindowRoot(store: .shared) {
+                SelectiveRemoteFeedbackView(kind: kind) { [weak self] in self?.feedbackWindow?.close() }
+            }
+        )
+        let window: NSWindow
+        if let feedbackWindow {
+            window = feedbackWindow
+            window.contentViewController = controller
+        } else {
+            window = NSWindow(contentViewController: controller)
+            window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
+            configureAuxiliaryWindow(window)
+            window.setContentSize(NSSize(width: 560, height: 340))
+            window.minSize = NSSize(width: 500, height: 300)
+            window.isReleasedWhenClosed = false
+            window.center()
+            feedbackWindow = window
+        }
+        window.title = kind.title
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
     }
 
     private func configureAuxiliaryWindow(_ window: NSWindow) {
@@ -341,6 +367,13 @@ struct SelectiveRemoteApp: App {
                 }
                     .keyboardShortcut("?", modifiers: [.command])
                 Divider()
+                Button(SelectiveRemoteFeedbackKind.bug.title, systemImage: "exclamationmark.bubble") {
+                    appDelegate.showFeedbackWindow(.bug)
+                }
+                Button(SelectiveRemoteFeedbackKind.idea.title, systemImage: "lightbulb") {
+                    appDelegate.showFeedbackWindow(.idea)
+                }
+                Divider()
                 Menu(UpdateLocalization.key("help.support.title"), systemImage: "heart") {
                     Button(UpdateLocalization.key("menu.help.yoomoney")) {
                         NSWorkspace.shared.open(ProjectSupport.yoomoneyURL)
@@ -440,6 +473,7 @@ struct SelectiveRemoteApp: App {
             .environmentObject(language)
             .environment(\.locale, language.locale)
             .preferredColorScheme(appAppearance.theme.colorScheme)
+            .appTextSize(appAppearance.textSize)
             .frame(minWidth: 650, minHeight: 460)
         }
         .defaultSize(width: 940, height: 670)

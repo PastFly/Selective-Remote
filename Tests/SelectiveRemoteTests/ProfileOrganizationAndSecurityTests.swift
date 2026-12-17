@@ -204,7 +204,21 @@ struct ProfileOrganizationAndSecurityTests {
         let lock = try source("Sources/SelectiveRemote/AppLock.swift")
         let content = try source("Sources/SelectiveRemote/ContentView.swift")
 
-        #expect(app.components(separatedBy: "AppLockGate(store: appLock)").count == 3)
+        #expect(app.contains("""
+            WindowGroup(id: SelectiveRemoteWindowID.main) {
+                        AppLockGate(store: appLock) {
+                            ContentView()
+            """))
+        #expect(app.contains("""
+            id: SelectiveRemoteWindowID.teams) {
+                        AppLockGate(store: appLock) {
+                            SelectiveRemoteCloudTeamManagementWindow()
+            """))
+        #expect(app.contains("""
+            Settings {
+                        AppLockGate(store: appLock) {
+                            AppSettingsView(
+            """))
         #expect(app.contains("UpdateLocalization.key(\"menu.session.lock\")"))
         #expect(UpdateLocalization.key("menu.session.lock", english: false) == "Заблокировать Selective Remote")
         #expect(UpdateLocalization.key("menu.session.lock", english: true) == "Lock Selective Remote")
