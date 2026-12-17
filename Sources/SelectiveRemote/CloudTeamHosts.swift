@@ -1523,7 +1523,7 @@ struct SelectiveRemoteTeamHostsView: View {
                     ),
                     maxWidth: .infinity, maxHeight: .infinity
                 )
-                .overlay(alignment: .topLeading) {
+                .safeAreaInset(edge: .top, alignment: .leading, spacing: 0) {
                     if !hostNavigatorVisible || available.size.width < 760 {
                         Button {
                             hostNavigatorVisible = true
@@ -1532,15 +1532,16 @@ struct SelectiveRemoteTeamHostsView: View {
                             }
                         } label: {
                             Label(
-                                UpdateLocalization.text(ru: "Team Hosts", en: "Team Hosts"),
+                                UpdateLocalization.text(ru: "Командные хосты", en: "Team Hosts"),
                                 systemImage: "sidebar.left"
                             )
                         }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
-                        .padding(10)
+                        .padding(.horizontal, 10)
+                        .padding(.top, 7)
                         .help(UpdateLocalization.text(
-                            ru: "Показать список Team Hosts",
+                            ru: "Показать список командных хостов",
                             en: "Show Team Host list"
                         ))
                     }
@@ -2421,7 +2422,7 @@ struct SelectiveRemoteTeamHostsView: View {
 
                 GroupBox(UpdateLocalization.text(ru: "Общий ресурс", en: "Shared Resource")) {
                     VStack(alignment: .leading, spacing: 9) {
-                        LabeledContent("Team", value: host.teamName)
+                        LabeledContent(UpdateLocalization.text(ru: "Команда", en: "Team"), value: host.teamName)
                         LabeledContent("Vault", value: host.vaultName)
                         LabeledContent(
                             UpdateLocalization.text(ru: "Папка", en: "Folder"),
