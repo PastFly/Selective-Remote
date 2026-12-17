@@ -8,6 +8,7 @@ let errSecDuplicateItem: OSStatus = -25299, injectedFailure: OSStatus = -9999
 let kSecClass = "class", kSecClassGenericPassword = "generic", kSecAttrService = "service", kSecAttrAccount = "account"
 let kSecReturnData = "returnData", kSecMatchLimit = "limit", kSecMatchLimitOne = "one", kSecMatchLimitAll = "all"
 let kSecReturnAttributes = "attributes", kSecValueData = "value", kSecAttrAccessible = "accessible"
+let kSecAttrGeneric = "genericData"
 let kSecAttrAccessibleAfterFirstUnlock = "old-accessible", kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly = "new-accessible"
 struct KeychainCredentialReference { let service: String; let account: String }
 enum KeychainError: Error { case invalidData, unifiedVaultDisappeared, concurrentVaultWrite, vaultLockUnavailable, unexpectedStatus(OSStatus) }
@@ -27,25 +28,56 @@ struct NativeCloudWorkspace {
 }
 enum FakeKeychain {
  static var records: [String: Data] = [:]
+ static var metadata: [String: Data] = [:]
  static var failWrite = false
  static var failRead = false
  static var disappearOnUpdate = false
+ static var failMetadataUpdate = false
+ static var deniedDataKey: String?
  static var copyQueries: [String] = []
+ static var dataQueries: [String] = []
  static func key(_ query: CFDictionary) -> String { let q = query as NSDictionary; return "\(q[kSecAttrService] ?? "")|\(q[kSecAttrAccount] ?? "")" }
- static func reset() { records = [:]; failWrite = false; failRead = false; disappearOnUpdate = false; copyQueries = [] }
+ static func reset() {
+  records = [:]
+  metadata = [:]
+  failWrite = false
+  failRead = false
+  disappearOnUpdate = false
+  failMetadataUpdate = false
+  deniedDataKey = nil
+  copyQueries = []
+  dataQueries = []
+ }
  static func hash() -> String { records.sorted { $0.key < $1.key }.map { "\($0.key)=\(SHA256.hash(data: $0.value).map { String(format:"%02x", $0) }.joined())" }.joined(separator: ";") }
 }
 func SecItemCopyMatching(_ query: CFDictionary, _ result: UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus {
- FakeKeychain.copyQueries.append(FakeKeychain.key(query))
+ let key = FakeKeychain.key(query)
+ FakeKeychain.copyQueries.append(key)
  if FakeKeychain.failRead { return injectedFailure }
- guard let data = FakeKeychain.records[FakeKeychain.key(query)] else { return errSecItemNotFound }
+ let attributesOnly = (query as NSDictionary)[kSecReturnAttributes] as? Bool == true
+ if !attributesOnly {
+  FakeKeychain.dataQueries.append(key)
+  if FakeKeychain.deniedDataKey == key { return injectedFailure }
+ }
+ guard let data = FakeKeychain.records[key] else { return errSecItemNotFound }
+ if attributesOnly {
+  var attributes: [String: Any] = [:]
+  attributes[kSecAttrGeneric] = FakeKeychain.metadata[key]
+  result?.pointee = attributes as CFDictionary
+  return errSecSuccess
+ }
  result?.pointee = data as CFData; return errSecSuccess
 }
 func SecItemUpdate(_ query: CFDictionary, _ attributes: CFDictionary) -> OSStatus {
  if FakeKeychain.failWrite { return injectedFailure }
  let key = FakeKeychain.key(query); guard FakeKeychain.records[key] != nil else { return errSecItemNotFound }
  if FakeKeychain.disappearOnUpdate { FakeKeychain.records.removeValue(forKey: key); return errSecItemNotFound }
- if let data = (attributes as NSDictionary)[kSecValueData] as? Data { FakeKeychain.records[key] = data }; return errSecSuccess
+ if let data = (attributes as NSDictionary)[kSecValueData] as? Data { FakeKeychain.records[key] = data }
+ if let data = (attributes as NSDictionary)[kSecAttrGeneric] as? Data {
+  if FakeKeychain.failMetadataUpdate { return injectedFailure }
+  FakeKeychain.metadata[key] = data
+ }
+ return errSecSuccess
 }
 func SecItemAdd(_ item: CFDictionary, _ result: UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus {
  if FakeKeychain.failWrite { return injectedFailure }
@@ -145,13 +177,60 @@ check("LEGACY_DELETION_TOMBSTONE_MIGRATED", try withLegacyTombstone.isLegacySupp
 let noOldDefaults = UnifiedCredentialVault(defaults: FakeDefaults())
 check("MIGRATED_TOMBSTONE_INDEPENDENT_OF_DEFAULTS", try noOldDefaults.isLegacySuppressed(reference: first))
 let migrationItem = "local.selectiveremote.credentials.unified.v2-migration|credential-vault"
+FakeKeychain.reset()
 FakeKeychain.records[migrationItem] = Data("invalid".utf8)
+FakeKeychain.records[currentItem] = try JSONEncoder().encode([UnifiedCredentialVault.entryKey(for: first): "existing"])
 let corruptSnapshot = FakeKeychain.hash()
-FakeKeychain.copyQueries = []
 var corruptRejected = false
 do { try UnifiedCredentialVault(defaults: FakeDefaults()).unlock() } catch { corruptRejected = true }
 check("CORRUPT_MIGRATION_CHECKPOINT_FAILS_CLOSED", corruptRejected && FakeKeychain.hash() == corruptSnapshot)
-check("CORRUPT_MIGRATION_CHECKPOINT_DOES_NOT_READ_PAYLOAD", FakeKeychain.copyQueries == [migrationItem])
+check("CORRUPT_MIGRATION_CHECKPOINT_DOES_NOT_READ_PAYLOAD", FakeKeychain.dataQueries == [migrationItem])
+
+FakeKeychain.reset()
+let committedMarker = Data("committed".utf8)
+let existingSecret = UnifiedCredentialVault.entryKey(for: first)
+FakeKeychain.records[migrationItem] = committedMarker
+FakeKeychain.records[currentItem] = try JSONEncoder().encode([existingSecret: "existing"])
+FakeKeychain.failMetadataUpdate = true
+var activationInterrupted = false
+do { try UnifiedCredentialVault(defaults: FakeDefaults()).unlock() } catch { activationInterrupted = true }
+check("INTERRUPTED_ACTIVATION_PRESERVES_LEGACY_MARKER",
+      activationInterrupted && FakeKeychain.records[migrationItem] == committedMarker && FakeKeychain.metadata[migrationItem] == nil)
+FakeKeychain.failMetadataUpdate = false
+let resumedFormat = UnifiedCredentialVault(defaults: FakeDefaults())
+check("INTERRUPTED_ACTIVATION_REOPENS_AFTER_LEGACY_VALIDATION", try resumedFormat.read(reference: first) == "existing")
+FakeKeychain.dataQueries = []
+FakeKeychain.deniedDataKey = migrationItem
+check("ACTIVATED_VAULT_DECRYPTS_ONLY_PAYLOAD",
+      try UnifiedCredentialVault(defaults: FakeDefaults()).read(reference: first) == "existing"
+      && FakeKeychain.dataQueries == [currentItem])
+check("FORMAT_CHECKPOINT_EXCLUDED_FROM_EXPORT", try resumedFormat.exportedSecrets() == [existingSecret: "existing"])
+
+let activeData = FakeKeychain.records[currentItem]!
+let activeFields = try JSONDecoder().decode([String: String].self, from: activeData)
+let checkpoint = UnifiedCredentialVault.protectedDataKey(namespace: "vault-format", key: "checkpoint")
+let legacyItem = "local.selectiveremote.credentials.unified.v1|credential-vault"
+FakeKeychain.records[legacyItem] = try JSONEncoder().encode([existingSecret: "retired"])
+FakeKeychain.records[currentItem] = try JSONEncoder().encode(activeFields.filter { $0.key != checkpoint })
+FakeKeychain.dataQueries = []
+var damagedFormatRejected = false
+do { try UnifiedCredentialVault(defaults: FakeDefaults()).unlock() } catch KeychainError.invalidData { damagedFormatRejected = true }
+check("MISSING_PROTECTED_CHECKPOINT_CANNOT_FALL_BACK", damagedFormatRejected && FakeKeychain.dataQueries == [currentItem])
+
+FakeKeychain.records.removeValue(forKey: currentItem)
+FakeKeychain.dataQueries = []
+var missingPayloadRejected = false
+do { try UnifiedCredentialVault(defaults: FakeDefaults()).unlock() } catch KeychainError.unifiedVaultDisappeared { missingPayloadRejected = true }
+check("ACTIVE_MISSING_PAYLOAD_CANNOT_REIMPORT_V1",
+      missingPayloadRejected && FakeKeychain.records[currentItem] == nil && FakeKeychain.records[legacyItem] != nil
+      && FakeKeychain.dataQueries == [currentItem])
+
+FakeKeychain.records[currentItem] = activeData
+FakeKeychain.deniedDataKey = currentItem
+var activeDenialPreserved = false
+do { try UnifiedCredentialVault(defaults: FakeDefaults()).unlock() }
+catch KeychainError.unexpectedStatus(let status) { activeDenialPreserved = status == injectedFailure }
+check("ACTIVATED_PAYLOAD_DENIAL_IS_NOT_ABSENCE", activeDenialPreserved && FakeKeychain.records[currentItem] == activeData)
 FakeKeychain.reset()
 let conflictingLegacy = try JSONEncoder().encode([UnifiedCredentialVault.entryKey(for: first): "legacy"])
 FakeKeychain.records["local.selectiveremote.credentials.unified.v1|credential-vault"] = conflictingLegacy

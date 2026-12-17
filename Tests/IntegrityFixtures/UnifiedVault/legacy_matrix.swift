@@ -8,6 +8,7 @@ let errSecDuplicateItem: OSStatus = -25299, injectedFailure: OSStatus = -9999
 let kSecClass = "class", kSecClassGenericPassword = "generic", kSecAttrService = "service", kSecAttrAccount = "account"
 let kSecReturnData = "returnData", kSecMatchLimit = "limit", kSecMatchLimitOne = "one", kSecMatchLimitAll = "all"
 let kSecReturnAttributes = "attributes", kSecValueData = "value", kSecAttrAccessible = "accessible"
+let kSecAttrGeneric = "genericData"
 let kSecAttrAccessibleAfterFirstUnlock = "old-accessible", kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly = "new-accessible"
 struct KeychainCredentialReference { let service: String; let account: String }
 enum KeychainError: Error { case invalidData, unifiedVaultDisappeared, concurrentVaultWrite, vaultLockUnavailable, unexpectedStatus(OSStatus) }
@@ -26,24 +27,41 @@ enum NativeCloudWorkspace {
 }
 enum FakeKeychain {
  static var records: [String: Data] = [:]
+ static var metadata: [String: Data] = [:]
  static var failWrite = false
  static var failRead = false
  static var failAddService: String?
  static var failUpdateService: String?
  static func key(_ query: CFDictionary) -> String { let q = query as NSDictionary; return "\(q[kSecAttrService] ?? "")|\(q[kSecAttrAccount] ?? "")" }
- static func reset() { records = [:]; failWrite = false; failRead = false; failAddService = nil; failUpdateService = nil }
+ static func reset() {
+  records = [:]
+  metadata = [:]
+  failWrite = false
+  failRead = false
+  failAddService = nil
+  failUpdateService = nil
+ }
  static func hash() -> String { records.sorted { $0.key < $1.key }.map { "\($0.key)=\(SHA256.hash(data: $0.value).map { String(format:"%02x", $0) }.joined())" }.joined(separator: ";") }
 }
 func SecItemCopyMatching(_ query: CFDictionary, _ result: UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus {
  if FakeKeychain.failRead { return injectedFailure }
- guard let data = FakeKeychain.records[FakeKeychain.key(query)] else { return errSecItemNotFound }
+ let key = FakeKeychain.key(query)
+ guard let data = FakeKeychain.records[key] else { return errSecItemNotFound }
+ if (query as NSDictionary)[kSecReturnAttributes] as? Bool == true {
+  var attributes: [String: Any] = [:]
+  attributes[kSecAttrGeneric] = FakeKeychain.metadata[key]
+  result?.pointee = attributes as CFDictionary
+  return errSecSuccess
+ }
  result?.pointee = data as CFData; return errSecSuccess
 }
 func SecItemUpdate(_ query: CFDictionary, _ attributes: CFDictionary) -> OSStatus {
  if FakeKeychain.failWrite { return injectedFailure }
  if (query as NSDictionary)[kSecAttrService] as? String == FakeKeychain.failUpdateService { return injectedFailure }
  let key = FakeKeychain.key(query); guard FakeKeychain.records[key] != nil else { return errSecItemNotFound }
- if let data = (attributes as NSDictionary)[kSecValueData] as? Data { FakeKeychain.records[key] = data }; return errSecSuccess
+ if let data = (attributes as NSDictionary)[kSecValueData] as? Data { FakeKeychain.records[key] = data }
+ if let data = (attributes as NSDictionary)[kSecAttrGeneric] as? Data { FakeKeychain.metadata[key] = data }
+ return errSecSuccess
 }
 func SecItemAdd(_ item: CFDictionary, _ result: UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus {
  if FakeKeychain.failWrite { return injectedFailure }
@@ -156,6 +174,25 @@ FakeKeychain.records[legacyItem] = changedLegacy
 var changedSourceRejected = false
 do { try UnifiedCredentialVault(defaults: FakeDefaults()).unlock() } catch { changedSourceRejected = true }
 check("CHANGED_SOURCE_DURING_INTERRUPTED_COPY_FAILS_CLOSED", changedSourceRejected && FakeKeychain.records[legacyItem] == changedLegacy && FakeKeychain.records["\(UnifiedCredentialVault.service)|\(UnifiedCredentialVault.account)"] == nil)
+
+FakeKeychain.reset()
+let publishedLocks = URL(fileURLWithPath: ProcessInfo.processInfo.environment["SR_FIXTURE_DIR"]!)
+    .appendingPathComponent("locks")
+let published178 = Published178Vault(defaults: FakeDefaults(), lockDirectory: publishedLocks)
+let activating = UnifiedCredentialVault(defaults: FakeDefaults())
+try published178.save("178", reference: a)
+try published178.saveProtectedData(Data("baseline".utf8), namespace: "synthetic", key: "vault")
+let rollbackMarker = "local.selectiveremote.credentials.unified.v2-migration|credential-vault"
+let rollbackData = FakeKeychain.records[rollbackMarker]
+check("PUBLISHED_178_PROFILE_ACTIVATES", try activating.read(reference: a) == "178")
+check("ACTIVATION_PRESERVES_PUBLISHED_ROLLBACK_MARKER",
+      FakeKeychain.records[rollbackMarker] == rollbackData && FakeKeychain.metadata[rollbackMarker] != nil)
+try activating.saveProtectedData(Data("current".utf8), namespace: "synthetic", key: "vault")
+check("PUBLISHED_178_READS_AFTER_ACTIVATED_WRITE",
+      try published178.readProtectedData(namespace: "synthetic", key: "vault") == Data("current".utf8))
+try published178.save("written-after-return", reference: b)
+check("RETURN_TO_PUBLISHED_178_PRESERVES_FORMAT_CHECKPOINT", try activating.read(reference: b) == "written-after-return")
+
 print("OLD_ITEM=\(OldUnifiedCredentialVault.service)/\(OldUnifiedCredentialVault.account)")
 print("NEW_ITEM=\(UnifiedCredentialVault.service)/\(UnifiedCredentialVault.account)")
 if failures > 0 { exit(1) }
