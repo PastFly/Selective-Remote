@@ -13,9 +13,9 @@ struct CredentialVaultMigrationReport: Equatable, Sendable {
 /// Stores Selective Remote password secrets and device-bound Cloud state inside
 /// one generic-password Keychain item. Ad-hoc signed builds get a new designated
 /// identity after an update, so legacy per-profile Keychain ACLs can ask for
-/// authorization once per item. A single vault reduces that to one Keychain
-/// authorization. Cooperating writers read and update under the same process
-/// lock; older versions do not honor it and still need storage isolation.
+/// authorization once per item. The vault payload and its separate migration
+/// checkpoint each have their own authorization. Cooperating writers hold the
+/// same process lock. Older versions do not honor it and need storage isolation.
 final class UnifiedCredentialVault: @unchecked Sendable {
     static let shared = UnifiedCredentialVault()
     static let service = "local.selectiveremote.credentials.unified.v2"
@@ -425,15 +425,18 @@ final class UnifiedCredentialVault: @unchecked Sendable {
     // item later cannot silently reimport a retired session from the source.
     // All callers hold the cooperating-process lock throughout this procedure.
     private func loadVersionedItem() throws -> Data {
-        let markerData = try readItem(service: Self.migrationService)
+        let validatedMarker = try readItem(service: Self.migrationService).map { data in
+            guard let value = String(data: data, encoding: .utf8),
+                  value == "committed" || (value.hasPrefix("pending:") && value.count == 72)
+            else { throw KeychainError.invalidData }
+            return value
+        }
         let current = try readItem(service: Self.service)
-        if let markerData {
-            guard let marker = String(data: markerData, encoding: .utf8) else { throw KeychainError.invalidData }
+        if let marker = validatedMarker {
             if marker == "committed" {
                 guard let current else { throw KeychainError.unifiedVaultDisappeared }
                 return current
             }
-            guard marker.hasPrefix("pending:"), marker.count == 72 else { throw KeychainError.invalidData }
             let expected = String(marker.dropFirst(8))
             let candidate: Data
             if let current { candidate = current }

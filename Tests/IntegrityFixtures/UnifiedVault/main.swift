@@ -144,11 +144,14 @@ let withLegacyTombstone = UnifiedCredentialVault(defaults: oldDefaults)
 check("LEGACY_DELETION_TOMBSTONE_MIGRATED", try withLegacyTombstone.isLegacySuppressed(reference: first))
 let noOldDefaults = UnifiedCredentialVault(defaults: FakeDefaults())
 check("MIGRATED_TOMBSTONE_INDEPENDENT_OF_DEFAULTS", try noOldDefaults.isLegacySuppressed(reference: first))
-FakeKeychain.records["local.selectiveremote.credentials.unified.v2-migration|credential-vault"] = Data("invalid".utf8)
+let migrationItem = "local.selectiveremote.credentials.unified.v2-migration|credential-vault"
+FakeKeychain.records[migrationItem] = Data("invalid".utf8)
 let corruptSnapshot = FakeKeychain.hash()
+FakeKeychain.copyQueries = []
 var corruptRejected = false
 do { try UnifiedCredentialVault(defaults: FakeDefaults()).unlock() } catch { corruptRejected = true }
 check("CORRUPT_MIGRATION_CHECKPOINT_FAILS_CLOSED", corruptRejected && FakeKeychain.hash() == corruptSnapshot)
+check("CORRUPT_MIGRATION_CHECKPOINT_DOES_NOT_READ_PAYLOAD", FakeKeychain.copyQueries == [migrationItem])
 FakeKeychain.reset()
 let conflictingLegacy = try JSONEncoder().encode([UnifiedCredentialVault.entryKey(for: first): "legacy"])
 FakeKeychain.records["local.selectiveremote.credentials.unified.v1|credential-vault"] = conflictingLegacy
