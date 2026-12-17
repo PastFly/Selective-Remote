@@ -129,6 +129,7 @@ struct ContentView: View {
     @ObservedObject private var language = AppLanguageStore.shared
     @EnvironmentObject private var appAppearance: AppAppearanceStore
     @Environment(\.openSettings) private var openSettings
+    @Environment(\.openWindow) private var openWindow
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject private var syncPresentation = SyncPresentationStore.shared
     @ObservedObject private var notificationCenter = MacNotificationCenter.shared
@@ -157,7 +158,8 @@ struct ContentView: View {
     @State private var showsPersonalFolderCreator = false
     @State private var newPersonalFolderName = ""
     @State private var newPersonalFolderParent = ""
-    @State private var showsCloudManagement = false
+    @State private var teamHostsRoute: SelectiveRemoteTeamHostsRoute?
+    @State private var teamHostsRouteEpoch: UUID?
     @State private var showsDeviceTrust = false
     @State private var showsCloudOnboarding = false
     @State private var showsSyncCenter = false
@@ -484,24 +486,10 @@ struct ContentView: View {
         .onReceive(NotificationCenter.default.publisher(for: .selectiveRemoteNewLocalTerminal)) { _ in
             openNewLocalTerminalTab()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .selectiveRemoteOpenTeamHosts)) { _ in
-            showsCloudManagement = false
-            hostScope = teamHosts.vaults.isEmpty ? .personal : .team
-            setMainArea(.hosts)
-        }
-        .sheet(isPresented: $showsCloudManagement) {
-            if let endpoint = try? SelectiveRemoteCloudEndpoint.normalized(cloudEndpoint) {
-                SelectiveRemoteCloudTeamManagementView(
-                    endpoint: endpoint,
-                    client: cloudClient,
-                    onInventoryChanged: {
-                        NotificationCenter.default.post(
-                            name: .selectiveRemoteTeamVaultSyncNow,
-                            object: nil
-                        )
-                    }
-                )
-            }
+        .onChange(of: model.requestedTeamHostsRoute, initial: true) { _, route in
+            guard let route, model.requestedTeamHostsRoute == route else { return }
+            model.requestedTeamHostsRoute = nil
+            openTeamHosts(route)
         }
         .sheet(isPresented: $showsDeviceTrust) {
             if let endpoint = try? SelectiveRemoteCloudEndpoint.normalized(cloudEndpoint) {
@@ -626,7 +614,7 @@ struct ContentView: View {
                 }
             }
             .onReceive(NotificationCenter.default.publisher(for: .selectiveRemoteCloudSessionChanged)) { _ in
-                showsCloudManagement = false
+                if teamHostsRouteEpoch != currentCloudSessionEpoch { clearTeamHostsRoute() }
                 notificationAccountID = nil
                 notificationCenter.setAccount(nil)
                 refreshCloudSessionAvailability { _ in
@@ -636,8 +624,11 @@ struct ContentView: View {
             .onChange(of: showsNotifications) { _, visible in
                 if visible { Task { await refreshNotificationSources() } }
             }
+            .onReceive(NotificationCenter.default.publisher(for: .selectiveRemoteCloudSessionLost)) { _ in
+                if teamHostsRouteEpoch != currentCloudSessionEpoch { clearTeamHostsRoute() }
+            }
             .onChange(of: cloudEndpoint) { _, _ in
-                showsCloudManagement = false
+                clearTeamHostsRoute()
                 notificationAccountEndpoint = nil
                 notificationAccountID = nil
                 notificationCenter.setAccount(nil)
@@ -944,8 +935,8 @@ struct ContentView: View {
                                     .frame(width: 22)
                                 Text(area.title)
                                 Spacer()
-                                if area == .hosts, !teamHosts.hosts.isEmpty {
-                                    Text("\(teamHosts.hosts.count)")
+                                if area == .hosts, scopedTeamHostCount > 0 {
+                                    Text("\(scopedTeamHostCount)")
                                         .font(.caption.bold())
                                         .foregroundStyle(Color.accentColor)
                                 }
@@ -1201,9 +1192,11 @@ struct ContentView: View {
 
                     Spacer()
 
-                    SelectiveRemoteTeamVaultFilterControl(
-                        vaults: teamHosts.vaults, rawSelection: $selectedTeamVaultsRaw
-                    )
+                    if teamHostsRoute == nil {
+                        SelectiveRemoteTeamVaultFilterControl(
+                            vaults: teamHosts.vaults, rawSelection: $selectedTeamVaultsRaw
+                        )
+                    }
 
                     ProfileCollectionDisplayModePicker(selection: $teamHostDisplayMode)
 
@@ -1242,9 +1235,11 @@ struct ContentView: View {
                         } label: { Image(systemName: "plus") }
                         .help(UpdateLocalization.text(ru: "Новый Team Host", en: "New Team Host"))
                     }
-                    SelectiveRemoteTeamVaultFilterControl(
-                        vaults: teamHosts.vaults, rawSelection: $selectedTeamVaultsRaw
-                    )
+                    if teamHostsRoute == nil {
+                        SelectiveRemoteTeamVaultFilterControl(
+                            vaults: teamHosts.vaults, rawSelection: $selectedTeamVaultsRaw
+                        )
+                    }
                     ProfileCollectionDisplayModePicker(selection: $teamHostDisplayMode)
                     Menu {
                         Picker(UpdateLocalization.text(ru: "Сортировка", en: "Sort"),
@@ -1578,16 +1573,8 @@ struct ContentView: View {
             raw: selectedTeamVaultsRaw, available: teamHosts.vaults
         )
         return teamHosts.hosts.filter { host in
-            SelectiveRemoteTeamHostVaultFilter.includes(host, selected: selectedVaults)
-                && (query.isEmpty || [
-                host.profile.friendlyName,
-                host.address,
-                host.profile.username,
-                host.teamName,
-                host.vaultName,
-                host.profile.group,
-                host.profile.tags.joined(separator: " ")
-            ].contains { $0.localizedCaseInsensitiveContains(query) })
+            (teamHostsRoute?.contains(host) ?? SelectiveRemoteTeamHostVaultFilter.includes(host, selected: selectedVaults))
+                && host.matchesSearch(query)
         }
         .sorted { lhs, rhs in sidebarTeamHostComesBefore(lhs, rhs) }
     }
@@ -1928,7 +1915,45 @@ struct ContentView: View {
         }
     }
 
+    private var currentCloudSessionEpoch: UUID? {
+        guard let endpoint = try? SelectiveRemoteCloudEndpoint.normalized(cloudEndpoint) else { return nil }
+        return SelectiveRemotePublicationLifecycle.epoch(endpoint: endpoint)
+    }
+
+    private var scopedTeamHostCount: Int {
+        if let teamHostsRoute { return teamHosts.hosts.lazy.filter(teamHostsRoute.contains).count }
+        return teamHosts.hosts.count
+    }
+
+    private func openTeamHosts(_ route: SelectiveRemoteTeamHostsRoute) {
+        teamHostsRoute = route
+        teamHostsRouteEpoch = currentCloudSessionEpoch
+        teamHostSearchText = ""
+        requestedTeamHostAction = nil
+        selectedTeamHostID = nil
+        hostScope = .team
+        teamHostNavigatorVisible = true
+        expandedSidebarTeamIDs.insert(route.teamID)
+        if let host = teamHosts.hosts.first(where: { $0.id == route.hostID && route.contains($0) }) {
+            openTeamHostCard(host)
+        }
+        setMainArea(.hosts)
+        refreshHostPresentations()
+    }
+
+    private func clearTeamHostsRoute() {
+        guard teamHostsRoute != nil else { return }
+        teamHostsRoute = nil
+        teamHostsRouteEpoch = nil
+        selectedTeamHostID = nil
+        requestedTeamHostAction = nil
+        refreshHostPresentations()
+    }
+
     private func openTeamHostCard(_ host: SelectiveRemoteTeamHost) {
+        if let teamHostsRoute, !teamHostsRoute.contains(host) {
+            clearTeamHostsRoute()
+        }
         let detailVisible = NativeCloudWorkspace.current.defaults.bool(
             forKey: "SelectiveRemote.team-host.detail-visible.v1"
         )
@@ -2599,7 +2624,7 @@ struct ContentView: View {
 
     private func openCloudManagement() {
         refreshCloudSessionAvailability { available in
-            if available { showsCloudManagement = true }
+            if available { openWindow(id: SelectiveRemoteWindowID.teams) }
             else { showsCloudOnboarding = true }
         }
     }
@@ -2709,7 +2734,7 @@ struct ContentView: View {
             showsSyncCenter = true
         case .failClosed, .wrapperIssue, .accessGained, .accessLost:
             refreshCloudSessionAvailability { available in
-                if available { showsCloudManagement = true }
+                if available { openWindow(id: SelectiveRemoteWindowID.teams) }
                 else { showsSyncCenter = true }
             }
         case .hostIdentity:
@@ -2997,20 +3022,37 @@ struct ContentView: View {
                     personalHostsManagementDetail
                         .id("personal-host-detail-\(hostScopePresentationID)")
                 } else {
-                    SelectiveRemoteTeamHostsView(
-                        store: teamHosts,
-                        model: model,
-                        selectedHostID: $selectedTeamHostID,
-                        requestedAction: $requestedTeamHostAction,
-                        searchText: $teamHostSearchText,
-                        onOpenTerminal: openTeamTerminal,
-                        onOpenSFTP: openTeamSFTP,
-                        onShowPersonal: {
-                            hostScope = .personal
-                            refreshHostPresentations()
+                    VStack(spacing: 0) {
+                        if let route = teamHostsRoute {
+                            HStack {
+                                Label(route.title, systemImage: "person.3")
+                                    .font(.callout.weight(.medium))
+                                    .lineLimit(1)
+                                Spacer()
+                                Button(UpdateLocalization.text(ru: "Все команды", en: "All Teams")) {
+                                    clearTeamHostsRoute()
+                                }
+                            }
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 7)
+                            Divider()
                         }
-                    )
-                    .id("team-host-detail-\(hostScopePresentationID)")
+                        SelectiveRemoteTeamHostsView(
+                            store: teamHosts,
+                            model: model,
+                            selectedHostID: $selectedTeamHostID,
+                            requestedAction: $requestedTeamHostAction,
+                            searchText: $teamHostSearchText,
+                            route: teamHostsRoute,
+                            onOpenTerminal: openTeamTerminal,
+                            onOpenSFTP: openTeamSFTP,
+                            onShowPersonal: {
+                                hostScope = .personal
+                                refreshHostPresentations()
+                            }
+                        )
+                        .id("team-host-detail-\(hostScopePresentationID)")
+                    }
                 }
             case .snippets:
                 TerminalSnippetsLibraryView(

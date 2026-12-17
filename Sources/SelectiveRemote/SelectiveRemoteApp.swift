@@ -21,9 +21,6 @@ extension Notification.Name {
     static let selectiveRemoteCloudSessionLost = Notification.Name(
         "SelectiveRemote.cloudSessionLost"
     )
-    static let selectiveRemoteOpenTeamHosts = Notification.Name(
-        "SelectiveRemote.openTeamHosts"
-    )
     static let selectiveRemoteTeamVaultSyncNow = Notification.Name(
         "SelectiveRemote.teamVaultSyncNow"
     )
@@ -235,10 +232,11 @@ struct SelectiveRemoteApp: App {
     }
 
     var body: some Scene {
-        WindowGroup {
+        WindowGroup(id: SelectiveRemoteWindowID.main) {
             AppLockGate(store: appLock) {
                 ContentView()
                     .background(AppRuntimeLanguageObserver())
+                    .background(SelectiveRemoteMainWindowReference(model: model))
                     .environmentObject(model)
                     .environmentObject(language)
                     .environmentObject(appAppearance)
@@ -431,6 +429,22 @@ struct SelectiveRemoteApp: App {
             }
             SelectiveRemoteCloudCommands(appLock: appLock)
         }
+
+        Window(UpdateLocalization.text(ru: "Управление командами", en: "Manage Teams"),
+               id: SelectiveRemoteWindowID.teams) {
+            AppLockGate(store: appLock) {
+                SelectiveRemoteCloudTeamManagementWindow()
+                    .environmentObject(model)
+                    .toggleStyle(SelectiveRemoteCheckboxToggleStyle())
+            }
+            .environmentObject(language)
+            .environment(\.locale, language.locale)
+            .preferredColorScheme(appAppearance.theme.colorScheme)
+            .frame(minWidth: 650, minHeight: 460)
+        }
+        .defaultSize(width: 940, height: 670)
+        .windowResizability(.contentMinSize)
+        .commandsRemoved()
 
         Settings {
             AppLockGate(store: appLock) {

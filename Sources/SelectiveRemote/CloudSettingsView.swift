@@ -60,7 +60,7 @@ struct CloudSettingsView: View {
     @State private var showsPersonalVaultUpload = false
     @State private var showsPersonalVaultUnlock = false
     @State private var personalVaultUnlockError: String?
-    @State private var showsTeamManagement = false
+    @Environment(\.openWindow) private var openWindow
     @State private var showsDeviceTrust = false
     @State private var personalVaultRecoveryPhrase = ""
     @State private var personalVaultRecoveryConfirmation = ""
@@ -408,7 +408,7 @@ struct CloudSettingsView: View {
                     isRefreshing: accountPhase == .refreshing,
                     errorMessage: inventoryErrorMessage,
                     onRefresh: refreshInventory,
-                    onManage: { showsTeamManagement = true }
+                    onManage: { openWindow(id: SelectiveRemoteWindowID.teams) }
                 )
             }
 
@@ -480,12 +480,13 @@ struct CloudSettingsView: View {
             resetAccountPresentation(endpoint: session.endpoint, preservingSignIn: priorSessionLost)
             if !priorSessionLost { accountErrorMessage = SelectiveRemoteCloudError.authenticationRequired.localizedDescription }
         }
+        .onReceive(NotificationCenter.default.publisher(for: .selectiveRemoteCloudTeamMembershipChanged)) { _ in
+            refreshInventory()
+        }
         .onChange(of: accountUser?.id) { _, _ in
-            showsTeamManagement = false
             SelectiveRemoteCloudSessionTransition.notify()
         }
         .onChange(of: endpoint) { _, _ in
-            showsTeamManagement = false
             if personalVaultEnrollmentPending,
                (try? SelectiveRemoteCloudEndpoint.normalized(endpoint)) != accountSession?.endpoint {
                 model.cancelPersonalVaultEnrollment()
@@ -528,15 +529,6 @@ struct CloudSettingsView: View {
         }
         .sheet(isPresented: $showsConflictReview) {
             conflictReviewSheet
-        }
-        .sheet(isPresented: $showsTeamManagement) {
-            if let url = try? SelectiveRemoteCloudEndpoint.normalized(endpoint) {
-                SelectiveRemoteCloudTeamManagementView(
-                    endpoint: url,
-                    client: client,
-                    onInventoryChanged: refreshInventory
-                )
-            }
         }
         .sheet(isPresented: $showsDeviceTrust) {
             if let url = try? SelectiveRemoteCloudEndpoint.normalized(endpoint) {

@@ -80,6 +80,19 @@ struct SelectiveRemoteTeamHost: Identifiable, Equatable {
     let profile: ConnectionProfile
     let credentials: SelectiveRemoteTeamHostCredentials
     var publication: SelectiveRemotePublishedModelReference? = nil
+
+    func matchesSearch(_ query: String) -> Bool {
+        query.isEmpty || [
+            profile.friendlyName,
+            address,
+            profile.username,
+            teamName,
+            vaultName,
+            profile.group,
+            profile.tags.joined(separator: " "),
+            profile.connectionType.title
+        ].contains { $0.localizedCaseInsensitiveContains(query) }
+    }
 }
 
 struct SelectiveRemoteTeamHostCredentials: Equatable, Sendable {
@@ -1198,6 +1211,7 @@ struct SelectiveRemoteTeamHostsView: View {
     @Binding var selectedHostID: UUID?
     @Binding var requestedAction: SelectiveRemoteTeamHostActionRequest?
     @Binding var searchText: String
+    let route: SelectiveRemoteTeamHostsRoute?
     @ObservedObject private var personalSettingsStore =
         SelectiveRemoteTeamHostPersonalSettingsStore.shared
     let onOpenTerminal: (SelectiveRemoteTeamHost, String, String?) -> Void
@@ -1263,12 +1277,14 @@ struct SelectiveRemoteTeamHostsView: View {
     }
 
     private var selectedHost: SelectiveRemoteTeamHost? {
-        store.hosts.first(where: { $0.id == selectedHostID })
+        store.hosts.first { $0.id == selectedHostID && (route?.contains($0) ?? true) }
     }
 
     private var writableVaults: [SelectiveRemoteTeamHostVaultContext] {
         store.vaults.filter {
-            !SelectiveRemotePublicationPresentation.shared.isPublished(teamID: $0.teamID, vaultID: $0.vaultID) && SelectiveRemoteTeamHostDocumentMutation.isWritable(role: $0.role)
+            (route?.includes(teamID: $0.teamID, vaultID: $0.vaultID) ?? true) &&
+                !SelectiveRemotePublicationPresentation.shared.isPublished(teamID: $0.teamID, vaultID: $0.vaultID) &&
+                SelectiveRemoteTeamHostDocumentMutation.isWritable(role: $0.role)
         }
     }
 
@@ -1278,6 +1294,7 @@ struct SelectiveRemoteTeamHostsView: View {
     }
 
     private var vaultFilteredHosts: [SelectiveRemoteTeamHost] {
+        if let route { return store.hosts.filter(route.contains) }
         let selected = SelectiveRemoteTeamHostVaultFilter.effectiveKeys(
             raw: selectedVaultsRaw, available: store.vaults
         )
@@ -1316,16 +1333,7 @@ struct SelectiveRemoteTeamHostsView: View {
     private var visibleHosts: [SelectiveRemoteTeamHost] {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         return vaultFilteredHosts.filter { host in
-            (selectedFolder.isEmpty || host.profile.group == selectedFolder)
-                && (query.isEmpty || [
-                    host.profile.friendlyName,
-                    host.address,
-                    host.profile.username,
-                    host.teamName,
-                    host.vaultName,
-                    host.profile.group,
-                    host.profile.tags.joined(separator: " ")
-                ].contains { $0.localizedCaseInsensitiveContains(query) })
+            (selectedFolder.isEmpty || host.profile.group == selectedFolder) && host.matchesSearch(query)
         }
         .sorted { lhs, rhs in teamHostComesBefore(lhs, rhs) }
     }
@@ -1354,11 +1362,12 @@ struct SelectiveRemoteTeamHostsView: View {
                                 .font(.system(size: 9, weight: .bold, design: .rounded))
                                 .tracking(1.3)
                                 .foregroundStyle(SelectiveRemoteWorkspaceChrome.accentStrong)
-                            Text(UpdateLocalization.text(
+                            Text(route?.title ?? UpdateLocalization.text(
                                 ru: "Все командные хосты",
                                 en: "All Team Hosts"
                             ))
                             .font(.headline)
+                            .lineLimit(1)
                             Text(UpdateLocalization.text(
                                 ru: "Команды, папки и быстрый выбор",
                                 en: "Teams, folders, and quick selection"
@@ -1367,7 +1376,7 @@ struct SelectiveRemoteTeamHostsView: View {
                             .foregroundStyle(.secondary)
                         }
                         Spacer()
-                        Text("\(store.hosts.count)")
+                        Text("\(route == nil ? store.hosts.count : vaultFilteredHosts.count)")
                             .font(.caption.bold().monospacedDigit())
                             .foregroundStyle(SelectiveRemoteWorkspaceChrome.accentStrong)
                             .padding(.horizontal, 9)
@@ -1540,7 +1549,11 @@ struct SelectiveRemoteTeamHostsView: View {
           }
         }
         .safeAreaInset(edge: .bottom) {
-            SelectiveRemotePublishedFolderStrip(type: "host", selectedVaultKeys: SelectiveRemoteTeamHostVaultFilter.effectiveKeys(raw: selectedVaultsRaw, available: store.vaults))
+            let keys = route.map { target in
+                Set(store.vaults.filter { target.includes(teamID: $0.teamID, vaultID: $0.vaultID) }
+                    .map(SelectiveRemoteTeamHostVaultFilter.key(for:)))
+            } ?? SelectiveRemoteTeamHostVaultFilter.effectiveKeys(raw: selectedVaultsRaw, available: store.vaults)
+            SelectiveRemotePublishedFolderStrip(type: "host", selectedVaultKeys: keys)
         }
         .onAppear {
             normalizeSelection()
@@ -1560,12 +1573,14 @@ struct SelectiveRemoteTeamHostsView: View {
             sanitizeExpansion()
         }
         .onChange(of: expandedTeamIDs) { _, value in
+            guard route == nil else { return }
             NativeCloudWorkspace.current.defaults.set(
                 value.map(\.canonicalCloudString).sorted(),
                 forKey: "SelectiveRemote.team-host.expanded-teams.v1"
             )
         }
         .onChange(of: expandedFolderKeys) { _, value in
+            guard route == nil else { return }
             NativeCloudWorkspace.current.defaults.set(
                 value.sorted(),
                 forKey: "SelectiveRemote.team-host.expanded-folders.v1"
@@ -1822,9 +1837,11 @@ struct SelectiveRemoteTeamHostsView: View {
                 .menuStyle(.borderlessButton)
                 .help(UpdateLocalization.text(ru: "Действия с Team Hosts", en: "Team Host actions"))
             }
-            SelectiveRemoteTeamVaultFilterControl(
-                vaults: store.vaults, rawSelection: $selectedVaultsRaw
-            )
+            if route == nil {
+                SelectiveRemoteTeamVaultFilterControl(
+                    vaults: store.vaults, rawSelection: $selectedVaultsRaw
+                )
+            }
             }
         }
         .padding(.horizontal, 12)
@@ -2741,6 +2758,11 @@ struct SelectiveRemoteTeamHostsView: View {
     }
 
     private func restoreOrInitializeExpansion() {
+        if let route {
+            expandedTeamIDs.insert(route.teamID)
+            expandedFolderKeys.formUnion(teamFolderIDs(outlineItems(in: route.teamID)))
+            return
+        }
         let defaults = NativeCloudWorkspace.current.defaults
         let teamKey = "SelectiveRemote.team-host.expanded-teams.v1"
         let folderKey = "SelectiveRemote.team-host.expanded-folders.v1"
@@ -2798,12 +2820,17 @@ struct SelectiveRemoteTeamHostsView: View {
     }
 
     private func normalizeSelection() {
-        if let selectedHostID,
-           store.hosts.contains(where: { $0.id == selectedHostID }) {
-            if connectionFieldsHostID != selectedHostID { resetConnectionFields() }
+        if let selectedHost {
+            if connectionFieldsHostID != selectedHost.id { resetConnectionFields() }
             return
         }
-        self.selectedHostID = store.hosts.first?.id
+        if let route {
+            selectedHostID = store.hosts.first {
+                route.contains($0) && (route.hostID == nil || $0.id == route.hostID)
+            }?.id
+        } else {
+            selectedHostID = store.hosts.first?.id
+        }
         resetConnectionFields()
     }
 
