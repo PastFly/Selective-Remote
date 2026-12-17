@@ -149,6 +149,7 @@ struct ContentView: View {
     @State private var showsSSHKeyGenerator = false
     @State private var showsSSHDiagnostics = false
     @State private var showsAppearanceSettings = false
+    @State private var usesCompactTitlebarActions = true
     @State private var showsNotifications = false
     @State private var notificationAccountEndpoint: String?
     @State private var notificationAccountID: UUID?
@@ -302,6 +303,21 @@ struct ContentView: View {
                 )
         } detail: {
             detail
+        }
+        .onGeometryChange(for: Bool.self) { proxy in
+            proxy.size.width <= 1_100
+        } action: { compact in
+            usesCompactTitlebarActions = compact
+        }
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                SelectiveRemoteWorkspaceActions(
+                    model: model,
+                    sftpWorkspace: model.sftpWorkspace,
+                    compact: usesCompactTitlebarActions,
+                    openConnectionCenter: { setMainArea(.connectionCenter) }
+                )
+            }
         }
         .background {
             AppWindowBackdrop(appearance: appAppearance.snapshot)
@@ -613,8 +629,11 @@ struct ContentView: View {
                     await refreshNotificationSources()
                 }
             }
-            .onReceive(NotificationCenter.default.publisher(for: .selectiveRemoteCloudSessionChanged)) { _ in
-                if teamHostsRouteEpoch != currentCloudSessionEpoch { clearTeamHostsRoute() }
+            .onReceive(NotificationCenter.default.publisher(for: .selectiveRemoteCloudSessionChanged)) { notification in
+                if SelectiveRemoteCloudSessionTransition.invalidatesTeamManagement(notification)
+                    || teamHostsRouteEpoch != currentCloudSessionEpoch {
+                    clearTeamHostsRoute()
+                }
                 notificationAccountID = nil
                 notificationCenter.setAccount(nil)
                 refreshCloudSessionAvailability { _ in
@@ -708,6 +727,23 @@ struct ContentView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            HStack {
+                let settings = UpdateLocalization.text(ru: "Настройки", en: "Settings")
+                Button {
+                    openSettings()
+                } label: {
+                    Label(settings, systemImage: "gearshape")
+                        .labelStyle(.iconOnly)
+                }
+                .buttonStyle(.borderless)
+                .help("\(settings) (⌘,)")
+                .accessibilityIdentifier("sidebar.settings")
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 13)
+            .padding(.vertical, 6)
+        }
         .background {
             LinearGradient(
                 colors: [
@@ -730,9 +766,9 @@ struct ContentView: View {
 
     private var sidebarHeader: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 12) {
+            HStack(spacing: 8) {
                 ZStack {
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
                         .fill(
                             LinearGradient(
                                 colors: [
@@ -744,41 +780,31 @@ struct ContentView: View {
                             )
                         )
                     Image(systemName: "network")
-                        .font(.system(size: 19, weight: .semibold))
+                        .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(.white)
                 }
-                .frame(width: 42, height: 42)
-                .shadow(
-                    color: SelectiveRemoteWorkspaceChrome.accent.opacity(0.20),
-                    radius: 10,
-                    y: 4
-                )
+                .frame(width: 29, height: 29)
 
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(AppBrand.name)
-                        .font(.title3.bold())
-                        .lineLimit(1)
-                    Text("\(AppBrand.tagline) · \(AppBuildInfo.displayText)")
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                }
-                .layoutPriority(1)
+                Text(AppBrand.name)
+                    .font(.headline)
+                    .lineLimit(1)
+                    .layoutPriority(1)
                 Spacer(minLength: 6)
                 sidebarModeButton
                 notificationBell
                 Button {
                     showsAppearanceSettings.toggle()
                 } label: {
-                    Image(systemName: "paintpalette")
+                    Label(UpdateLocalization.text(ru: "Оформление", en: "Appearance"), systemImage: "paintpalette")
+                        .labelStyle(.iconOnly)
                 }
                 .buttonStyle(.borderless)
                 // This is an auxiliary mouse action, not the primary action of
                 // the window. Excluding it from the key-view loop prevents
                 // macOS from painting it as selected immediately after launch.
                 .focusable(false)
-                .help("Оформление приложения и терминала")
+                .help(UpdateLocalization.text(ru: "Оформление приложения и терминала",
+                                              en: "App and Terminal Appearance"))
                 .popover(isPresented: $showsAppearanceSettings, arrowEdge: .top) {
                     TerminalAppearanceView(
                         store: terminalAppearance,
@@ -787,85 +813,44 @@ struct ContentView: View {
                 }
             }
 
-            if model.availableUpdateVersion != nil || model.showsUpdatePopover ||
-                model.runningSessionCount > 0 ||
-                model.runningSSHTunnelCount > 0 {
-                HStack(spacing: 8) {
-                    if model.availableUpdateVersion != nil || model.showsUpdatePopover {
-                        let version = model.availableUpdateVersion
-                        Button {
-                            model.showsUpdatePopover.toggle()
-                        } label: {
-                            Label {
-                                Text(
-                                    model.updateOperationDescription ?? version.map { version in
-                                        UpdateLocalization.text(ru: "Обновление \(version)", en: "Update \(version)")
-                                    } ?? UpdateLocalization.text(ru: "Обновления", en: "Updates")
-                                )
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.85)
-                            } icon: {
-                                Image(systemName: "arrow.down.circle.fill")
-                            }
-                            .font(.caption.bold())
-                            .foregroundStyle(Color.accentColor)
-                        }
-                        .buttonStyle(.borderless)
-                        .focusable(false)
-                        .layoutPriority(1)
-                        .help(
-                            UpdateLocalization.text(ru: "Обновления Selective Remote",
-                                                    en: "Selective Remote Updates")
+            if model.availableUpdateVersion != nil || model.showsUpdatePopover {
+                let version = model.availableUpdateVersion
+                Button {
+                    model.showsUpdatePopover.toggle()
+                } label: {
+                    Label {
+                        Text(
+                            model.updateOperationDescription ?? version.map { version in
+                                UpdateLocalization.text(ru: "Обновление \(version)", en: "Update \(version)")
+                            } ?? UpdateLocalization.text(ru: "Обновления", en: "Updates")
                         )
-                        .popover(isPresented: $model.showsUpdatePopover, arrowEdge: .bottom) {
-                            UpdateExperiencePopover(model: model)
-                        }
-                        .transition(.opacity.combined(with: .scale(scale: 0.96)))
-                        .animation(
-                            reduceMotion ? nil : .easeInOut(duration: 0.2),
-                            value: version
-                        )
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                    } icon: {
+                        Image(systemName: "arrow.down.circle.fill")
                     }
-                    Spacer(minLength: 4)
-                    if model.runningSessionCount > 0 {
-                        Label("\(model.runningSessionCount)", systemImage: "bolt.fill")
-                            .font(.caption.bold())
-                            .foregroundStyle(Color.green)
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 5)
-                            .background(Color.green.opacity(0.12), in: Capsule())
-                            .fixedSize(horizontal: true, vertical: false)
-                            .help(
-                                UpdateLocalization.text(
-                                    ru: "Активных RDP-сессий: \(model.runningSessionCount)",
-                                    en: "Active RDP sessions: \(model.runningSessionCount)"
-                                )
-                            )
-                    }
-                    if model.runningSSHTunnelCount > 0 {
-                        Label(
-                            "\(model.runningSSHTunnelCount)",
-                            systemImage: "arrow.left.arrow.right"
-                        )
-                        .font(.caption.bold())
-                        .foregroundStyle(Color.orange)
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 5)
-                        .background(Color.orange.opacity(0.12), in: Capsule())
-                        .fixedSize(horizontal: true, vertical: false)
-                        .help(
-                            UpdateLocalization.text(
-                                ru: "Активных SSH-туннелей: \(model.runningSSHTunnelCount)",
-                                en: "Active SSH tunnels: \(model.runningSSHTunnelCount)"
-                            )
-                        )
-                    }
+                    .font(.caption.bold())
+                    .foregroundStyle(Color.accentColor)
                 }
+                .buttonStyle(.borderless)
+                .focusable(false)
+                .layoutPriority(1)
+                .help(
+                    UpdateLocalization.text(ru: "Обновления Selective Remote",
+                                            en: "Selective Remote Updates")
+                )
+                .popover(isPresented: $model.showsUpdatePopover, arrowEdge: .bottom) {
+                    UpdateExperiencePopover(model: model)
+                }
+                .transition(.opacity.combined(with: .scale(scale: 0.96)))
+                .animation(
+                    reduceMotion ? nil : .easeInOut(duration: 0.2),
+                    value: version
+                )
             }
         }
-        .padding(.horizontal, 18)
-        .padding(.top, 18)
-        .padding(.bottom, 16)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
     }
 
     private var sidebarHostSearch: some View {

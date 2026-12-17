@@ -64,7 +64,9 @@ struct SelectiveRemoteCloudTeamManagementWindow: View {
 
     var body: some View {
         Group {
-            if let endpoint {
+            if model.cloudSignInPresentation != nil {
+                ProgressView(UpdateLocalization.text(ru: "Вход в Cloud…", en: "Signing in to Cloud…"))
+            } else if let endpoint {
                 SelectiveRemoteCloudTeamManagementView(
                     endpoint: endpoint,
                     client: client,

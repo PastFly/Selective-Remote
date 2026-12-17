@@ -3,8 +3,17 @@ import SwiftUI
 
 @MainActor
 enum SelectiveRemoteCloudSessionTransition {
-    static func notify() {
-        NotificationCenter.default.post(name: .selectiveRemoteCloudSessionChanged, object: nil)
+    enum Event: Equatable, Sendable {
+        case signingIn
+        case accountObserved
+    }
+
+    static func notify(_ event: Event) {
+        NotificationCenter.default.post(name: .selectiveRemoteCloudSessionChanged, object: event)
+    }
+
+    nonisolated static func invalidatesTeamManagement(_ notification: Notification) -> Bool {
+        (notification.object as? Event) != .accountObserved
     }
 }
 
@@ -484,7 +493,7 @@ struct CloudSettingsView: View {
             refreshInventory()
         }
         .onChange(of: accountUser?.id) { _, _ in
-            SelectiveRemoteCloudSessionTransition.notify()
+            SelectiveRemoteCloudSessionTransition.notify(.accountObserved)
         }
         .onChange(of: endpoint) { _, _ in
             if personalVaultEnrollmentPending,
@@ -813,15 +822,19 @@ struct CloudSettingsView: View {
 
     private func signIn(email: String, password: String, endpoint url: URL) {
         model.cancelPersonalVaultEnrollment()
-        SelectiveRemoteCloudSessionTransition.notify()
         signInPriorSessionLoss = accountSession.map { .init(endpoint: $0.endpoint, epoch: $0.epoch) }
         accountPresentationGeneration = UUID()
         let generation = accountPresentationGeneration
+        model.cloudSignInPresentation = generation
+        SelectiveRemoteCloudSessionTransition.notify(.signingIn)
         accountEndpoint = url.absoluteString
         accountPhase = .signingIn
         accountErrorMessage = nil
         inventoryErrorMessage = nil
         Task { @MainActor in
+            defer {
+                if model.cloudSignInPresentation == generation { model.cloudSignInPresentation = nil }
+            }
             do {
                 try NativeCloudWorkspace.checkCloudEndpoint(url)
                 localOwner = try NativeCloudWorkspace.currentOwner()

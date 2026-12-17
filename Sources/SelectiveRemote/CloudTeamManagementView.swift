@@ -215,6 +215,11 @@ struct SelectiveRemoteCloudTeamManagementView: View {
                 }
             )
         }
+        .onReceive(NotificationCenter.default.publisher(for: .selectiveRemoteCloudSessionChanged)) { notification in
+            if SelectiveRemoteCloudSessionTransition.invalidatesTeamManagement(notification) {
+                invalidateAccessSession()
+            }
+        }
         .onDisappear { invalidateAccessSession() }
     }
 
