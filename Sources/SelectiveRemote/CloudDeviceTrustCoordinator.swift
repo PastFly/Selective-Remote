@@ -60,8 +60,10 @@ final class SelectiveRemoteCloudDeviceTrustCoordinator {
         return try P256.Signing.PublicKey(x963Representation: raw)
     }
 
-    func inspect() async throws -> Inspection {
-        let identity = try await identities.identity(endpoint: endpoint, deviceID: deviceID)
+    func inspect(requireExistingIdentity: Bool = false) async throws -> Inspection {
+        let identity = try await identities.identity(
+            endpoint: endpoint, deviceID: deviceID, requireExisting: requireExistingIdentity
+        )
         let snapshot = try await client.deviceTrustSnapshot(endpoint: endpoint)
         let pin = try local.pin(endpoint: endpoint, accountID: accountID)
         let root = try local.root(endpoint: endpoint, accountID: accountID)
@@ -177,6 +179,11 @@ final class SelectiveRemoteCloudDeviceTrustCoordinator {
     func requestApproval() async throws {
         let current = try await inspect()
         guard current.phase == .paired else { throw SelectiveRemoteDeviceTrustError.untrustedRoot }
+        let requests = try await client.deviceTrustRequests(endpoint: endpoint)
+        guard !requests.contains(where: {
+            $0.deviceID == deviceID && $0.publicKey == current.identity.publicKey
+                && ["pending", "challenged", "answered"].contains($0.status)
+        }) else { return }
         _ = try await client.deviceTrustCreateRequest(endpoint: endpoint,
             publicKey: current.identity.publicKey, keyVersion: 1)
     }
@@ -195,11 +202,28 @@ final class SelectiveRemoteCloudDeviceTrustCoordinator {
             publicKey: pending.publicKey, keyVersion: version + 1)
     }
 
+    func answerPairedDeviceChallenge(_ request: SelectiveRemoteCloudDeviceTrustRequest) async throws {
+        guard request.deviceID == deviceID, request.keyVersion == 1,
+              try local.pin(endpoint: endpoint, accountID: accountID) != nil else { return }
+        try await answer(request, requiresPairing: true)
+    }
+
     func answer(_ request: SelectiveRemoteCloudDeviceTrustRequest) async throws {
+        try await answer(request, requiresPairing: false)
+    }
+
+    private func answer(
+        _ request: SelectiveRemoteCloudDeviceTrustRequest,
+        requiresPairing: Bool
+    ) async throws {
         guard request.deviceID == deviceID, request.status == "challenged",
-              let challengeID = request.challengeID
+              request.challengeState == "offered", let challengeID = request.challengeID
         else { throw SelectiveRemoteDeviceTrustError.invalidRecord }
-        let current = try await inspect()
+        let current = try await inspect(requireExistingIdentity: requiresPairing)
+        if requiresPairing {
+            guard current.pin != nil, current.phase == .paired
+            else { throw SelectiveRemoteDeviceTrustError.untrustedRoot }
+        }
         let identity = request.keyVersion > 1
             ? try local.pendingRekey(endpoint: endpoint, accountID: accountID,
                 deviceID: deviceID) : current.identity
@@ -207,14 +231,17 @@ final class SelectiveRemoteCloudDeviceTrustCoordinator {
         else { throw SelectiveRemoteDeviceTrustError.untrustedRoot }
         let relayed = try await client.deviceTrustChallenge(endpoint: endpoint,
             requestID: request.requestID, challengeID: challengeID)
+        let now = Int(Date().timeIntervalSince1970)
         guard relayed.state == "offered", relayed.challenge.accountID == accountID,
               relayed.challenge.requestID == request.requestID,
               relayed.challenge.deviceID == deviceID,
-              relayed.challenge.publicKey == identity.publicKey
+              relayed.challenge.publicKey == identity.publicKey,
+              now >= relayed.challenge.issuedAt, now < relayed.challenge.expiresAt
         else { throw SelectiveRemoteDeviceTrustError.invalidRecord }
         let proof = try SelectiveRemoteDeviceTrustV1.answerPossessionChallenge(
             relayed.challenge, devicePrivateKey: identity.privateKey,
             devicePublicKey: identity.publicKey)
+        try Task.checkCancellation()
         try await client.deviceTrustAnswerChallenge(endpoint: endpoint,
             requestID: request.requestID, challengeID: challengeID, proof: proof)
     }
@@ -283,6 +310,7 @@ final class SelectiveRemoteCloudDeviceTrustCoordinator {
         let certificates = try activeCertificates(current, except: pending.deviceID) + [certificate]
         let checkpoint = try SelectiveRemoteDeviceTrustV1.signDirectory(root: root,
             accountID: accountID, version: version + 1, certificates: certificates)
+        try Task.checkCancellation()
         try await client.deviceTrustApprove(endpoint: endpoint, requestID: pending.requestID,
             challengeID: pending.challengeID,
             rootPublicKey: root.publicKey.x963Representation.selectiveRemoteBase64URL,

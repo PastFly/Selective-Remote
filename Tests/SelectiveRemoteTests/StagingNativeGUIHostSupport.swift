@@ -131,9 +131,12 @@ final class StagingNativeStores: SelectiveRemotePublicationProtectedStorage, Sel
     let accountID: UUID
     let deviceID: UUID
     let storage: any SelectiveRemotePublicationProtectedStorage
+    private let fixtureTrustRoot: P256.Signing.PrivateKey?
     private let lock = NSLock()
-    init(endpoint: URL, accountID: UUID, deviceID: UUID, storage: any SelectiveRemotePublicationProtectedStorage) {
+    init(endpoint: URL, accountID: UUID, deviceID: UUID, storage: any SelectiveRemotePublicationProtectedStorage,
+         fixtureTrustRoot: P256.Signing.PrivateKey? = nil) {
         self.endpoint = endpoint; self.accountID = accountID; self.deviceID = deviceID; self.storage = storage
+        self.fixtureTrustRoot = fixtureTrustRoot
     }
     private func bound(_ endpoint: URL, _ account: UUID? = nil, _ device: UUID? = nil) throws {
         guard endpoint == self.endpoint, account == nil || account == accountID,
@@ -166,7 +169,10 @@ final class StagingNativeStores: SelectiveRemotePublicationProtectedStorage, Sel
         }
     }
     func removePrivateKey(for endpoint: URL, deviceID: UUID) throws { throw StagingRealProbeError.protection }
-    func root(endpoint: URL, accountID: UUID) throws -> P256.Signing.PrivateKey? { try bound(endpoint, accountID); return nil }
+    func root(endpoint: URL, accountID: UUID) throws -> P256.Signing.PrivateKey? {
+        try bound(endpoint, accountID)
+        return fixtureTrustRoot
+    }
     func bootstrapBundle(endpoint: URL, accountID: UUID) throws -> SelectiveRemoteDeviceTrustBootstrapBundle? { try bound(endpoint, accountID); return nil }
     func pendingRekey(endpoint: URL, accountID: UUID, deviceID: UUID) throws -> SelectiveRemoteTeamDeviceIdentity? { try bound(endpoint, accountID, deviceID); return nil }
     func saveRootIfAbsent(_ root: P256.Signing.PrivateKey, endpoint: URL, accountID: UUID) throws -> P256.Signing.PrivateKey { throw StagingRealProbeError.protection }

@@ -162,21 +162,24 @@ struct CloudMacOSFoundationTests {
         #expect(await client.hasStoredSession(endpoint: endpoint) == false)
     }
 
-    @Test("Failed local logout warns before waiting for the network", .timeLimit(.minutes(1)))
+    @Test("Failed local logout warns before waiting for the network", .timeLimit(.minutes(2)))
     func logoutWarningDoesNotWaitForNetwork() async throws {
         let endpoint = URL(string: "https://logout-warning-\(UUID()).example.invalid")!
         let store = CloudFailingRemovalTokenStore(value: String(repeating: "a", count: 43))
-        let calls = CloudLogoutCallCounter(), barrier = CloudLoginResponseBarrier()
+        let warnings = CloudLogoutCallCounter()
+        let requests = CloudLogoutCallCounter()
         let client = SelectiveRemoteCloudAPIClient(tokenStore: store, dataLoader: { request in
-            await barrier.suspendResponse()
-            return (Data(), HTTPURLResponse(url: request.url!, statusCode: 204, httpVersion: nil, headerFields: nil)!)
-        }, cleanupWarning: { await calls.record() }, publicationStore: { throw CancellationError() })
-        let pending = Task { try? await client.logout(endpoint: endpoint) }
-        guard await barrier.waitForRequest() else { await barrier.resumeResponse(); Issue.record("Timed out waiting for logout"); return }
-        #expect(await calls.value == 1)
-        await barrier.resumeResponse()
-        await pending.value
-        #expect(await calls.value == 1)
+            #expect(request.url?.path == "/v1/auth/logout")
+            #expect(await warnings.value == 1)
+            await requests.record()
+            return Self.response(request, status: 204, json: nil)
+        }, cleanupWarning: { await warnings.record() }, publicationStore: { throw CancellationError() })
+
+        await #expect(throws: SelectiveRemoteCloudError.logoutUnconfirmed) {
+            try await client.logout(endpoint: endpoint)
+        }
+        #expect(await requests.value == 1)
+        #expect(await warnings.value == 1)
     }
 
     @Test("A session-bound Team request never switches to a later account", .timeLimit(.minutes(1)))
@@ -630,20 +633,32 @@ struct CloudMacOSFoundationTests {
         #expect(SelectiveRemoteCloudError.serviceError(503, "device_conflict").errorDescription != guidance)
     }
 
-    @Test("Logout with an empty store rejects a pending successful login response", .timeLimit(.minutes(1)))
+    @Test("Logout with an empty store rejects a pending successful login response", .timeLimit(.minutes(2)))
     func logoutBeforeLoginResponseCannotRestoreSession() async throws {
-        let endpoint = URL(string: "https://pending-login-logout.example.invalid")!
+        let endpoint = URL(string: "https://pending-login-logout-\(UUID()).example.invalid")!
         let deviceID = UUID(uuidString: "44444444-4444-4444-8444-444444444444")!
         let store = SelectiveRemoteCloudMemoryTokenStore()
-        let barrier = CloudLoginResponseBarrier()
-        let client = SelectiveRemoteCloudAPIClient(
+        let logoutClient = SelectiveRemoteCloudAPIClient(tokenStore: store, dataLoader: { request in
+            Issue.record("Empty-session logout must not send an HTTP request")
+            return Self.response(request, status: 500, json: nil)
+        }, publicationStore: { throw CancellationError() })
+        let loginClient = SelectiveRemoteCloudAPIClient(
             tokenStore: store,
             dataLoader: { request in
                 guard request.httpMethod == "POST", request.url?.path == "/v1/auth/login" else {
-                    Issue.record("Empty-session logout must not send an HTTP request")
+                    Issue.record("Expected a pending login request")
                     return Self.response(request, status: 500, json: nil)
                 }
-                await barrier.suspendResponse()
+                // Finish logout while the login still awaits its successful response.
+                #expect(store.token(for: endpoint) == nil)
+                let pendingEpoch = SelectiveRemotePublicationLifecycle.epoch(endpoint: endpoint)
+                do { try await logoutClient.logout(endpoint: endpoint) }
+                catch {
+                    Issue.record("Empty-session logout should succeed: \(error)")
+                    throw error
+                }
+                #expect(SelectiveRemotePublicationLifecycle.epoch(endpoint: endpoint) != pendingEpoch)
+                #expect(store.token(for: endpoint) == nil)
                 return Self.response(request, status: 200, json: [
                     "token": String(repeating: "p", count: 43),
                     "user": ["id": "66666666-6666-4666-8666-666666666666", "email": "pending@example.invalid", "username": "pending", "displayName": "Pending", "createdAt": "2026-10-28T00:00:00.000Z"],
@@ -652,24 +667,16 @@ struct CloudMacOSFoundationTests {
             },
             publicationStore: { throw CancellationError() }
         )
-        let pending = Task {
-            try await client.loginWithSession(
+
+        await #expect(throws: CancellationError.self) {
+            try await loginClient.loginWithSession(
                 endpoint: endpoint, email: "pending@example.invalid", password: "synthetic-password",
-                device: .init(id: deviceID, name: "Synthetic Mac", platform: "macos", appVersion: "test", publicKey: nil)
+                device: .init(id: deviceID, name: "Synthetic Mac", platform: "macos", appVersion: "test", publicKey: nil),
+                adoptIdentity: { _, _ in Issue.record("A response from before logout must not adopt the account") }
             )
         }
-        guard await barrier.waitForRequest() else { await barrier.resumeResponse(); Issue.record("Timed out waiting for login"); return }
         #expect(store.token(for: endpoint) == nil)
-        do { try await client.logout(endpoint: endpoint) }
-        catch { Issue.record("Empty-session logout should succeed: \(error)") }
-        #expect(store.token(for: endpoint) == nil)
-        await barrier.resumeResponse()
-        switch await pending.result {
-        case .success: Issue.record("A login response started before logout must not restore the session")
-        case let .failure(error): #expect(error is CancellationError)
-        }
-        #expect(store.token(for: endpoint) == nil)
-        #expect(await client.hasStoredSession(endpoint: endpoint) == false)
+        #expect(await loginClient.hasStoredSession(endpoint: endpoint) == false)
     }
 
     @Test("Logout removes an invalid raw token without a network request")

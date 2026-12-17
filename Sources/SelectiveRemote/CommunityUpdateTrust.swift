@@ -15,7 +15,7 @@ enum CommunityUpdateConfiguration: Sendable {
     case invalid
 }
 
-struct CommunityUpdateTrust: Sendable {
+struct CommunityUpdateTrust: Equatable, Sendable {
     let feedURL: URL
     let prereleaseFeedURL: URL?
     let bundleIdentifier: String

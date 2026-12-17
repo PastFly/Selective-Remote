@@ -183,8 +183,26 @@ struct SelectiveRemoteApp: App {
     private let syncPresentation = SyncPresentationStore.shared
 
     private static func acquireStorageLease() -> NativeStorageLease {
+        let launchedBundle = Bundle.main.bundleURL
+        let launchFolder = launchedBundle.deletingLastPathComponent()
+        if launchFolder.lastPathComponent.hasPrefix(".selective-remote-update."),
+           launchedBundle.lastPathComponent == "Failed.app" ||
+             (launchedBundle.lastPathComponent == "Previous.app" &&
+               FileManager.default.fileExists(atPath: launchFolder.appending(path: "Expected").path)) {
+            let alert = NSAlert()
+            alert.messageText = UpdateLocalization.text(
+                ru: "Установка обновления отменена", en: "Update installation was cancelled"
+            )
+            alert.informativeText = UpdateLocalization.text(
+                ru: "Откройте предыдущую версию Selective Remote.",
+                en: "Open the previous version of Selective Remote."
+            )
+            alert.runModal()
+            Darwin.exit(EXIT_FAILURE)
+        }
         do {
             let lease = try NativeStorageLease()
+            try UpdateInstallationScript.recordCommunityStartup("Initializing")
             try NativeCloudWorkspace.prepareLaunch()
             let workspace = NativeCloudWorkspace.current
             try NativeStorageMigration.prepare(workspace.defaults)
@@ -285,6 +303,7 @@ struct SelectiveRemoteApp: App {
                         }
                     }
             }
+            .onAppear { try? UpdateInstallationScript.recordCommunityStartup("Started") }
             .onChange(of: appLock.isLocked, initial: true) { previous, locked in
                 model.personalVaultEnrollmentAllowed = !locked
                 if locked { model.cancelPersonalVaultEnrollment() }

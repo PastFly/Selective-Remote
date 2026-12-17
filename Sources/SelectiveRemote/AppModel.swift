@@ -371,6 +371,9 @@ final class AppModel: NSObject, ObservableObject {
     }
     @Published private(set) var latestSnippetRun: TerminalSnippetRunSummary?
     @Published var updateMessage: String?
+    @Published var showsUpdatePopover = false
+    @Published private(set) var updateInstallationRolledBack =
+        ProcessInfo.processInfo.arguments.contains(UpdateInstallationScript.rollbackArgument)
     @Published private(set) var isCheckingForUpdates = false
     @Published private(set) var updateCheckFailed = false
     @Published private var availableOfficialUpdate: SelectiveRemoteUpdateManifest?
@@ -381,12 +384,13 @@ final class AppModel: NSObject, ObservableObject {
         availableOfficialUpdate ?? availableCommunityUpdate?.manifest
     }
     var hasOfficialUpdate: Bool { availableOfficialUpdate != nil }
+    var hasInstallableUpdate: Bool { hasOfficialUpdate || availableCommunityUpdate != nil }
     var canInstallAvailableUpdateAndRestart: Bool {
-        hasOfficialUpdate && !isUpdateInstallationQueued && updateDownloadStage != .installing
+        hasInstallableUpdate && !isUpdateInstallationQueued && updateDownloadStage != .installing
     }
     var canOpenDownloadedCommunityUpdate: Bool {
         downloadedUpdateDMGURL != nil && updateDownloadStage == .ready
-            && (availableCommunityUpdate != nil || availableGitHubRelease?.download != nil)
+            && availableCommunityUpdate == nil && availableGitHubRelease?.download != nil
     }
     @Published private(set) var updateChannel = UserDefaults.standard.string(
         forKey: "SelectiveRemote.update.channel.v1"
@@ -399,16 +403,19 @@ final class AppModel: NSObject, ObservableObject {
         availableUpdateManifest?.downloadURL ?? availableGitHubRelease?.download?.url
     }
     @Published private(set) var isDownloadingUpdate = false
-    @Published private(set) var updateDownloadProgress = 0.0
+    @Published private(set) var updateDownloadProgress: UpdateDownloadProgress?
     @Published private(set) var updateDownloadStage: UpdateDownloadStage = .idle
     private enum UpdateInstallRequest { case user, automatic }
     @Published private var updateInstallRequest: UpdateInstallRequest?
     var isUpdateInstallationQueued: Bool { updateInstallRequest != nil }
+    var updateDownloadProgressDetail: String? {
+        updateDownloadProgress?.detail(locale: UpdateLocalization.locale)
+    }
     var updateOperationDescription: String? {
         switch updateDownloadStage {
         case .downloading:
-            let percent = Int(updateDownloadProgress * 100)
-            return UpdateLocalization.text(ru: "Загрузка DMG… \(percent)%", en: "Downloading DMG… \(percent)%")
+            let title = UpdateLocalization.text(ru: "Загрузка DMG…", en: "Downloading DMG…")
+            return updateDownloadProgressDetail.map { "\(title) \($0)" } ?? title
         case .verifying:
             return UpdateLocalization.text(ru: "Проверка DMG…", en: "Verifying DMG…")
         case .installing:
@@ -641,6 +648,7 @@ final class AppModel: NSObject, ObservableObject {
         }
 
         super.init()
+        showsUpdatePopover = updateInstallationRolledBack
         lastSuccessfulUpdateCheckDate = storedUpdateCheckDate
         passwordStoredProfileIDs = Set(
             workspaceDefaults.stringArray(forKey: storedPasswordProfilesKey) ?? []
@@ -675,7 +683,7 @@ final class AppModel: NSObject, ObservableObject {
             try? await Task.sleep(for: .seconds(3))
             guard let self, !Task.isCancelled else { return }
             if self.automaticallyCheckForUpdates {
-                self.checkForUpdates(announcesUpToDate: false, offersUpdateOnLaunch: true)
+                self.checkForUpdates(announcesUpToDate: false)
             }
             while !Task.isCancelled {
                 do {
@@ -5131,13 +5139,12 @@ final class AppModel: NSObject, ObservableObject {
     }
 
     func checkForUpdates() {
+        showsUpdatePopover = true
         checkForUpdates(announcesUpToDate: true)
     }
 
     func checkForUpdatesFromSettings() {
-        // Settings already renders checking / up-to-date / available states inline.
-        // Do not publish updateMessage here: ContentView owns that alert and would
-        // steal key-window focus from the separate SwiftUI Settings scene.
+        // Settings keeps this feedback in its own window.
         checkForUpdates(announcesUpToDate: false)
     }
 
@@ -5175,7 +5182,7 @@ final class AppModel: NSObject, ObservableObject {
         checkForUpdates(announcesUpToDate: false)
     }
 
-    private func checkForUpdates(announcesUpToDate: Bool, offersUpdateOnLaunch: Bool = false) {
+    private func checkForUpdates(announcesUpToDate: Bool) {
         guard !isUpdateOperationInProgress else { return }
         let channel = updateChannel
         let generation = updateChannelGeneration
@@ -5255,8 +5262,7 @@ final class AppModel: NSObject, ObservableObject {
                                 ru: "Доступна новая версия \(AppBrand.name) \(manifest.displayVersion).",
                                 en: "Version \(manifest.displayVersion) of \(AppBrand.name) is available."
                             ),
-                            manualCheck: announcesUpToDate,
-                            offersUpdateOnLaunch: offersUpdateOnLaunch
+                            manualCheck: announcesUpToDate
                         )
                     }
                 case let .incompatible(manifest):
@@ -5277,8 +5283,7 @@ final class AppModel: NSObject, ObservableObject {
                             ru: "Доступна новая версия \(AppBrand.name) \(version).",
                             en: "Version \(version) of \(AppBrand.name) is available."
                         ),
-                        manualCheck: announcesUpToDate,
-                        offersUpdateOnLaunch: offersUpdateOnLaunch
+                        manualCheck: announcesUpToDate
                     )
                 case let .githubRelease(release):
                     announceAvailableUpdate(
@@ -5287,8 +5292,7 @@ final class AppModel: NSObject, ObservableObject {
                             ru: "Доступна новая версия \(AppBrand.name) \(release.version).",
                             en: "A new version of \(AppBrand.name), \(release.version), is available."
                         ),
-                        manualCheck: announcesUpToDate,
-                        offersUpdateOnLaunch: offersUpdateOnLaunch
+                        manualCheck: announcesUpToDate
                     )
                 }
                 applyAutomaticUpdateSettings()
@@ -5308,13 +5312,11 @@ final class AppModel: NSObject, ObservableObject {
     private func announceAvailableUpdate(
         _ version: String,
         message: String,
-        manualCheck: Bool,
-        offersUpdateOnLaunch: Bool
+        manualCheck: Bool
     ) {
-        let seenVersion = UserDefaults.standard.string(forKey: lastSeenUpdateVersionKey)
-        if manualCheck || (offersUpdateOnLaunch && NSApp?.isActive == true && seenVersion != version) {
+        if manualCheck {
             updateMessage = message
-        } else {
+        } else if NSApp?.isActive != true {
             notifyUpdateIfNeeded(version: version)
         }
     }
@@ -5332,7 +5334,7 @@ final class AppModel: NSObject, ObservableObject {
         downloadedUpdateDMGURL = nil
         downloadedUpdateUsesCustomDestination = false
         updateInstallError = nil
-        updateDownloadProgress = 0
+        updateDownloadProgress = nil
         updateDownloadStage = .idle
     }
 
@@ -5343,6 +5345,7 @@ final class AppModel: NSObject, ObservableObject {
 
     func requestAvailableUpdateInstallation() {
         guard canInstallAvailableUpdateAndRestart else { return }
+        updateInstallationRolledBack = false
         updateInstallRequest = .user
         if downloadedUpdateDMGURL == nil, !isDownloadingUpdate {
             downloadAvailableUpdate()
@@ -5398,7 +5401,7 @@ final class AppModel: NSObject, ObservableObject {
     }
 
     private func finishQueuedUpdateInstallation() {
-        guard hasOfficialUpdate, !isCheckingForUpdates, !isDownloadingUpdate, updateDownloadStage == .ready,
+        guard hasInstallableUpdate, !isCheckingForUpdates, !isDownloadingUpdate, updateDownloadStage == .ready,
               let request = updateInstallRequest else { return }
         if request == .automatic {
             guard canInstallUpdateAutomatically else {
@@ -5487,7 +5490,7 @@ final class AppModel: NSObject, ObservableObject {
         let publishedByteCount = availableCommunityUpdate?.byteCount
         let generation = updateChannelGeneration
         isDownloadingUpdate = true
-        updateDownloadProgress = 0
+        updateDownloadProgress = nil
         updateDownloadStage = .downloading
         updateInstallError = nil
         updateDownloadTask = Task { @MainActor [weak self] in
@@ -5506,7 +5509,8 @@ final class AppModel: NSObject, ObservableObject {
                     publishedSHA256: publishedSHA256,
                     publishedByteCount: publishedByteCount,
                     progress: { [weak self] value in
-                        guard let self, self.updateChannelGeneration == generation else { return }
+                        guard let self, self.updateChannelGeneration == generation,
+                              self.updateDownloadProgress != value else { return }
                         self.updateDownloadProgress = value
                     },
                     stage: { [weak self] stage in
@@ -5531,10 +5535,30 @@ final class AppModel: NSObject, ObservableObject {
     }
 
     private func installDownloadedUpdateAndRestart(automatically: Bool) {
-        guard let manifest = availableOfficialUpdate, !isDownloadingUpdate,
-              updateDownloadStage != .installing, let downloadedUpdateDMGURL else { return }
+        guard !isDownloadingUpdate, updateDownloadStage != .installing,
+              let downloadedUpdateDMGURL, hasInstallableUpdate else { return }
         updateInstallError = nil
         updateDownloadStage = .installing
+        if let community = availableCommunityUpdate {
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                do {
+                    let mounted = try await UpdateInstaller.mountValidatedCommunityDMG(
+                        downloadedUpdateDMGURL, expected: community
+                    )
+                    try UpdateInstaller.installAndRestart(mounted, retention: .keepAfterInstallation)
+                } catch {
+                    self.updateDownloadStage = .ready
+                    self.updateInstallError = error.localizedDescription
+                }
+            }
+            return
+        }
+
+        guard let manifest = availableOfficialUpdate else {
+            updateDownloadStage = .ready
+            return
+        }
         let defaults = UserDefaults.standard
         var attemptsBeforeHandoff: [String]?
         do {
@@ -5567,34 +5591,7 @@ final class AppModel: NSObject, ObservableObject {
 
     func openDownloadedCommunityUpdate() {
         guard canOpenDownloadedCommunityUpdate, let downloadedUpdateDMGURL else { return }
-        guard let update = availableCommunityUpdate else {
-            openUpdateImage(downloadedUpdateDMGURL)
-            return
-        }
-
-        let generation = updateChannelGeneration
-        isDownloadingUpdate = true
-        updateDownloadStage = .verifying
-        updateInstallError = nil
-        updateDownloadTask = Task { @MainActor [weak self] in
-            guard let self else { return }
-            defer {
-                if self.updateChannelGeneration == generation {
-                    self.updateDownloadTask = nil
-                    self.isDownloadingUpdate = false
-                }
-            }
-            do {
-                try await UpdateInstaller.verifyCommunityImage(downloadedUpdateDMGURL, matching: update)
-                guard self.updateChannelGeneration == generation, !Task.isCancelled else { return }
-                self.updateDownloadStage = .ready
-                self.openUpdateImage(downloadedUpdateDMGURL)
-            } catch {
-                guard self.updateChannelGeneration == generation, !Task.isCancelled else { return }
-                self.clearDownloadState()
-                self.updateInstallError = error.localizedDescription
-            }
-        }
+        openUpdateImage(downloadedUpdateDMGURL)
     }
 
     private func openUpdateImage(_ image: URL) {

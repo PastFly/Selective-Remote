@@ -165,19 +165,21 @@ enum SystemDiagnosticsCheckService {
         let bundleURL = bundle.bundleURL.standardizedFileURL
         let isApplicationBundle = bundleURL.pathExtension.lowercased() == "app"
         let isTranslocated = bundleURL.path.contains("/AppTranslocation/")
+        let confirmedLocation = isTranslocated && CommunityInstalledApplication.confirmed(running: bundleURL) != nil
+        let needsLocationCheck = isTranslocated && !confirmedLocation
 
         results.append(result(
             "app-location",
             category: "Приложение",
-            title: "Расположение приложения",
+            title: localized("Расположение приложения", "Application Location"),
             detail: isTranslocated
                 ? localized(
                     "Приложение запущено через App Translocation",
                     "The app is running through App Translocation"
                 )
                 : bundleURL.path,
-            status: isTranslocated ? .warning : (isApplicationBundle ? .passed : .info),
-            action: isTranslocated ? .showApplication : nil
+            status: needsLocationCheck ? .warning : (isApplicationBundle ? .passed : .info),
+            action: needsLocationCheck ? .showApplication : nil
         ))
 
         if isApplicationBundle {
@@ -299,26 +301,30 @@ enum SystemDiagnosticsCheckService {
         let bundleURL = bundle.bundleURL.standardizedFileURL
         let isApplicationBundle = bundleURL.pathExtension.lowercased() == "app"
         let isTranslocated = bundleURL.path.contains("/AppTranslocation/")
-        let parent = bundleURL.deletingLastPathComponent()
+        let confirmedLocation = isTranslocated && CommunityInstalledApplication.confirmed(running: bundleURL) != nil
+        let needsLocationCheck = isTranslocated && !confirmedLocation
+        let installedBundle = confirmedLocation ? CommunityInstalledApplication.destination : bundleURL
+        let parent = installedBundle.deletingLastPathComponent()
         let parentWritable = fileManager.isWritableFile(atPath: parent.path)
+        let canReplace = parentWritable && isApplicationBundle && !needsLocationCheck
 
         results.append(result(
             "app-location",
             category: "Приложение",
-            title: "Расположение приложения",
+            title: localized("Расположение приложения", "Application Location"),
             detail: isTranslocated
                 ? localized("Приложение запущено через App Translocation", "The app is running through App Translocation")
                 : bundleURL.path,
-            status: isTranslocated ? .warning : (isApplicationBundle ? .passed : .info)
+            status: needsLocationCheck ? .warning : (isApplicationBundle ? .passed : .info)
         ))
         results.append(result(
             "update-write-access",
             category: "Приложение",
-            title: "Автоустановка обновлений",
-            detail: parentWritable && isApplicationBundle && !isTranslocated
+            title: localized("Автоустановка обновлений", "Automatic Update Installation"),
+            detail: canReplace
                 ? localized("Папка приложения доступна для безопасной замены без sudo", "The application folder is writable for a safe update without sudo")
                 : localized("Автоматическая замена может потребовать ручной установки через Finder", "Automatic replacement may require manual installation through Finder"),
-            status: parentWritable && isApplicationBundle && !isTranslocated ? .passed : .warning
+            status: canReplace ? .passed : .warning
         ))
 
         let sshPath = "/usr/bin/ssh"

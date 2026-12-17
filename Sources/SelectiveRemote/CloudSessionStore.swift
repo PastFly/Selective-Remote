@@ -40,18 +40,14 @@ struct SelectiveRemoteCloudKeychainTokenStore: SelectiveRemoteCloudTokenStore {
     func savePublicationAccountBinding(_ data: Data, key: String) throws { try UnifiedCredentialVault.shared.saveProtectedData(data, namespace: "publication-session-account.v1", key: key) }
 
     func token(for endpoint: URL) throws -> String? {
-        let existing = try envelopeStore.envelope(for: endpoint)
-        if let token = existing?.sessionToken {
-            return token
-        }
-        if existing?.legacySessionRetired == true { return nil }
-        guard UnifiedCredentialVault.shared.allowsLegacyKeychainFallback else { return nil }
         var selected: String?
         var migrated = false
         try envelopeStore.update(for: endpoint) { envelope in
             if let current = envelope.sessionToken {
                 selected = current
-            } else if !envelope.legacySessionRetired, let legacy = try legacyToken(for: endpoint) {
+            } else if !envelope.legacySessionRetired,
+                      UnifiedCredentialVault.shared.allowsLegacyKeychainFallback,
+                      let legacy = try legacyToken(for: endpoint) {
                 envelope.sessionToken = legacy
                 selected = legacy
                 migrated = true

@@ -32,6 +32,7 @@ struct NotificationItem: Codable, Equatable, Identifiable, Sendable {
     var lastObservedAt: Date
     var readAt: Date?
     var resolvedAt: Date?
+    var dismissedAt: Date? = nil
 }
 
 @MainActor
@@ -44,8 +45,8 @@ final class NotificationProjectionStore: ObservableObject {
     let recipient: UUID
     @Published private(set) var items: [NotificationItem]
 
-    var attentionCount: Int { items.count { $0.resolvedAt == nil } }
-    var unreadCount: Int { items.count { $0.resolvedAt == nil && $0.readAt == nil } }
+    var attentionCount: Int { items.count { $0.resolvedAt == nil && $0.dismissedAt == nil } }
+    var unreadCount: Int { items.count { $0.resolvedAt == nil && $0.readAt == nil && $0.dismissedAt == nil } }
 
     init(recipient: UUID, persisted: Data? = nil) {
         self.recipient = recipient
@@ -75,10 +76,11 @@ final class NotificationProjectionStore: ObservableObject {
                                sourceID: observation.sourceID)
             guard seen.insert(key).inserted else { continue }
             if let index = indices[key] {
-                next[index].lastObservedAt = max(next[index].lastObservedAt, at)
                 if next[index].resolvedAt != nil {
+                    next[index].lastObservedAt = max(next[index].lastObservedAt, at)
                     next[index].resolvedAt = nil
                     next[index].readAt = nil
+                    next[index].dismissedAt = nil
                 }
             } else {
                 guard next.count < 5_000 else { continue }
@@ -101,9 +103,24 @@ final class NotificationProjectionStore: ObservableObject {
     }
 
     func markRead(_ id: UUID, at: Date = .now) {
-        guard let index = items.firstIndex(where: { $0.id == id && $0.resolvedAt == nil && $0.readAt == nil })
-        else { return }
-        items[index].readAt = at
+        markRead([id], at: at)
+    }
+
+    func markRead(_ ids: Set<UUID>, at: Date = .now) {
+        for index in items.indices where ids.contains(items[index].id)
+            && items[index].resolvedAt == nil && items[index].readAt == nil {
+            items[index].readAt = at
+        }
+    }
+
+    func clear(at: Date = .now) {
+        // Retain active observations so an unchanged polling snapshot stays dismissed.
+        items = items.filter { $0.resolvedAt == nil }.map { item in
+            var dismissed = item
+            dismissed.readAt = item.readAt ?? at
+            dismissed.dismissedAt = item.dismissedAt ?? at
+            return dismissed
+        }
     }
 
     func applySyncSnapshot(_ snapshot: SyncScopeSnapshot, at: Date = .now) {

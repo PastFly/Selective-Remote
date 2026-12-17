@@ -89,6 +89,27 @@ enum UpdateDownloadStage: Equatable, Sendable {
     case installing
 }
 
+struct UpdateDownloadProgress: Equatable, Sendable {
+    let receivedBytes: Int64
+    let responseByteCount: Int64
+    let publishedByteCount: Int64?
+
+    var fractionCompleted: Double? {
+        let totalBytes = publishedByteCount ?? responseByteCount
+        guard receivedBytes > 0, totalBytes > 0 else { return nil }
+        return min(1, Double(receivedBytes) / Double(totalBytes))
+    }
+
+    func detail(locale: Locale) -> String? {
+        guard receivedBytes > 0 else { return nil }
+        if let fractionCompleted {
+            let percent = Int(fractionCompleted * 100)
+            return percent == 0 ? "<1%" : "\(percent)%"
+        }
+        return receivedBytes.formatted(.byteCount(style: .file).locale(locale))
+    }
+}
+
 enum UpdateDMGRetention: Equatable, Sendable {
     case removeAfterInstallation
     case keepAfterInstallation
@@ -130,6 +151,8 @@ enum UpdateInstallerError: LocalizedError, Sendable {
     case translocatedApplication
     case installationRequiresManualReplacement
     case installerLaunchFailed
+    case communityTrustMismatch
+    case destinationInUse
 
     var errorDescription: String? {
         switch self {
@@ -160,9 +183,13 @@ enum UpdateInstallerError: LocalizedError, Sendable {
         case .translocatedApplication:
             UpdateLocalization.text(ru: "Приложение запущено из App Translocation. Откройте установленную копию Selective Remote и повторите обновление.", en: "The app is running from App Translocation. Open the installed copy of Selective Remote and try again.")
         case .installationRequiresManualReplacement:
-            UpdateLocalization.text(ru: "Текущая папка приложения недоступна для записи без повышения прав. DMG открыт в Finder — замените приложение вручную.", en: "The current application folder is not writable without elevated privileges. The DMG is open in Finder — replace the app manually.")
+            UpdateLocalization.text(ru: "macOS требует права на замену приложения. Скачанный DMG выбран в Finder для ручной установки.", en: "macOS requires permission to replace the app. The downloaded DMG is selected in Finder for manual installation.")
         case .installerLaunchFailed:
-            UpdateLocalization.text(ru: "Не удалось запустить безопасный установщик обновления.", en: "The safe update installer could not be started.")
+            UpdateLocalization.text(ru: "Не удалось завершить установку обновления.", en: "The update could not be installed.")
+        case .communityTrustMismatch:
+            UpdateLocalization.text(ru: "Приложение в DMG использует другой ключ или канал обновлений Community.", en: "The app in the DMG uses a different Community update key or channel.")
+        case .destinationInUse:
+            UpdateLocalization.text(ru: "В «Программах» уже есть другая копия Selective Remote. Запустите её для обновления.", en: "Applications already contains another copy of Selective Remote. Open that copy to update it.")
         }
     }
 }
@@ -172,6 +199,7 @@ struct MountedSelectiveRemoteUpdate: Sendable {
     let mountURL: URL
     let appURL: URL
     let publisherRequirement: String
+    var privateImageDirectory: URL? = nil
 }
 
 private final class UpdateDownloadOperation: @unchecked Sendable {
@@ -189,11 +217,16 @@ private final class UpdateDownloadOperation: @unchecked Sendable {
         self.expectedByteCount = expectedByteCount
     }
 
-    var fractionCompleted: Double {
+    var progress: UpdateDownloadProgress? {
         lock.lock()
         defer { lock.unlock() }
-        if finished { return 1 }
-        return task?.progress.fractionCompleted ?? 0
+        guard let task else { return nil }
+        // The task's Progress can stay at zero while the byte counters advance.
+        return UpdateDownloadProgress(
+            receivedBytes: task.countOfBytesReceived,
+            responseByteCount: task.countOfBytesExpectedToReceive,
+            publishedByteCount: expectedByteCount
+        )
     }
 
     var isFinished: Bool {
@@ -294,7 +327,7 @@ enum UpdateInstaller {
         destinationURL requestedDestinationURL: URL? = nil,
         publishedSHA256: String? = nil,
         publishedByteCount: Int64? = nil,
-        progress: @escaping @MainActor (Double) -> Void,
+        progress: @escaping @MainActor (UpdateDownloadProgress) -> Void,
         stage: @escaping @MainActor (UpdateDownloadStage) -> Void
     ) async throws -> URL {
         guard sourceURL.scheme?.lowercased() == "https",
@@ -323,7 +356,6 @@ enum UpdateInstaller {
             try Task.checkCancellation()
             if cachedChecksum == publishedSHA256 {
                 try markWebDownload(destinationURL, sourceURL: sourceURL)
-                progress(1)
                 return destinationURL
             }
         }
@@ -344,7 +376,9 @@ enum UpdateInstaller {
         let progressTask = Task { @MainActor in
             while !Task.isCancelled && !operation.isFinished {
                 operation.cancelIfOversized()
-                progress(min(max(operation.fractionCompleted, 0), 0.98))
+                if let currentProgress = operation.progress {
+                    progress(currentProgress)
+                }
                 try? await Task.sleep(for: .milliseconds(150))
             }
         }
@@ -352,7 +386,6 @@ enum UpdateInstaller {
 
         let downloadedURL = try await operation.start()
         try Task.checkCancellation()
-        progress(0.985)
         stage(.verifying)
         try await validatePublishedChecksum(for: downloadedURL, sourceURL: sourceURL, publishedSHA256: publishedSHA256)
         try Task.checkCancellation()
@@ -368,7 +401,6 @@ enum UpdateInstaller {
         } else {
             try files.moveItem(at: downloadedURL, to: destinationURL)
         }
-        progress(1)
         return destinationURL
     }
 
@@ -376,39 +408,7 @@ enum UpdateInstaller {
         _ dmgURL: URL,
         expected manifest: SelectiveRemoteUpdateManifest
     ) throws -> MountedSelectiveRemoteUpdate {
-        let output = try runAndCapture(
-            "/usr/bin/hdiutil",
-            arguments: ["attach", "-plist", "-nobrowse", "-readonly", dmgURL.path]
-        )
-        guard let plist = try PropertyListSerialization.propertyList(
-            from: output,
-            options: [],
-            format: nil
-        ) as? [String: Any],
-        let entities = plist["system-entities"] as? [[String: Any]],
-        let mountPath = entities.compactMap({ $0["mount-point"] as? String }).last else {
-            throw UpdateInstallerError.mountedVolumeMissing
-        }
-
-        let mountURL = URL(fileURLWithPath: mountPath, isDirectory: true)
-        let preferred = mountURL.appendingPathComponent("Selective Remote.app", isDirectory: true)
-        let appURL: URL
-        if FileManager.default.fileExists(atPath: preferred.path) {
-            appURL = preferred
-        } else {
-            let candidates = (try? FileManager.default.contentsOfDirectory(
-                at: mountURL,
-                includingPropertiesForKeys: nil
-            )) ?? []
-            guard let candidate = candidates.first(where: {
-                $0.pathExtension.lowercased() == "app" && $0.lastPathComponent == "Selective Remote.app"
-            }) else {
-                try? detach(mountURL)
-                throw UpdateInstallerError.applicationMissing
-            }
-            appURL = candidate
-        }
-
+        let (mountURL, appURL) = try attachUpdateImage(dmgURL)
         let currentIdentifier = Bundle.main.bundleIdentifier
         let candidateIdentifier = Bundle(url: appURL)?.bundleIdentifier
         guard currentIdentifier != nil, candidateIdentifier == currentIdentifier else {
@@ -437,6 +437,88 @@ enum UpdateInstaller {
         }
     }
 
+    static func mountValidatedCommunityDMG(
+        _ dmgURL: URL,
+        expected update: CommunitySignedUpdate,
+        installedBundle: Bundle = .main
+    ) async throws -> MountedSelectiveRemoteUpdate {
+        let files = FileManager.default
+        guard case let .configured(trust) = CommunityUpdateTrust.configuration(in: installedBundle),
+              trust.bundleIdentifier == update.bundleIdentifier, trust.storageEpoch == update.storageEpoch
+        else { throw UpdateInstallerError.communityTrustMismatch }
+        let currentBuild = Int(installedBundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "") ?? 0
+        guard currentBuild > 0, update.manifest.build > currentBuild else {
+            throw UpdateInstallerError.bundleReleaseMismatch
+        }
+
+        let directory = files.temporaryDirectory.appendingPathComponent(
+            "selective-remote-community-\(UUID().uuidString)", isDirectory: true
+        )
+        try files.createDirectory(at: directory, withIntermediateDirectories: false,
+                                  attributes: [.posixPermissions: 0o700])
+        let image = directory.appendingPathComponent("Update.dmg")
+        do {
+            // Verify the private snapshot that will actually be mounted.
+            let source = try dmgURL.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+            guard source.isRegularFile == true, source.isSymbolicLink != true,
+                  let size = source.fileSize, Int64(size) == update.byteCount
+            else { throw UpdateInstallerError.checksumMismatch }
+            try files.copyItem(at: dmgURL, to: image)
+            try await verifyCommunityImage(image, matching: update)
+            let (mountURL, appURL) = try attachUpdateImage(image)
+            do {
+                let publisherRequirement = try UpdatePublisherVerifier.communityRequirement(at: appURL)
+                guard let candidate = Bundle(url: appURL), candidate.bundleIdentifier == trust.bundleIdentifier
+                else { throw UpdateInstallerError.bundleIdentifierMismatch }
+                guard case let .configured(candidateTrust) = CommunityUpdateTrust.configuration(in: candidate),
+                      candidateTrust == trust
+                else { throw UpdateInstallerError.communityTrustMismatch }
+                guard let info = candidate.infoDictionary, UpdateBundleRelease.matches(info, manifest: update.manifest)
+                else { throw UpdateInstallerError.bundleReleaseMismatch }
+                let quarantinedApp = directory.appendingPathComponent("Selective Remote.app", isDirectory: true)
+                _ = try runAndCapture("/usr/bin/ditto", arguments: [
+                    "--extattr", "--qtn", appURL.path, quarantinedApp.path,
+                ])
+                // The replacement itself remains a downloaded app under macOS policy.
+                try markWebDownload(quarantinedApp, sourceURL: update.manifest.downloadURL)
+                guard try UpdatePublisherVerifier.communityRequirement(at: quarantinedApp) == publisherRequirement
+                else { throw UpdateInstallerError.invalidApplicationSignature }
+                return MountedSelectiveRemoteUpdate(
+                    dmgURL: dmgURL, mountURL: mountURL, appURL: quarantinedApp,
+                    publisherRequirement: publisherRequirement, privateImageDirectory: directory
+                )
+            } catch {
+                try? detach(mountURL)
+                throw error
+            }
+        } catch {
+            try? files.removeItem(at: directory)
+            throw error
+        }
+    }
+
+    private static func attachUpdateImage(_ dmgURL: URL) throws -> (URL, URL) {
+        let output = try runAndCapture(
+            "/usr/bin/hdiutil",
+            arguments: ["attach", "-plist", "-nobrowse", "-readonly", dmgURL.path]
+        )
+        guard let plist = try PropertyListSerialization.propertyList(
+            from: output, options: [], format: nil
+        ) as? [String: Any],
+        let entities = plist["system-entities"] as? [[String: Any]],
+        let mountPath = entities.compactMap({ $0["mount-point"] as? String }).last else {
+            throw UpdateInstallerError.mountedVolumeMissing
+        }
+        let mountURL = URL(filePath: mountPath, directoryHint: .isDirectory)
+        let appURL = mountURL.appendingPathComponent("Selective Remote.app", isDirectory: true)
+        let properties = try? appURL.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+        guard properties?.isDirectory == true, properties?.isSymbolicLink != true else {
+            try? detach(mountURL)
+            throw UpdateInstallerError.applicationMissing
+        }
+        return (mountURL, appURL)
+    }
+
     static func defaultDownloadDirectoryURL(
         fileManager: FileManager = .default
     ) throws -> URL {
@@ -454,48 +536,88 @@ enum UpdateInstaller {
         _ mounted: MountedSelectiveRemoteUpdate,
         retention: UpdateDMGRetention
     ) throws {
-        let destination = Bundle.main.bundleURL.standardizedFileURL
-        guard destination.pathExtension.lowercased() == "app" else {
-            try? detach(mounted.mountURL)
-            throw UpdateInstallerError.applicationMissing
-        }
-        if destination.path.contains("/AppTranslocation/") {
-            NSWorkspace.shared.activateFileViewerSelecting([mounted.appURL])
-            throw UpdateInstallerError.translocatedApplication
-        }
-        let parent = destination.deletingLastPathComponent()
-        guard FileManager.default.isWritableFile(atPath: parent.path) else {
-            NSWorkspace.shared.activateFileViewerSelecting([mounted.appURL])
-            throw UpdateInstallerError.installationRequiresManualReplacement
-        }
-
-        let scriptURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("selective-remote-update-\(UUID().uuidString).sh")
-        let script = UpdateInstallationScript.make()
+        let running = Bundle.main.bundleURL.standardizedFileURL
+        let files = FileManager.default
+        let isCommunity = mounted.privateImageDirectory != nil
+        let destination = isCommunity ? CommunityInstalledApplication.destination : running
+        var scriptURL: URL?
         do {
-            try script.write(to: scriptURL, atomically: true, encoding: .utf8)
-            try FileManager.default.setAttributes(
-                [.posixPermissions: 0o700],
-                ofItemAtPath: scriptURL.path
+            guard running.pathExtension.lowercased() == "app" else {
+                throw UpdateInstallerError.applicationMissing
+            }
+            let confirmed = isCommunity && running != destination
+                ? CommunityInstalledApplication.confirmed(running: running) : nil
+            let origin = confirmed == nil ? running : destination
+            if origin.path.contains("/AppTranslocation/") {
+                throw UpdateInstallerError.translocatedApplication
+            }
+            let destinationInfo = try? destination.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+            if destinationInfo?.isSymbolicLink == true ||
+                (origin != destination && files.fileExists(atPath: destination.path)) {
+                throw UpdateInstallerError.destinationInUse
+            }
+            let parent = destination.deletingLastPathComponent()
+            guard files.isWritableFile(atPath: parent.path),
+                  origin != destination || files.isWritableFile(atPath: destination.path) else {
+                throw UpdateInstallerError.installationRequiresManualReplacement
+            }
+
+            let recoveryHelper = origin.appending(path: "Contents/Helpers/SelectiveRemoteCommunityUpdate")
+            var previousRequirement = ""
+            var previousIdentity = ""
+            var recoveryRequirement = ""
+            if isCommunity {
+                guard files.isExecutableFile(atPath: recoveryHelper.path) else {
+                    throw UpdateInstallerError.installerLaunchFailed
+                }
+                previousRequirement = try confirmed?.requirement ?? UpdatePublisherVerifier.communityRequirement(at: origin)
+                recoveryRequirement = try UpdatePublisherVerifier.communityRequirement(at: recoveryHelper)
+                var info = stat()
+                guard lstat(origin.path, &info) == 0,
+                      let identity = CommunityUpdateDirectoryIdentity(at: origin, matching: info),
+                      confirmed?.stillIdentifies(origin, matching: info) != false
+                else { throw UpdateInstallerError.installerLaunchFailed }
+                previousIdentity = identity.recordedValue
+            }
+
+            let launcher = files.temporaryDirectory.appendingPathComponent(
+                "selective-remote-update-\(UUID().uuidString).sh"
             )
+            scriptURL = launcher
+            try UpdateInstallationScript.make().write(to: launcher, atomically: true, encoding: .utf8)
+            try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: launcher.path)
             let process = Process()
             process.executableURL = URL(fileURLWithPath: "/bin/sh")
             process.arguments = [
-                scriptURL.path,
+                launcher.path,
                 String(ProcessInfo.processInfo.processIdentifier),
                 mounted.appURL.path,
                 destination.path,
                 mounted.mountURL.path,
                 mounted.dmgURL.path,
-                retention.removesDMG ? "1" : "0",
+                // Community keeps the original image as a fallback during macOS first-launch checks.
+                retention.removesDMG && !isCommunity ? "1" : "0",
                 mounted.publisherRequirement,
+                origin.path,
+                mounted.privateImageDirectory?.path ?? "",
+                isCommunity ? recoveryHelper.path : "",
+                previousRequirement,
+                UpdateLocalization.usesEnglish ? "en" : "ru",
+                previousIdentity,
+                recoveryRequirement,
             ]
             process.standardOutput = FileHandle.nullDevice
             process.standardError = FileHandle.nullDevice
-            try process.run()
+            do { try process.run() }
+            catch { throw UpdateInstallerError.installerLaunchFailed }
         } catch {
             try? detach(mounted.mountURL)
-            throw UpdateInstallerError.installerLaunchFailed
+            if let directory = mounted.privateImageDirectory { try? files.removeItem(at: directory) }
+            if let scriptURL { try? files.removeItem(at: scriptURL) }
+            if case UpdateInstallerError.installationRequiresManualReplacement = error {
+                revealDMG(mounted.dmgURL)
+            }
+            throw error
         }
         NSApp.terminate(nil)
     }

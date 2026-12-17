@@ -13,6 +13,41 @@ struct UpdateExperienceTests {
         return try String(contentsOf: root.appendingPathComponent(relativePath), encoding: .utf8)
     }
 
+    @Test func downloadProgressUsesTheResponseSizeWhenThereIsNoPublishedSize() {
+        let progress = UpdateDownloadProgress(
+            receivedBytes: 2_621_440, responseByteCount: 3_145_728, publishedByteCount: nil
+        )
+        #expect(progress.detail(locale: Locale(identifier: "en_US")) == "83%")
+    }
+
+    @Test func downloadProgressUsesTheSignedSizeForAResponseWithoutContentLength() {
+        let progress = UpdateDownloadProgress(
+            receivedBytes: 750_000, responseByteCount: NSURLSessionTransferSizeUnknown, publishedByteCount: 3_000_000
+        )
+        #expect(progress.fractionCompleted == 0.25)
+        #expect(progress.detail(locale: Locale(identifier: "ru_RU")) == "25%")
+    }
+
+    @Test func downloadProgressShowsBytesWhenThereIsNoTotalAndAvoidsFalseZero() {
+        let unknownTotal = UpdateDownloadProgress(
+            receivedBytes: 2_000_000, responseByteCount: NSURLSessionTransferSizeUnknown, publishedByteCount: nil
+        )
+        #expect(unknownTotal.fractionCompleted == nil)
+        #expect(unknownTotal.detail(locale: Locale(identifier: "en_US"))?.contains("MB") == true)
+        #expect(unknownTotal.detail(locale: Locale(identifier: "ru_RU"))?.contains("МБ") == true)
+
+        let early = UpdateDownloadProgress(
+            receivedBytes: 65_536, responseByteCount: 45_000_000, publishedByteCount: nil
+        )
+        #expect(early.detail(locale: Locale(identifier: "en_US")) == "<1%")
+
+        let waiting = UpdateDownloadProgress(
+            receivedBytes: 0, responseByteCount: 45_000_000, publishedByteCount: nil
+        )
+        #expect(waiting.fractionCompleted == nil)
+        #expect(waiting.detail(locale: Locale(identifier: "en_US")) == nil)
+    }
+
     @Test @MainActor func settingsCloseGuardRestoresOnlyItsOwnChanges() throws {
         _ = NSApplication.shared
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 100),
@@ -177,7 +212,7 @@ struct UpdateExperienceTests {
         #expect(model.contains("destinationURL != nil"))
         #expect(installer.contains("destinationURL requestedDestinationURL: URL? = nil"))
         #expect(installer.contains("requestedDestinationURL.standardizedFileURL"))
-        #expect(view.contains("Button(\"Сохранить DMG…\")"))
+        #expect(view.contains("Button(UpdateLocalization.text(ru: \"Сохранить DMG…\", en: \"Save DMG…\"))"))
         #expect(view.contains("Пользовательский каталог · DMG сохраняется после установки"))
         #expect(view.contains("Место автоматической загрузки"))
         #expect(view.contains("Использовать системный каталог"))
@@ -216,7 +251,7 @@ struct UpdateExperienceTests {
         #expect(model.contains("self.updateChannelGeneration == generation"))
     }
 
-    @Test("Automatic updates wait for a safe idle state and keep Community installation manual")
+    @Test("Unattended updates wait for safe idle and Community installs after a click")
     func automaticUpdatesWaitForSafeIdle() throws {
         let model = try repositorySource("Sources/SelectiveRemote/AppModel.swift")
         let view = try repositorySource("Sources/SelectiveRemote/UpdateExperienceView.swift")
@@ -227,9 +262,148 @@ struct UpdateExperienceTests {
         #expect(model.contains("sftpWorkspace.activeTransferCount == 0 && NSApp?.modalWindow == nil"))
         #expect(model.contains("mountValidatedDMG(downloadedUpdateDMGURL, expected: manifest)"))
         #expect(model.contains("guard let manifest = availableOfficialUpdate"))
+        #expect(model.contains("mountValidatedCommunityDMG("))
+        #expect(model.contains("expected: community"))
+        let content = try repositorySource("Sources/SelectiveRemote/ContentView.swift")
+        #expect(!content.contains("updates.alert.title"))
+        #expect(content.contains(".popover(isPresented: $model.showsUpdatePopover"))
         #expect(view.contains("model.canInstallAvailableUpdateAndRestart"))
         #expect(view.contains("model.canOpenDownloadedCommunityUpdate"))
         #expect(view.contains("when there are no active sessions or transfers"))
+    }
+
+    @Test("A verified Community image is staged under the host's launch policy",
+          .enabled(if: ProcessInfo.processInfo.environment["SR_TEST_DISPOSABLE_COMMUNITY_IMAGE"] == "1"))
+    func stagesVerifiedCommunityImage() async throws {
+        let files = FileManager.default
+        let directory = files.temporaryDirectory.appending(path: UUID().uuidString)
+        try files.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? files.removeItem(at: directory) }
+
+        let updateSource = directory.appending(path: "source")
+        let candidate = updateSource.appending(path: "Selective Remote.app")
+        let origin = directory.appending(path: "Installed Fixture.app")
+        let identifier = "local.selectiveremote.test.community-install"
+        let publicKey = Curve25519.Signing.PrivateKey().publicKey.rawRepresentation.base64EncodedString()
+        let feedURL = "https://updates.example.test/stable.json"
+        let source = directory.appending(path: "fixture.c")
+        try "int main(void) { return 0; }\n".write(to: source, atomically: true, encoding: .utf8)
+        for (bundle, build) in [(origin, "177"), (candidate, "178")] {
+            let contents = bundle.appending(path: "Contents")
+            let executables = contents.appending(path: "MacOS")
+            try files.createDirectory(at: executables, withIntermediateDirectories: true)
+            try runFixtureTool("/usr/bin/clang", [
+                source.path, "-o", executables.appending(path: "Fixture").path,
+            ])
+            let info: [String: Any] = [
+                "CFBundleIdentifier": identifier, "CFBundleExecutable": "Fixture",
+                "CFBundlePackageType": "APPL", "CFBundleVersion": build, "CFBundleShortVersionString": "0.32.15",
+                "SelectiveRemoteCommunityUpdatePublicKey": publicKey,
+                "SelectiveRemoteCommunityUpdateFeedURL": feedURL,
+                "SelectiveRemoteCommunityUpdateStorageEpoch": 1,
+            ]
+            try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
+                .write(to: contents.appending(path: "Info.plist"))
+            try runFixtureTool("/usr/bin/codesign", ["--force", "--sign", "-", bundle.path])
+        }
+
+        let image = directory.appending(path: "SignedFixture.dmg")
+        try runFixtureTool("/usr/bin/hdiutil", [
+            "create", "-quiet", "-format", "UDZO", "-srcfolder", updateSource.path,
+            "-volname", "Selective Remote Staged Update Fixture", image.path,
+        ])
+        let bytes = try Data(contentsOf: image)
+        let installedBundle = try #require(Bundle(url: origin))
+        let update = CommunitySignedUpdate(
+            manifest: .init(version: "0.32.15", build: 178,
+                            downloadURL: try #require(URL(string: "https://updates.example.test/fixture.dmg")),
+                            releaseNotesURL: nil, releaseNotesHistoryURL: nil, releaseNotesHistoryENURL: nil,
+                            minimumMacOS: nil),
+            sha256: SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined(),
+            byteCount: Int64(bytes.count), storageEpoch: 1, bundleIdentifier: identifier
+        )
+        let prepared = try await UpdateInstaller.mountValidatedCommunityDMG(
+            image, expected: update, installedBundle: installedBundle
+        )
+        defer {
+            try? runFixtureTool("/usr/bin/hdiutil", ["detach", prepared.mountURL.path])
+            if let staging = prepared.privateImageDirectory { try? files.removeItem(at: staging) }
+        }
+        #expect(prepared.dmgURL == image)
+        #expect(try Data(contentsOf: image) == bytes)
+        #expect(Bundle(url: prepared.appURL)?.object(forInfoDictionaryKey: "CFBundleVersion") as? String == "178")
+        #expect(try UpdatePublisherVerifier.communityRequirement(at: prepared.appURL) == prepared.publisherRequirement)
+        try runFixtureTool("/usr/bin/xattr", ["-p", "com.apple.quarantine", prepared.appURL.path])
+    }
+
+    private func runFixtureTool(_ path: String, _ arguments: [String]) throws {
+        let process = Process()
+        process.executableURL = URL(filePath: path)
+        process.arguments = arguments
+        let output = Pipe()
+        process.standardOutput = output
+        process.standardError = output
+        try process.run()
+        let data = try output.fileHandleForReading.readToEnd() ?? Data()
+        process.waitUntilExit()
+        _ = try #require(process.terminationStatus == 0, Comment(rawValue: String(decoding: data, as: UTF8.self)))
+    }
+
+    @Test("A running Community copy uses only its confirmed installed application")
+    func confirmedCommunityInstallRequiresBothIdentities() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appending(path: UUID().uuidString)
+        let installed = root.appending(path: "Applications/Selective Remote.app", directoryHint: .isDirectory)
+        let running = root.appending(path: "Running/Selective Remote.app", directoryHint: .isDirectory)
+        let executable = installed.appending(path: "Contents/MacOS/Fixture")
+        try files.createDirectory(at: executable.deletingLastPathComponent(), withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: root) }
+        let code = root.appending(path: "fixture.c")
+        try "int main(void) { return 0; }\n".write(to: code, atomically: true, encoding: .utf8)
+        try runFixtureTool("/usr/bin/clang", [code.path, "-o", executable.path])
+        let info: [String: Any] = [
+            "CFBundleIdentifier": "local.selectiveremote.test.installed-copy", "CFBundleExecutable": "Fixture",
+            "CFBundlePackageType": "APPL", "CFBundleVersion": "178", "CFBundleShortVersionString": "0.32.15",
+        ]
+        try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
+            .write(to: installed.appending(path: "Contents/Info.plist"))
+        try runFixtureTool("/usr/bin/codesign", ["--force", "--sign", "-", installed.path])
+        try files.createDirectory(at: running.deletingLastPathComponent(), withIntermediateDirectories: false)
+        try files.copyItem(at: installed, to: running)
+        let suite = "local.selectiveremote.test.installed-copy.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let requirement = try UpdatePublisherVerifier.communityRequirement(at: installed)
+        let runningCodeMatches: (String) -> Bool = { $0 == requirement }
+        #expect(CommunityInstalledApplication.confirmed(running: running, installed: installed,
+                                                        defaults: defaults, runningCodeMatches: runningCodeMatches) == nil)
+        #expect(CommunityInstalledApplication.verify(running: running, installed: installed,
+                                                     runningCodeMatches: { _ in false }) == nil)
+        let proof = try #require(CommunityInstalledApplication.verify(
+            running: running, installed: installed, runningCodeMatches: runningCodeMatches
+        ))
+        try proof.remember(in: defaults)
+        #expect(CommunityInstalledApplication.confirmed(running: running, installed: installed,
+                                                        defaults: defaults, runningCodeMatches: runningCodeMatches) == proof)
+
+        let impostor = root.appending(path: "Other/Selective Remote.app", directoryHint: .isDirectory)
+        try files.createDirectory(at: impostor.deletingLastPathComponent(), withIntermediateDirectories: false)
+        try files.copyItem(at: installed, to: impostor)
+        var differentInfo = info
+        differentInfo["CFBundleVersion"] = "179"
+        try PropertyListSerialization.data(fromPropertyList: differentInfo, format: .xml, options: 0)
+            .write(to: impostor.appending(path: "Contents/Info.plist"))
+        try runFixtureTool("/usr/bin/codesign", ["--force", "--sign", "-", impostor.path])
+        #expect(CommunityInstalledApplication.confirmed(running: impostor, installed: installed,
+                                                        defaults: defaults, runningCodeMatches: runningCodeMatches) == nil)
+
+        let original = root.appending(path: "Parked.app", directoryHint: .isDirectory)
+        try files.moveItem(at: installed, to: original)
+        try files.copyItem(at: running, to: installed)
+        #expect(try UpdatePublisherVerifier.communityRequirement(at: installed) == requirement)
+        #expect(CommunityInstalledApplication.confirmed(running: running, installed: installed,
+                                                        defaults: defaults, runningCodeMatches: runningCodeMatches) == nil)
     }
 
     @Test("Opening a signed Community image rechecks its bytes and refuses links")

@@ -4,11 +4,11 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-VERSION="0.32.14"
+VERSION="0.32.15"
 # CFBundleVersion is an internal monotonically increasing identifier required
 # by macOS and the update comparator. It is deliberately not shown as part of
 # the public application version.
-BUILD_NUMBER="177"
+BUILD_NUMBER="178"
 is_canonical_version_number() {
     local number="$1" LC_ALL=C
     [[ "$number" =~ ^(0|[1-9][0-9]{0,18})$ && ( ${#number} -lt 19 || "$number" < "9223372036854775808" ) ]]
@@ -50,6 +50,7 @@ HELPERS_DIR="$APP/Contents/Helpers"
 SSH_ASKPASS_HELPER="$HELPERS_DIR/SelectiveRemoteSSHAskPass"
 SSH_PROXY_HELPER="$HELPERS_DIR/SelectiveRemoteSSHProxy"
 TERMINAL_BRIDGE_HELPER="$HELPERS_DIR/SelectiveRemoteTerminalBridge"
+COMMUNITY_UPDATE_HELPER="$HELPERS_DIR/SelectiveRemoteCommunityUpdate"
 SESSION_APP="$HELPERS_DIR/Selective Remote Session.app"
 SESSION_BIN_DIR="$SESSION_APP/Contents/MacOS"
 SESSION_RES_DIR="$SESSION_APP/Contents/Resources"
@@ -274,7 +275,8 @@ case "$RELEASE_MODE" in
         ;;
 esac
 
-swift test
+# AppKit rendering and asynchronous UI tests share the main actor.
+swift test --no-parallel
 swift build -c release
 
 HOMEBREW_PREFIX="$(brew --prefix)"
@@ -319,6 +321,11 @@ xcrun swiftc \
     -framework Security \
     -o "$SSH_ASKPASS_HELPER"
 xcrun swiftc -O -parse-as-library -target "$BUILD_ARCH-apple-macos14.0" "$ROOT/Native/SSHProxyCommand.swift" -framework Foundation -o "$SSH_PROXY_HELPER"
+xcrun swiftc -O -parse-as-library -target "$BUILD_ARCH-apple-macos14.0" \
+    "$ROOT/Native/CommunityUpdateHandoff.swift" \
+    "$ROOT/Sources/SelectiveRemote/CommunityUpdateDirectoryIdentity.swift" \
+    "$ROOT/Sources/SelectiveRemote/NativeStorageLease.swift" \
+    -framework AppKit -o "$COMMUNITY_UPDATE_HELPER"
 
 FREERDP_INCLUDE="$FREERDP_PREFIX/include/freerdp3"
 WINPR_INCLUDE="$FREERDP_PREFIX/include/winpr3"
@@ -1375,6 +1382,7 @@ verify_portable_binary "$BIN_DIR/$EXECUTABLE_NAME"
 verify_portable_binary "$SSH_ASKPASS_HELPER"
 verify_portable_binary "$SSH_PROXY_HELPER"
 verify_portable_binary "$TERMINAL_BRIDGE_HELPER"
+verify_portable_binary "$COMMUNITY_UPDATE_HELPER"
 if [[ ! -f "$OPENSSL_LEGACY_MODULE" ]]; then
     echo "Ошибка: portable-пакет не содержит OpenSSL legacy provider" >&2
     exit 1
@@ -1392,6 +1400,7 @@ sign_code "$SESSION_APP" --entitlements "$SESSION_ENTITLEMENTS"
 sign_code "$SSH_ASKPASS_HELPER"
 sign_code "$SSH_PROXY_HELPER"
 sign_code "$TERMINAL_BRIDGE_HELPER"
+sign_code "$COMMUNITY_UPDATE_HELPER"
 sign_code "$APP" --entitlements "$APP_ENTITLEMENTS"
 codesign --verify --deep --strict --verbose=2 "$APP"
 if [[ "$RELEASE_MODE" == "official" ]]; then

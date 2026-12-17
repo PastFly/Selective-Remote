@@ -148,10 +148,10 @@ struct ContentView: View {
     @State private var showsSSHKeyGenerator = false
     @State private var showsSSHDiagnostics = false
     @State private var showsAppearanceSettings = false
-    @State private var showsUpdatePopover = false
     @State private var showsNotifications = false
     @State private var notificationAccountEndpoint: String?
     @State private var notificationAccountID: UUID?
+    @State private var pairedDeviceProofsInFlight: Set<UUID> = []
     @State private var profileToShare: CloudProfileShareSelection?
     @State private var personalHostPendingDeletion: ConnectionProfile?
     @State private var showsPersonalFolderCreator = false
@@ -360,41 +360,6 @@ struct ContentView: View {
             }
         } message: {
             Text(model.errorMessage ?? "Неизвестная ошибка")
-        }
-        .alert(UpdateLocalization.formatted("updates.alert.title",
-            english: language.selection.usesEnglish, AppBrand.name), isPresented: Binding(
-            get: { model.updateMessage != nil },
-            set: { if !$0 { model.dismissUpdateMessage() } }
-        )) {
-            if !model.updateCheckFailed, model.availableUpdateDownloadURL != nil,
-               model.updateDownloadStage != .installing {
-                if model.canInstallAvailableUpdateAndRestart {
-                    Button(UpdateLocalization.text(ru: "Установить и перезапустить", en: "Install and Restart")) {
-                        model.requestAvailableUpdateInstallation()
-                    }
-                } else if model.canOpenDownloadedCommunityUpdate {
-                    Button(UpdateLocalization.text(ru: "Открыть DMG", en: "Open DMG")) {
-                        model.openDownloadedCommunityUpdate()
-                    }
-                } else if !model.hasOfficialUpdate, !model.isDownloadingUpdate, model.downloadedUpdateDMGURL == nil {
-                    Button(UpdateLocalization.text(ru: "Скачать DMG", en: "Download DMG")) {
-                        model.downloadAvailableUpdate()
-                    }
-                }
-                if model.availableUpdateManifest != nil {
-                    Button("Что нового") { model.openAvailableReleaseNotes() }
-                }
-            }
-            if !model.updateCheckFailed, model.availableGitHubRelease != nil,
-               model.availableUpdateDownloadURL == nil {
-                Button(UpdateLocalization.text(ru: "Открыть релиз на GitHub", en: "Open GitHub Release")) {
-                    model.openGitHubUpdateRelease()
-                }
-            }
-            Button("OK", role: .cancel) { model.dismissUpdateMessage() }
-        } message: {
-            Text([model.updateMessage, model.updateOperationDescription, model.updateInstallError]
-                .compactMap { $0 }.joined(separator: "\n\n"))
         }
         .alert(
             UpdateLocalization.text(
@@ -652,7 +617,14 @@ struct ContentView: View {
 
     private func notificationLifecycle<V: View>(_ view: V) -> some View {
         view
-            .task(id: cloudSessionAvailable) { await refreshNotificationSources() }
+            .task(id: cloudSessionAvailable) {
+                await refreshNotificationSources()
+                while cloudSessionAvailable && !Task.isCancelled {
+                    do { try await Task.sleep(for: .seconds(30)) }
+                    catch { return }
+                    await refreshNotificationSources()
+                }
+            }
             .onReceive(NotificationCenter.default.publisher(for: .selectiveRemoteCloudSessionChanged)) { _ in
                 showsCloudManagement = false
                 notificationAccountID = nil
@@ -824,20 +796,20 @@ struct ContentView: View {
                 }
             }
 
-            if model.availableUpdateVersion != nil ||
+            if model.availableUpdateVersion != nil || model.showsUpdatePopover ||
                 model.runningSessionCount > 0 ||
                 model.runningSSHTunnelCount > 0 {
                 HStack(spacing: 8) {
-                    if let version = model.availableUpdateVersion {
+                    if model.availableUpdateVersion != nil || model.showsUpdatePopover {
+                        let version = model.availableUpdateVersion
                         Button {
-                            showsUpdatePopover.toggle()
+                            model.showsUpdatePopover.toggle()
                         } label: {
                             Label {
                                 Text(
-                                    UpdateLocalization.text(
-                                        ru: "Обновление \(version)",
-                                        en: "Update \(version)"
-                                    )
+                                    model.updateOperationDescription ?? version.map { version in
+                                        UpdateLocalization.text(ru: "Обновление \(version)", en: "Update \(version)")
+                                    } ?? UpdateLocalization.text(ru: "Обновления", en: "Updates")
                                 )
                                     .lineLimit(1)
                                     .minimumScaleFactor(0.85)
@@ -851,12 +823,10 @@ struct ContentView: View {
                         .focusable(false)
                         .layoutPriority(1)
                         .help(
-                            UpdateLocalization.text(
-                                ru: "Доступно обновление \(version)",
-                                en: "Update \(version) is available"
-                            )
+                            UpdateLocalization.text(ru: "Обновления Selective Remote",
+                                                    en: "Selective Remote Updates")
                         )
-                        .popover(isPresented: $showsUpdatePopover, arrowEdge: .top) {
+                        .popover(isPresented: $model.showsUpdatePopover, arrowEdge: .bottom) {
                             UpdateExperiencePopover(model: model)
                         }
                         .transition(.opacity.combined(with: .scale(scale: 0.96)))
@@ -2643,6 +2613,7 @@ struct ContentView: View {
             notificationCenter.setAccount(nil)
             return
         }
+        guard !Task.isCancelled else { return }
         let sourceEndpoint = cloudEndpoint
         if notificationAccountEndpoint != endpoint.absoluteString {
             notificationCenter.setAccount(nil)
@@ -2671,22 +2642,47 @@ struct ContentView: View {
                 (id: $0.id, teamID: $0.teamID)
             })
         }
-        if let devices = try? await cloudClient.pendingDeviceIDs(endpoint: endpoint),
-           cloudEndpoint == sourceEndpoint, cloudSessionAvailable,
-           notificationAccountID == user.id,
-           notificationCenter.currentAccountID == user.id,
-           notificationCenter.sessionRevision == accountRevision {
-            if let signed = try? await cloudClient.deviceTrustRequests(endpoint: endpoint),
-               cloudEndpoint == sourceEndpoint, cloudSessionAvailable,
-               notificationCenter.sessionRevision == accountRevision {
-                let secured = Set(signed.map(\.deviceID))
-                let ownID = UUID(uuidString: cloudDeviceID)
-                let actionable = signed.filter { $0.deviceID != ownID
-                    && ["pending", "challenged", "answered"].contains($0.status) }
-                notificationCenter.reconcileDevices(
-                    actionable.map(\.requestID) + devices.filter { !secured.contains($0) })
-            }
+        async let legacyDevices = try? await cloudClient.pendingDeviceIDs(endpoint: endpoint)
+        guard let signed = try? await cloudClient.deviceTrustRequests(endpoint: endpoint),
+              !Task.isCancelled, cloudEndpoint == sourceEndpoint, cloudSessionAvailable,
+              notificationAccountID == user.id,
+              notificationCenter.currentAccountID == user.id,
+              notificationCenter.sessionRevision == accountRevision
+        else { return }
+
+        let ownID = UUID(uuidString: cloudDeviceID)
+        async let ownDeviceProof: Void = { @MainActor [cloudClient, notificationCenter] in
+            guard !Task.isCancelled, notificationCenter.sessionRevision == accountRevision,
+                  let ownID, let offered = signed.first(where: {
+                      $0.deviceID == ownID && $0.keyVersion == 1
+                          && $0.status == "challenged" && $0.challengeState == "offered"
+                  }),
+                  let challengeID = offered.challengeID,
+                  self.pairedDeviceProofsInFlight.insert(challengeID).inserted
+            else { return }
+            defer { self.pairedDeviceProofsInFlight.remove(challengeID) }
+            let trust = SelectiveRemoteCloudDeviceTrustCoordinator(endpoint: endpoint,
+                client: cloudClient, accountID: user.id, deviceID: ownID)
+            // A locally paired Mac can prove possession of its own key in the background.
+            // Only the custodian can sign a new device into the directory.
+            try? await trust.answerPairedDeviceChallenge(offered)
+        }()
+
+        let devices = await legacyDevices
+        guard !Task.isCancelled, cloudEndpoint == sourceEndpoint, cloudSessionAvailable,
+              notificationCenter.sessionRevision == accountRevision,
+              UUID(uuidString: cloudDeviceID) == ownID
+        else { return }
+
+        let secured = Set(signed.map(\.deviceID))
+        let actionable = signed.filter {
+            $0.deviceID != ownID && ["pending", "challenged", "answered"].contains($0.status)
         }
+        notificationCenter.reconcileDevices(
+            actionable.map(\.requestID) + (devices ?? []).filter { $0 != ownID && !secured.contains($0) },
+            complete: devices != nil
+        )
+        await ownDeviceProof
     }
 
     private func openCloudDevices() {

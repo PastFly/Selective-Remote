@@ -119,8 +119,8 @@ private struct UpdateSettingsView: View {
                     .foregroundStyle(.secondary)
                 } else {
                     Text(UpdateLocalization.text(
-                        ru: "В Community для установки откройте скачанный DMG. Установка с перезапуском из приложения доступна сборкам с Developer ID.",
-                        en: "In Community, open the downloaded DMG to install the update. In-app installation and restart are available in Developer ID builds."
+                        ru: "В Community установка начинается после нажатия «Установить».",
+                        en: "In Community, installation starts when you click Install."
                     ))
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -196,6 +196,12 @@ private struct UpdateSettingsView: View {
                 systemImage: "info.circle"
             )
             .foregroundStyle(.secondary)
+        } else if model.updateInstallationRolledBack {
+            Label(
+                UpdateLocalization.text(ru: "Восстановлена предыдущая версия", en: "Previous version restored"),
+                systemImage: "exclamationmark.circle"
+            )
+            .foregroundStyle(.secondary)
         } else if model.lastSuccessfulUpdateCheckDate == nil {
             Text(UpdateLocalization.key("updates.last_check.never"))
                 .foregroundStyle(.secondary)
@@ -219,6 +225,12 @@ private struct UpdateSettingsView: View {
     }
 
     private var automaticDownloadRetentionDescription: String {
+        if !model.supportsAutomaticUpdateInstallation {
+            return UpdateLocalization.text(
+                ru: "Скачанный DMG сохраняется после установки.",
+                en: "The downloaded DMG is kept after installation."
+            )
+        }
         if model.automaticUpdateDownloadDirectoryPath == nil {
             return UpdateLocalization.text(
                 ru: "Системный каталог используется по умолчанию. После установки из приложения загруженный DMG удаляется автоматически.",
@@ -236,7 +248,36 @@ struct UpdateExperiencePopover: View {
     @ObservedObject var model: AppModel
 
     var body: some View {
+        ViewThatFits(in: .vertical) {
+            panelContent
+            ScrollView {
+                panelContent
+            }
+        }
+        .frame(width: 430)
+        .onAppear {
+            model.markAvailableUpdateSeen()
+        }
+        .onDisappear {
+            model.dismissUpdateMessage()
+        }
+    }
+
+    private var panelContent: some View {
         VStack(alignment: .leading, spacing: 16) {
+            if model.updateInstallationRolledBack {
+                Label(
+                    UpdateLocalization.text(
+                        ru: "Обновление не установилось. Открылась предыдущая версия. Скачанный DMG сохранён.",
+                        en: "Installation failed. The previous version reopened. The downloaded DMG is still available."
+                    ),
+                    systemImage: "exclamationmark.triangle"
+                )
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+
             if let version = model.availableUpdateVersion, model.availableUpdateDownloadURL != nil {
                 updateHeader(version: version)
                 updateProgress(version: version)
@@ -249,11 +290,13 @@ struct UpdateExperiencePopover: View {
                         .padding(10)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(Color.red.opacity(0.07), in: RoundedRectangle(cornerRadius: 10))
+                        .accessibilityIdentifier("update-install-error")
                 }
 
                 VStack(alignment: .leading, spacing: 4) {
                     Toggle(
-                        "Автоматически загружать обновления",
+                        UpdateLocalization.text(ru: "Автоматически загружать обновления",
+                                                en: "Automatically download updates"),
                         isOn: $model.automaticallyDownloadUpdates
                     )
                     .disabled(model.isDownloadingUpdate || model.updateDownloadStage == .installing)
@@ -267,24 +310,29 @@ struct UpdateExperiencePopover: View {
 
                 HStack(spacing: 8) {
                     if model.availableUpdateManifest != nil {
-                        Button("Что нового") { model.openAvailableReleaseNotes() }
+                        Button(UpdateLocalization.text(ru: "Что нового", en: "What's New")) { model.openAvailableReleaseNotes() }
                     }
                     Spacer()
                     if model.downloadedUpdateDMGURL != nil {
-                        Button("Показать DMG") {
+                        Button(UpdateLocalization.text(ru: "Показать DMG", en: "Show DMG")) {
                             model.revealDownloadedUpdate()
                         }
+                        .accessibilityIdentifier("update-reveal-image")
                         .disabled(model.updateDownloadStage == .installing)
                     } else if !model.isDownloadingUpdate {
-                        Button("Сохранить DMG…") {
+                        Button(UpdateLocalization.text(ru: "Сохранить DMG…", en: "Save DMG…")) {
                             model.downloadAvailableUpdateChoosingDestination()
                         }
                     }
                     if model.canInstallAvailableUpdateAndRestart {
-                        Button(UpdateLocalization.text(ru: "Установить и перезапустить", en: "Install and Restart")) {
+                        Button(UpdateLocalization.text(ru: "Установить", en: "Install")) {
                             model.requestAvailableUpdateInstallation()
                         }
                         .buttonStyle(.borderedProminent)
+                        .help(UpdateLocalization.text(
+                            ru: "При первом запуске macOS может запросить подтверждение.",
+                            en: "macOS may ask for confirmation on first launch."
+                        ))
                     } else if model.canOpenDownloadedCommunityUpdate {
                         Button(UpdateLocalization.text(ru: "Открыть DMG", en: "Open DMG")) {
                             model.openDownloadedCommunityUpdate()
@@ -314,10 +362,10 @@ struct UpdateExperiencePopover: View {
                 .font(.caption2)
                 .foregroundStyle(.secondary)
 
-                if model.hasOfficialUpdate {
+                if model.hasInstallableUpdate {
                     Text(UpdateLocalization.text(
-                        ru: "Если папка приложения недоступна для записи, Finder откроет образ для ручной замены.",
-                        en: "If the application folder is not writable, Finder will open the disk image for a manual replacement."
+                        ru: "Если macOS требует права на замену приложения, скачанный образ можно открыть в Finder.",
+                        en: "If macOS requires permission to replace the app, the downloaded disk image is available in Finder."
                     ))
                     .font(.caption2)
                     .foregroundStyle(.secondary)
@@ -338,20 +386,30 @@ struct UpdateExperiencePopover: View {
                 }
                 .buttonStyle(.borderedProminent)
             } else if model.isCheckingForUpdates {
-                ProgressView("Проверяем обновления…")
+                ProgressView(UpdateLocalization.text(ru: "Проверяем обновления…", en: "Checking for updates…"))
             } else {
                 VStack(alignment: .leading, spacing: 10) {
-                    Label("Новых обновлений нет", systemImage: "checkmark.circle.fill")
-                        .foregroundStyle(.green)
+                    let checkNeedsAttention = model.updateCheckFailed || model.incompatibleUpdate != nil
+                    if !model.updateInstallationRolledBack || checkNeedsAttention {
+                        Label(
+                            model.updateMessage ?? UpdateLocalization.text(ru: "Новых обновлений нет",
+                                                                            en: "You're up to date"),
+                            systemImage: checkNeedsAttention ? "exclamationmark.circle" : "checkmark.circle.fill"
+                        )
+                        .foregroundStyle(checkNeedsAttention ? Color.secondary : Color.green)
+                    }
                     Text(lastCheckText)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     HStack {
-                        Button("Что нового") {
+                        Button(UpdateLocalization.text(ru: "Что нового", en: "What's New")) {
                             model.openInstalledReleaseNotes()
                         }
                         Spacer()
-                        Button("Проверить сейчас", systemImage: "arrow.clockwise") {
+                        Button(
+                            UpdateLocalization.text(ru: "Проверить сейчас", en: "Check Now"),
+                            systemImage: "arrow.clockwise"
+                        ) {
                             model.checkForUpdates()
                         }
                         .disabled(model.isCheckingForUpdates)
@@ -360,10 +418,6 @@ struct UpdateExperiencePopover: View {
             }
         }
         .padding(18)
-        .frame(width: 430)
-        .onAppear {
-            model.markAvailableUpdateSeen()
-        }
     }
 
     private func updateHeader(version: String) -> some View {
@@ -432,7 +486,7 @@ struct UpdateExperiencePopover: View {
             updateStep(
                 title: UpdateLocalization.text(ru: "Загрузка", en: "Download"),
                 detail: model.updateDownloadStage == .downloading
-                    ? "\(Int(model.updateDownloadProgress * 100))%"
+                    ? model.updateDownloadProgressDetail
                     : nil,
                 state: downloadStepState
             )
@@ -444,13 +498,13 @@ struct UpdateExperiencePopover: View {
                 state: verificationStepState
             )
             updateStep(
-                title: model.hasOfficialUpdate
+                title: model.hasInstallableUpdate
                     ? UpdateLocalization.text(ru: "Готово к установке", en: "Ready to install")
                     : UpdateLocalization.text(ru: "DMG скачан", en: "DMG downloaded"),
                 detail: model.downloadedUpdateDMGURL?.lastPathComponent,
                 state: readyStepState
             )
-            if model.hasOfficialUpdate {
+            if model.hasInstallableUpdate {
                 updateStep(
                     title: UpdateLocalization.text(ru: "Установка", en: "Installation"),
                     detail: installationStepDetail,
@@ -459,7 +513,8 @@ struct UpdateExperiencePopover: View {
             }
 
             if model.updateDownloadStage == .downloading {
-                ProgressView(value: model.updateDownloadProgress)
+                ProgressView(value: model.updateDownloadProgress?.fractionCompleted)
+                    .progressViewStyle(.linear)
                     .padding(.top, 2)
             }
         }
