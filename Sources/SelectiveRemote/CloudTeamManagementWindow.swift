@@ -153,6 +153,7 @@ struct SelectiveRemoteCloudTeamHostDirectoryView: View {
                            systemImage: "arrow.up.forward.app") {
                         onOpenHosts(.init(teamID: team.id, title: team.name))
                     }
+                    .fixedSize(horizontal: true, vertical: false)
                     .accessibilityIdentifier("team-management-open-team-hosts")
                 }
                 .padding(12)
