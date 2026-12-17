@@ -71,7 +71,7 @@ struct SelectiveRemoteFeedbackDraft {
 
 struct SelectiveRemoteFeedbackView: View {
     let kind: SelectiveRemoteFeedbackKind
-    let onClose: () -> Void
+    let onClose: @MainActor () -> Void
 
     @Environment(\.openURL) private var openURL
     @State private var errorCode: SelectiveRemoteFeedbackErrorCode?
@@ -149,10 +149,12 @@ struct SelectiveRemoteFeedbackView: View {
             Button(UpdateLocalization.text(ru: "Открыть в браузере", en: "Open in Browser")) {
                 let prepared = reviewed.openForm(confirmed: true) { url in
                     openURL(url) { accepted in
-                        if accepted {
-                            onClose()
-                        } else {
-                            couldNotOpenBrowser = true
+                        Task { @MainActor in
+                            if accepted {
+                                onClose()
+                            } else {
+                                couldNotOpenBrowser = true
+                            }
                         }
                     }
                 }

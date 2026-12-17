@@ -31,6 +31,7 @@ final class SelectiveRemoteApplicationDelegate: NSObject, NSApplicationDelegate 
     private var helpWindow: NSWindow?
     private var aboutWindow: NSWindow?
     private var feedbackWindow: NSWindow?
+    private var feedbackPresentationID: UUID?
 
     func applicationWillTerminate(_ notification: Notification) {
         SSHKeyService.stopManagedAgent()
@@ -88,9 +89,14 @@ final class SelectiveRemoteApplicationDelegate: NSObject, NSApplicationDelegate 
     }
 
     func showFeedbackWindow(_ kind: SelectiveRemoteFeedbackKind) {
+        let presentationID = UUID()
+        feedbackPresentationID = presentationID
         let controller = NSHostingController(
             rootView: AppAuxiliaryWindowRoot(store: .shared) {
-                SelectiveRemoteFeedbackView(kind: kind) { [weak self] in self?.feedbackWindow?.close() }
+                SelectiveRemoteFeedbackView(kind: kind) { [weak self] in
+                    guard let self, feedbackPresentationID == presentationID else { return }
+                    feedbackWindow?.close()
+                }
             }
         )
         let window: NSWindow
