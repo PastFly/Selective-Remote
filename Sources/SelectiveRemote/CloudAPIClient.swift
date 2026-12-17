@@ -645,13 +645,16 @@ actor SelectiveRemoteCloudAPIClient {
         }
     }
 
-    nonisolated func checkScheduledPersonalVaultDevice(endpoint: URL, epoch: UUID, deviceID: UUID) throws {
-        try SelectiveRemotePublicationLifecycle.withCurrent(endpoint: endpoint, expectedEpoch: epoch) {
+    nonisolated func personalVaultSessionBinding(
+        endpoint: URL, deviceID: UUID, expectedEpoch: UUID
+    ) throws -> SelectiveRemoteCloudSessionBinding {
+        try SelectiveRemotePublicationLifecycle.withCurrent(endpoint: endpoint, expectedEpoch: expectedEpoch) {
             try Task.checkCancellation()
             guard let token = try storedToken(for: endpoint) else {
                 throw SelectiveRemoteCloudError.authenticationRequired
             }
             try Self.validatePersonalVaultIdentity(endpoint: endpoint, token: token, tokenStore: tokenStore, deviceID: deviceID)
+            return .init(endpoint: endpoint, epoch: expectedEpoch, token: token)
         }
     }
 

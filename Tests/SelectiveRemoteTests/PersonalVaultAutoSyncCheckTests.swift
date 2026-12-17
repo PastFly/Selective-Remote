@@ -1,6 +1,7 @@
 import Combine
 import CryptoKit
 import Foundation
+import Security
 import Testing
 @testable import SelectiveRemote
 
@@ -114,6 +115,44 @@ struct PersonalVaultAutoSyncCheckTests {
         #expect(presentation.personal.appliedRevision == 5)
         #expect(presentation.personal.lastConfirmedAt != nil)
         #expect(presentation.aggregate == .synced)
+    }
+
+    @Test("An inbound check reads the stored session once before looking for the Vault key")
+    func inboundCheckReadsSessionOnceBeforeLookingForKey() async throws {
+        let endpoint = URL(string: "https://session-reads-\(UUID()).example.invalid")!
+        let tokenStore = PersonalCheckReadOnlySession()
+        let keyStore = PersonalCheckKeyStore(nil)
+        let client = SelectiveRemoteCloudAPIClient(tokenStore: tokenStore, dataLoader: { _ in
+            Issue.record("A missing Vault key must not start a network request")
+            throw URLError(.badURL)
+        })
+        let sync = SelectiveRemotePersonalVaultAutoSync(client: client, keyStore: keyStore)
+
+        guard case .setupRequired = try await sync.checkForChanges(endpoint: endpoint, deviceID: Self.deviceID) else {
+            Issue.record("Expected the stored session to reach the Vault key check")
+            return
+        }
+        #expect(tokenStore.reads.count == 1)
+    }
+
+    @Test("An inbound check propagates Keychain refusal without treating it as a signed-out session")
+    func inboundCheckPropagatesKeychainRefusal() async throws {
+        let endpoint = URL(string: "https://session-refused-\(UUID()).example.invalid")!
+        let tokenStore = PersonalCheckReadOnlySession(failure: .unexpectedStatus(errSecAuthFailed))
+        let keyStore = PersonalCheckKeyStore(nil)
+        let client = SelectiveRemoteCloudAPIClient(tokenStore: tokenStore, dataLoader: { _ in
+            Issue.record("Keychain refusal must not start a network request")
+            throw URLError(.badURL)
+        })
+        let sync = SelectiveRemotePersonalVaultAutoSync(client: client, keyStore: keyStore)
+
+        do {
+            _ = try await sync.checkForChanges(endpoint: endpoint, deviceID: Self.deviceID)
+            Issue.record("Expected the Keychain error to reach the caller")
+        } catch KeychainError.unexpectedStatus(let status) {
+            #expect(status == errSecAuthFailed)
+        }
+        #expect(tokenStore.reads.count == 1)
     }
 
     @Test("A lower remote revision is a conflict, never a synchronized revision")
@@ -891,4 +930,23 @@ private final class PersonalCheckRequests: @unchecked Sendable {
     private var requests = 0
     var count: Int { lock.withLock { requests } }
     func record() { lock.withLock { requests += 1 } }
+}
+
+private struct PersonalCheckReadOnlySession: SelectiveRemoteCloudTokenStore {
+    let reads = PersonalCheckRequests()
+    var failure: KeychainError? = nil
+
+    func token(for endpoint: URL) throws -> String? {
+        reads.record()
+        if let failure { throw failure }
+        return String(repeating: "t", count: 43)
+    }
+
+    func saveToken(_ token: String, for endpoint: URL) {
+        Issue.record("An inbound check must not save a session")
+    }
+
+    func removeToken(for endpoint: URL) {
+        Issue.record("An inbound check must not remove a session")
+    }
 }
