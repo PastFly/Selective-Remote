@@ -113,9 +113,14 @@ struct SelectiveRemoteFeedbackView: View {
                 GroupBox(UpdateLocalization.text(ru: "Поля формы GitHub", en: "GitHub Form Fields")) {
                     VStack(alignment: .leading, spacing: 8) {
                         ForEach(currentDraft.fields) { field in
-                            LabeledContent(field.label) {
-                                Text(field.value)
-                                    .textSelection(.enabled)
+                            let value = Text(field.value).textSelection(.enabled)
+                            ViewThatFits(in: .horizontal) {
+                                LabeledContent(field.label) { value }
+                                    .fixedSize(horizontal: true, vertical: false)
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(field.label)
+                                    value.fixedSize(horizontal: false, vertical: true)
+                                }
                             }
                         }
                     }
