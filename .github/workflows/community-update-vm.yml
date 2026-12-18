@@ -5,6 +5,7 @@ on:
     paths:
       - '.github/workflows/community-update-vm.yml'
       - 'scripts/tests/community_update_vm.py'
+      - 'scripts/tests/test_community_update_vault.py'
       - 'scripts/tests/community-update-ui/**'
       - 'scripts/build_app.sh'
       - 'scripts/sign_community_update.mjs'
@@ -42,6 +43,8 @@ jobs:
         run: |
           brew update
           brew install freerdp sdl3
+      - name: Verify the post-install Vault fixture
+        run: python3 -m unittest discover -s scripts/tests -p 'test_community_update_vault.py'
       - name: Check signed download, one-click install and Vault continuity
         env:
           UPDATE_CHANNEL: ${{ matrix.channel }}
