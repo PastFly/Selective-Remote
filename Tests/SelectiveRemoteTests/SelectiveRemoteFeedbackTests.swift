@@ -7,7 +7,7 @@ struct SelectiveRemoteFeedbackTests {
     @Test("Bug reports open the existing template with only the reviewed metadata")
     func bugDraft() throws {
         let draft = SelectiveRemoteFeedbackDraft(
-            kind: .bug, version: "0.32.16 (187) + QA", macOS: "26.6.2", errorCode: nil
+            kind: .bug, version: "0.32.16 (191) + QA", macOS: "26.6.2", errorCode: nil
         )
         var opened: URL?
         #expect(draft.openForm(confirmed: true) { opened = $0 })
@@ -19,25 +19,45 @@ struct SelectiveRemoteFeedbackTests {
         #expect(components.percentEncodedQuery?.contains("%2B") == true)
         #expect(components.queryItems == [
             .init(name: "template", value: "bug_report.yml"),
-            .init(name: "version", value: "0.32.16 (187) + QA"),
+            .init(name: "version", value: "0.32.16 (191) + QA"),
             .init(name: "macos", value: "26.6.2")
         ])
     }
 
-    @Test("No handoff occurs before approval and an opted-in error code matches the preview")
-    func confirmationAndCode() throws {
+    @Test("Opted-in code fills the diagnostic input and leaves the behavior field for the reporter")
+    func diagnosticCode() throws {
         let draft = SelectiveRemoteFeedbackDraft(kind: .bug, version: "0.32.16", macOS: "26.6.2",
                                                 errorCode: .cancelled)
-        var destinations: [URL] = []
-        #expect(!draft.openForm(confirmed: false) { destinations.append($0) })
-        #expect(destinations.isEmpty)
-        #expect(draft.openForm(confirmed: true) { destinations.append($0) })
-        let request = try #require(destinations.first)
+        var opened: URL?
+        #expect(draft.openForm(confirmed: true) { opened = $0 })
+        let request = try #require(opened)
         let fields = try #require(URLComponents(url: request, resolvingAgainstBaseURL: false)?.queryItems)
-        #expect(destinations.count == 1)
+        #expect(fields.map(\.name) == ["template", "version", "macos", "diagnostic_code"])
         #expect(fields.dropFirst().map(\.name) == draft.fields.map(\.id))
         #expect(fields.dropFirst().compactMap(\.value) == draft.fields.map(\.value))
-        #expect(fields.last == .init(name: "actual", value: "ERRCONNECT_CONNECT_CANCELLED"))
+        #expect(fields.last == .init(name: "diagnostic_code", value: "ERRCONNECT_CONNECT_CANCELLED"))
+    }
+
+    @Test("The clipboard payload contains only the displayed values in preview order")
+    func copyText() {
+        let version = UpdateLocalization.text(ru: "Версия приложения", en: "App Version")
+        let code = UpdateLocalization.text(ru: "Код ошибки FreeRDP", en: "FreeRDP Error Code")
+        let basic = "\(version) · 0.32.16 (191)\nmacOS · 26.6.2"
+        let withoutCode = SelectiveRemoteFeedbackDraft(kind: .bug, version: "0.32.16 (191)", macOS: "26.6.2",
+                                                      errorCode: nil)
+        let withCode = SelectiveRemoteFeedbackDraft(kind: .bug, version: withoutCode.version, macOS: withoutCode.macOS,
+                                                   errorCode: .dns)
+        #expect(withoutCode.previewText == basic)
+        #expect(withCode.previewText == basic + "\n\(code) · ERRCONNECT_DNS_NAME_NOT_FOUND")
+    }
+
+    @Test("Cancelling confirmation does not open a browser")
+    func cancelledHandoff() {
+        let draft = SelectiveRemoteFeedbackDraft(kind: .bug, version: "0.32.16", macOS: "26.6.2",
+                                                errorCode: .cancelled)
+        var opened: URL?
+        #expect(!draft.openForm(confirmed: false) { opened = $0 })
+        #expect(opened == nil)
     }
 
     @Test("Ideas open the existing feature form without diagnostic fields")
@@ -49,6 +69,7 @@ struct SelectiveRemoteFeedbackTests {
         let url = try #require(opened)
         let fields = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
         #expect(draft.fields.isEmpty)
+        #expect(draft.previewText == nil)
         #expect(fields == [.init(name: "template", value: "feature_request.yml")])
     }
 }
