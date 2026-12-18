@@ -14,6 +14,7 @@ struct SyncStatusUtilityRenderedTests {
             ("initialImport", .initialDownloadRequired), ("error", .error), ("conflict", .conflict), ("failClosed", .security),
             ("signedOut", .signedOut), ("offline", .offline),
         ]
+        var syncedPixels: [String: Set<Int>] = [:]
         for (name, lifecycle) in states {
             for english in [false, true] {
                 for scheme in [ColorScheme.light, .dark] {
@@ -53,17 +54,27 @@ struct SyncStatusUtilityRenderedTests {
                         ))
                         hosting.cacheDisplay(in: hosting.bounds, to: bitmap)
                         let background = try #require(bitmap.colorAt(x: width - 12, y: 24)?.usingColorSpace(.deviceRGB))
-                        let controlPixels = (32..<76).reduce(0) { count, x in
-                            count + (12..<36).count { y in
+                        var cloudPixels: Set<Int> = []
+                        for x in 32..<76 {
+                            for y in 12..<36 {
                                 guard let pixel = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else {
-                                    return false
+                                    continue
                                 }
-                                return abs(pixel.redComponent - background.redComponent)
+                                let contrast = abs(pixel.redComponent - background.redComponent)
                                     + abs(pixel.greenComponent - background.greenComponent)
-                                    + abs(pixel.blueComponent - background.blueComponent) > 0.3
+                                    + abs(pixel.blueComponent - background.blueComponent)
+                                if contrast > 0.3 {
+                                    cloudPixels.insert(y * width + x)
+                                }
                             }
                         }
-                        #expect(controlPixels > 20, "\(name), \(english), \(scheme), \(width)")
+                        let variant = "\(english)-\(scheme)-\(width)"
+                        #expect(cloudPixels.count > 20, "\(name), \(variant)")
+                        if lifecycle == .synced {
+                            syncedPixels[variant] = cloudPixels
+                        } else {
+                            #expect(cloudPixels != syncedPixels[variant], "\(name) matches Synced, \(variant)")
+                        }
                         if let output {
                             let filename = "\(name)-\(english ? "en" : "ru")-\(scheme == .dark ? "graphite" : "light")-\(width).png"
                             let url = URL(fileURLWithPath: output).appending(path: filename)
