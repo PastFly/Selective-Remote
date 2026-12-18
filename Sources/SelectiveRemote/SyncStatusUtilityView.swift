@@ -77,35 +77,7 @@ struct SyncStatusUtilityDescriptor {
     }
 }
 
-struct SyncStatusUtilityView: View {
-    let lifecycle: SyncLifecycle
-    let english: Bool
-    let onOpen: () -> Void
-
-    var body: some View {
-        let descriptor = SyncStatusUtilityDescriptor(lifecycle: lifecycle, english: english)
-        Button(action: onOpen) {
-            HStack(spacing: 6) {
-                Image(systemName: descriptor.symbolName)
-                    .foregroundStyle(descriptor.tint)
-                    .accessibilityHidden(true)
-                Text(descriptor.compactTitle)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-            .font(.caption)
-            .frame(minHeight: 22)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(english ? "Sync status: \(descriptor.title)" : "Состояние синхронизации: \(descriptor.title)")
-        .accessibilityHint(english ? "Open Sync Center" : "Открыть Центр синхронизации")
-        .help(english ? "Open Sync Center" : "Открыть Центр синхронизации")
-    }
-}
-
-/// One sidebar service block with independent Cloud and Sync actions.
-struct CloudSyncServiceBlockView: View {
+struct CloudSyncMenu: View {
     let lifecycle: SyncLifecycle
     let english: Bool
     let cloudSessionAvailable: Bool
@@ -113,38 +85,44 @@ struct CloudSyncServiceBlockView: View {
     let onSync: () -> Void
 
     var body: some View {
-        VStack(spacing: 0) {
-            Button(action: onCloud) {
-                HStack(spacing: 10) {
-                    Image(systemName: "cloud")
-                        .frame(width: 22)
-                        .accessibilityHidden(true)
-                    Text(english ? "Cloud Management" : "Управление Cloud")
-                        .lineLimit(1)
-                    Spacer(minLength: 2)
-                    Circle()
-                        .fill(cloudSessionAvailable ? Color.green : Color.secondary.opacity(0.45))
-                        .frame(width: 7, height: 7)
-                        .accessibilityHidden(true)
-                }
-                .padding(.horizontal, 11)
-                .frame(height: 34)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(SelectiveRemoteNavigationButtonStyle(selected: false))
-            .accessibilityLabel(english ? "Cloud Management" : "Управление Cloud")
-            .accessibilityValue(cloudSessionAvailable
-                ? (english ? "Cloud session available" : "Сеанс Cloud доступен")
-                : (english ? "Cloud sign-in required" : "Требуется вход в Cloud"))
-            .help(english ? "Account, Teams, and Team Vaults" : "Аккаунт, команды и Team Vaults")
+        let status = SyncStatusUtilityDescriptor(lifecycle: lifecycle, english: english)
+        let sessionTitle = cloudSessionAvailable
+            ? (english ? "Cloud session available" : "Сеанс Cloud доступен")
+            : (english ? "Cloud sign-in required" : "Требуется вход в Cloud")
 
-            SyncStatusUtilityView(lifecycle: lifecycle, english: english, onOpen: onSync)
-                .padding(.leading, 43)
-                .padding(.trailing, 11)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .frame(height: 22)
+        Menu {
+            Section(status.title) {
+                Text(sessionTitle)
+                Button(action: onSync) {
+                    Label(english ? "Sync Center" : "Центр синхронизации", systemImage: status.symbolName)
+                }
+                Button(action: onCloud) {
+                    Label(english ? "Cloud Management" : "Управление Cloud", systemImage: "cloud")
+                }
+            }
+        } label: {
+            ZStack(alignment: .bottomTrailing) {
+                Image(systemName: "cloud")
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 26, height: 24)
+                    .accessibilityHidden(true)
+
+                Image(systemName: status.symbolName)
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(status.tint)
+                    .frame(width: 13, height: 13)
+                    .background(.regularMaterial, in: Circle())
+                    .accessibilityHidden(true)
+            }
+            .contentShape(Rectangle())
         }
-        .frame(height: 56)
-        .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 10))
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Cloud · \(status.compactTitle)")
+        .accessibilityLabel("Cloud")
+        .accessibilityValue("\(status.title). \(sessionTitle)")
+        .accessibilityIdentifier("sidebar.cloud")
     }
 }
