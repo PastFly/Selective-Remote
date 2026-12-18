@@ -84,6 +84,19 @@ struct CloudSyncMenu: View {
     let onCloud: () -> Void
     let onSync: () -> Void
 
+    private var cloudSymbol: String {
+        switch lifecycle {
+        case .synced: "checkmark.icloud"
+        case .syncing: "arrow.triangle.2.circlepath.icloud"
+        case .error, .conflict, .security: "exclamationmark.icloud"
+        case .offline, .disabled: "icloud.slash"
+        case .signedOut: "person.icloud"
+        case .locked: "lock.icloud"
+        case .initialDownloadRequired: "icloud.and.arrow.down"
+        case .pending, .unknown, .setupRequired: "icloud"
+        }
+    }
+
     var body: some View {
         let status = SyncStatusUtilityDescriptor(lifecycle: lifecycle, english: english)
         let sessionTitle = cloudSessionAvailable
@@ -101,21 +114,11 @@ struct CloudSyncMenu: View {
                 }
             }
         } label: {
-            ZStack(alignment: .bottomTrailing) {
-                Image(systemName: "cloud")
-                    .font(.system(size: 15, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 26, height: 24)
-                    .accessibilityHidden(true)
-
-                Image(systemName: status.symbolName)
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(status.tint)
-                    .frame(width: 13, height: 13)
-                    .background(.regularMaterial, in: Circle())
-                    .accessibilityHidden(true)
-            }
-            .contentShape(Rectangle())
+            Label("Cloud", systemImage: cloudSymbol)
+                .labelStyle(.iconOnly)
+                .foregroundStyle(status.tint)
+                .frame(width: 26, height: 24)
+                .contentShape(Rectangle())
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
