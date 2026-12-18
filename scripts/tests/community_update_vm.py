@@ -872,7 +872,7 @@ def verify_channel(root, assets, served, baseline, candidates, previous_build, k
             require_stock_gatekeeper()
         wait_until(lambda: install_work_entries(app) <= prior_work and not os.path.lexists(shortcut),
                    "the backup and recovery shortcut were not retired after the verified replacement opened its window")
-        running = replacement_processes(app) if operator_guest else {pid: app for pid in exact_processes(app)}
+        running = replacement_processes(app)
         if len(running) != 1 or previous_pid in running or (window_pid is not None and set(running) != {window_pid}):
             raise RuntimeError("the process with the verified replacement window is not the sole running application")
         pid, running_bundle = next(iter(running.items()))
@@ -882,9 +882,7 @@ def verify_channel(root, assets, served, baseline, candidates, previous_build, k
             raise RuntimeError("the installed candidate changed before startup confirmation")
         verify_bundle_identity(app, candidate_cdhash, manifest["build"])
         def same_replacement():
-            if operator_guest:
-                return replacement_processes(app) == running
-            return exact_processes(app) == set(running)
+            return replacement_processes(app) == running
 
         reads = cloud.authenticated_current_reads()
         wait_until(lambda: same_replacement() and cloud.authenticated_current_reads() > reads,
@@ -906,7 +904,7 @@ def verify_channel(root, assets, served, baseline, candidates, previous_build, k
              launch_location="app_translocation" if "AppTranslocation" in running_bundle.parts else "installed",
              replacement_authenticated_read=True, operator_reported_macos_confirmation=operator_guest)
     finally:
-        if operator_guest and verified_replacement:
+        if verified_replacement:
             pid, bundle = verified_replacement
             if pid in executable_processes(bundle / EXECUTABLE):
                 try:

@@ -10,7 +10,13 @@ action=$1
 case "$action" in
     build-for-testing) xcode_arguments=(build-for-testing) ;;
     observe-download) xcode_arguments=(-only-testing:SmokeUITests/CommunityInstallSmoke/testSidebarShowsDownloadWithoutModal test-without-building) ;;
-    test) xcode_arguments=(-only-testing:SmokeUITests/CommunityInstallSmoke/testInstallVerifiedUpdateRestartsApp test-without-building) ;;
+    test)
+        xcode_arguments=(
+            -only-testing:SmokeUITests/CommunityInstallSmoke/testReplacementLocationMatchesInstalledOrTranslocatedCopy
+            -only-testing:SmokeUITests/CommunityInstallSmoke/testInstallVerifiedUpdateRestartsApp
+            test-without-building
+        )
+        ;;
     *) exit 64 ;;
 esac
 if [[ "$action" != build-for-testing && "${RUNNER_ENVIRONMENT:-}" != github-hosted ]]; then
