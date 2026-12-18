@@ -21,6 +21,7 @@ jobs:
       DEVELOPER_DIR: /Applications/Xcode_16.2.app/Contents/Developer
       SELECTIVEREMOTE_UPDATE_FEED_URL: https://raw.githubusercontent.com/PastFly/Selective-Remote/main/Resources/updates.json
       SELECTIVEREMOTE_RELEASE_MODE: community
+      SELECTIVEREMOTE_TEST_DMG: "1"
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -36,6 +37,9 @@ jobs:
           brew update
           brew install freerdp sdl3
 
+      - name: Test DMG identity and integrity checks
+        run: python3 -m unittest discover -s scripts/tests -p 'test_community_dmg_metadata.py'
+
       - name: Build ad-hoc signed DMG
         run: ./scripts/build_app.sh
 
@@ -49,6 +53,7 @@ jobs:
           path: |
             dist/*.dmg
             dist/*.dmg.sha256
+            dist/*.dmg.json
           if-no-files-found: error
           retention-days: 7
 
