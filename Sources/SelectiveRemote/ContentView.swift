@@ -212,8 +212,6 @@ struct ContentView: View {
     private var sidebarConnectionsOnly = false
     @AppStorage("SelectiveRemote.sidebar.workspace-expanded.v1", store: NativeCloudWorkspace.current.defaults)
     private var sidebarWorkspaceExpanded = true
-    @AppStorage("SelectiveRemote.sidebar.cloud-expanded.v1", store: NativeCloudWorkspace.current.defaults)
-    private var sidebarCloudExpanded = true
     @State private var expandedPersonalFolderIDs = Set(
         NativeCloudWorkspace.current.defaults.stringArray(
             forKey: "SelectiveRemote.personal-host.expanded-folders.v1"
@@ -728,7 +726,7 @@ struct ContentView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            HStack {
+            HStack(spacing: 6) {
                 let settings = UpdateLocalization.text(ru: "Настройки", en: "Settings")
                 Button {
                     openSettings()
@@ -739,6 +737,13 @@ struct ContentView: View {
                 .buttonStyle(.borderless)
                 .help("\(settings) (⌘,)")
                 .accessibilityIdentifier("sidebar.settings")
+                CloudSyncMenu(
+                    lifecycle: syncPresentation.aggregate,
+                    english: language.selection.usesEnglish,
+                    cloudSessionAvailable: cloudSessionAvailable,
+                    onCloud: { openCloudManagement() },
+                    onSync: { showsSyncCenter = true }
+                )
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 13)
@@ -894,21 +899,6 @@ struct ContentView: View {
 
     private var sidebarSections: some View {
         VStack(alignment: .leading, spacing: 5) {
-            DisclosureGroup(isExpanded: $sidebarCloudExpanded) {
-                CloudSyncServiceBlockView(
-                    lifecycle: syncPresentation.aggregate,
-                    english: language.selection.usesEnglish,
-                    cloudSessionAvailable: cloudSessionAvailable,
-                    onCloud: {
-                        openCloudManagement()
-                    },
-                    onSync: { showsSyncCenter = true }
-                )
-            } label: {
-                Text(UpdateLocalization.text(ru: "Облачные сервисы", en: "Cloud Services"))
-            }
-            .accessibilityIdentifier("sidebar.cloud")
-
             DisclosureGroup(isExpanded: $sidebarWorkspaceExpanded) {
                 VStack(spacing: 5) {
                     ForEach(primaryMainAreas) { area in

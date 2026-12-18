@@ -7,53 +7,74 @@ import Testing
 @MainActor
 struct SyncStatusUtilityRenderedTests {
     @Test("RU/EN, Light/Graphite, narrow/normal/wide render each attention state")
-    @available(macOS, deprecated: 14)
     func matrix() throws {
         let output = ProcessInfo.processInfo.environment["SR_CAPTURE_SYNC_STATUS_MATRIX"]
         let states: [(String, SyncLifecycle)] = [
             ("synced", .synced), ("syncing", .syncing), ("unknown", .unknown), ("setup", .setupRequired),
             ("initialImport", .initialDownloadRequired), ("error", .error), ("conflict", .conflict), ("failClosed", .security),
+            ("signedOut", .signedOut), ("offline", .offline),
         ]
+        var syncedPixels: [String: Set<Int>] = [:]
         for (name, lifecycle) in states {
             for english in [false, true] {
                 for scheme in [ColorScheme.light, .dark] {
                     for width in [220, 280, 360] {
-                        let view = VStack(alignment: .leading, spacing: 11) {
-                            HStack {
-                                Text("Selective Remote").font(.headline)
-                                Spacer()
-                                Image(systemName: "bell")
-                                Image(systemName: "paintpalette")
+                        let view = HStack(spacing: 6) {
+                            Button {} label: {
+                                Label(english ? "Settings" : "Настройки", systemImage: "gearshape")
+                                    .labelStyle(.iconOnly)
                             }
-                            CloudSyncServiceBlockView(
+                            .buttonStyle(.borderless)
+                            CloudSyncMenu(
                                 lifecycle: lifecycle,
                                 english: english,
-                                cloudSessionAvailable: true,
+                                cloudSessionAvailable: lifecycle != .signedOut,
                                 onCloud: {},
                                 onSync: {}
                             )
-                            .frame(width: CGFloat(width - 24))
+                            Spacer(minLength: 0)
                         }
-                        .padding(12)
-                        .frame(width: CGFloat(width), height: 115)
+                        .padding(.horizontal, 13)
+                        .padding(.vertical, 6)
+                        .frame(width: CGFloat(width), height: 48)
+                        .background(Color(nsColor: .windowBackgroundColor))
                         .preferredColorScheme(scheme)
                         let hosting = NSHostingView(rootView: view)
-                        hosting.frame = CGRect(x: 0, y: 0, width: width, height: 115)
+                        hosting.frame = CGRect(x: 0, y: 0, width: width, height: 48)
                         let window = NSWindow(contentRect: hosting.frame, styleMask: [.borderless],
                                               backing: .buffered, defer: false)
                         window.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
                         window.contentView = hosting
-                        window.makeKeyAndOrderFront(nil)
-                        RunLoop.main.run(until: Date().addingTimeInterval(0.03))
                         window.layoutIfNeeded()
                         hosting.layoutSubtreeIfNeeded()
-                        let image = try #require(CGWindowListCreateImage(
-                            .null, .optionIncludingWindow, CGWindowID(window.windowNumber),
-                            [.boundsIgnoreFraming, .bestResolution]
+                        let bitmap = try #require(NSBitmapImageRep(
+                            bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: 48,
+                            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
                         ))
-                        let bitmap = NSBitmapImageRep(cgImage: image)
-                        window.orderOut(nil)
-                        #expect(bitmap.colorAt(x: width / 2, y: 76) != nil)
+                        hosting.cacheDisplay(in: hosting.bounds, to: bitmap)
+                        let background = try #require(bitmap.colorAt(x: width - 12, y: 24)?.usingColorSpace(.deviceRGB))
+                        var cloudPixels: Set<Int> = []
+                        for x in 32..<76 {
+                            for y in 12..<36 {
+                                guard let pixel = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else {
+                                    continue
+                                }
+                                let contrast = abs(pixel.redComponent - background.redComponent)
+                                    + abs(pixel.greenComponent - background.greenComponent)
+                                    + abs(pixel.blueComponent - background.blueComponent)
+                                if contrast > 0.3 {
+                                    cloudPixels.insert(y * width + x)
+                                }
+                            }
+                        }
+                        let variant = "\(english)-\(scheme)-\(width)"
+                        #expect(cloudPixels.count > 20, "\(name), \(variant)")
+                        if lifecycle == .synced {
+                            syncedPixels[variant] = cloudPixels
+                        } else {
+                            #expect(cloudPixels != syncedPixels[variant], "\(name) matches Synced, \(variant)")
+                        }
                         if let output {
                             let filename = "\(name)-\(english ? "en" : "ru")-\(scheme == .dark ? "graphite" : "light")-\(width).png"
                             let url = URL(fileURLWithPath: output).appending(path: filename)
@@ -65,18 +86,25 @@ struct SyncStatusUtilityRenderedTests {
         }
     }
 
-    @Test("Service block height is stable across sync states")
-    func stableHeight() {
-        let states: [SyncLifecycle] = [.synced, .syncing, .unknown, .setupRequired, .initialDownloadRequired, .error, .conflict, .security]
-        let heights = states.map { lifecycle in
-            NSHostingView(rootView: CloudSyncServiceBlockView(
-                lifecycle: lifecycle,
-                english: false,
-                cloudSessionAvailable: true,
-                onCloud: {},
-                onSync: {}
-            ).frame(width: 220)).fittingSize.height
+    @Test("Cloud menu stays icon-sized across sync states and languages")
+    func stableSize() {
+        let states: [SyncLifecycle] = [
+            .synced, .syncing, .pending, .unknown, .setupRequired, .initialDownloadRequired,
+            .error, .conflict, .security, .signedOut, .offline, .disabled, .locked,
+        ]
+        for english in [false, true] {
+            let language = english ? "EN" : "RU"
+            for lifecycle in states {
+                let size = NSHostingView(rootView: CloudSyncMenu(
+                    lifecycle: lifecycle,
+                    english: english,
+                    cloudSessionAvailable: lifecycle != .signedOut,
+                    onCloud: {},
+                    onSync: {}
+                )).fittingSize
+                #expect(abs(size.width - 26) < 0.5 && abs(size.height - 24) < 0.5,
+                        "\(lifecycle) fits at \(size) in \(language)")
+            }
         }
-        #expect(heights.allSatisfy { abs($0 - heights[0]) < 0.5 })
     }
 }
