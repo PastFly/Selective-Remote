@@ -41,13 +41,19 @@ struct AccessIntegrationTests {
         let session = AccessManagementSessionFlag()
         let observer = NotificationCenter.default.addObserver(
             forName: .selectiveRemoteCloudSessionChanged, object: nil, queue: nil
-        ) { _ in MainActor.assumeIsolated { session.active = false } }
+        ) { notification in
+            if SelectiveRemoteCloudSessionTransition.invalidatesTeamManagement(notification) {
+                MainActor.assumeIsolated { session.active = false }
+            }
+        }
         defer { NotificationCenter.default.removeObserver(observer) }
 
+        SelectiveRemoteCloudSessionTransition.notify(.accountObserved)
+        #expect(session.active)
         CloudManagementActionQueue.enqueue(whileActive: { session.isActive() }) {
             _ = try? await client.createTeam(endpoint: endpoint, name: "Old session")
         }
-        SelectiveRemoteCloudSessionTransition.notify()
+        SelectiveRemoteCloudSessionTransition.notify(.signingIn)
         #expect(session.active == false)
         #expect(tokenStore.token(for: endpoint) == oldToken)
         for _ in 0..<100 {

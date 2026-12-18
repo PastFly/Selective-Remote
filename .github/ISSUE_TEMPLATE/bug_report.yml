@@ -16,9 +16,16 @@ body:
   - type: input
     id: macos
     attributes:
-      label: Версия macOS и модель Mac
+      label: Версия macOS
     validations:
       required: true
+  - type: input
+    id: mac_model
+    attributes:
+      label: Модель Mac
+      description: Укажите модель вручную, если она важна для воспроизведения.
+    validations:
+      required: false
   - type: dropdown
     id: subsystem
     attributes:
@@ -44,6 +51,14 @@ body:
       label: Фактическое поведение
     validations:
       required: true
+  - type: input
+    id: diagnostic_code
+    attributes:
+      label: Код ошибки FreeRDP
+      description: Укажите только код ошибки, если он отображался.
+      placeholder: ERRCONNECT_CONNECT_CANCELLED
+    validations:
+      required: false
   - type: checkboxes
     id: privacy
     attributes:
