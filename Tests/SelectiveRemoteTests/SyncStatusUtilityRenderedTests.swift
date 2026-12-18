@@ -89,23 +89,22 @@ struct SyncStatusUtilityRenderedTests {
     @Test("Cloud menu stays icon-sized across sync states and languages")
     func stableSize() {
         let states: [SyncLifecycle] = [
-            .synced, .syncing, .unknown, .setupRequired, .initialDownloadRequired,
-            .error, .conflict, .security, .signedOut, .offline,
+            .synced, .syncing, .pending, .unknown, .setupRequired, .initialDownloadRequired,
+            .error, .conflict, .security, .signedOut, .offline, .disabled, .locked,
         ]
         for english in [false, true] {
-            let sizes = states.map { lifecycle in
-                NSHostingView(rootView: CloudSyncMenu(
+            let language = english ? "EN" : "RU"
+            for lifecycle in states {
+                let size = NSHostingView(rootView: CloudSyncMenu(
                     lifecycle: lifecycle,
                     english: english,
                     cloudSessionAvailable: lifecycle != .signedOut,
                     onCloud: {},
                     onSync: {}
                 )).fittingSize
+                #expect(abs(size.width - 26) < 0.5 && abs(size.height - 24) < 0.5,
+                        "\(lifecycle) fits at \(size) in \(language)")
             }
-            #expect(sizes.allSatisfy { abs($0.width - sizes[0].width) < 0.5 })
-            #expect(sizes.allSatisfy { abs($0.height - sizes[0].height) < 0.5 })
-            #expect(sizes[0].width <= 36)
-            #expect(sizes[0].height <= 34)
         }
     }
 }

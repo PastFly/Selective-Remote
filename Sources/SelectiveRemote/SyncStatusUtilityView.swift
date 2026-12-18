@@ -99,6 +99,7 @@ struct CloudSyncMenu: View {
 
     var body: some View {
         let status = SyncStatusUtilityDescriptor(lifecycle: lifecycle, english: english)
+        let controlSize = CGSize(width: 26, height: 24)
         let sessionTitle = cloudSessionAvailable
             ? (english ? "Cloud session available" : "Сеанс Cloud доступен")
             : (english ? "Cloud sign-in required" : "Требуется вход в Cloud")
@@ -117,12 +118,13 @@ struct CloudSyncMenu: View {
             Label("Cloud", systemImage: cloudSymbol)
                 .labelStyle(.iconOnly)
                 .foregroundStyle(status.tint)
-                .frame(width: 26, height: 24)
+                .frame(width: controlSize.width, height: controlSize.height)
                 .contentShape(Rectangle())
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
-        .fixedSize()
+        // AppKit can give different symbols different intrinsic menu heights.
+        .frame(width: controlSize.width, height: controlSize.height)
         .help("Cloud · \(status.compactTitle)")
         .accessibilityLabel("Cloud")
         .accessibilityValue("\(status.title). \(sessionTitle)")
