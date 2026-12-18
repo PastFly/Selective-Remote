@@ -759,7 +759,9 @@ def verify_channel(root, assets, served, baseline, candidates, previous_build, k
     candidate = candidates[channel]
     envelope = json.loads((assets / f"{channel}.json").read_text())
     manifest = json.loads(base64.b64decode(envelope["payload"], validate=True))
-    candidate_version = manifest["releaseVersion"]
+    candidate_version = manifest.get("releaseVersion")
+    if candidate_version is None:
+        candidate_version = manifest["version"]
     download_directory = parent / "downloads"
     downloaded_package = download_directory / candidate.name
     with mounted(baseline, parent / "baseline-mount") as app_on_image:
