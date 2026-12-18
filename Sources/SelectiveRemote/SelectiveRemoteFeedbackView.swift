@@ -142,18 +142,17 @@ struct SelectiveRemoteFeedbackView: View {
                         }
                     }
                 }
+                Text(UpdateLocalization.text(
+                    ru: "Заполните и отправьте форму на GitHub.",
+                    en: "Complete and submit the form on GitHub."
+                ))
+                .foregroundStyle(.secondary)
             } else {
                 Text(UpdateLocalization.text(
                     ru: "Откроется шаблон «Предложить функцию». Идею можно описать в форме GitHub.",
                     en: "The feature request template will open. Describe your idea in the GitHub form."
                 ))
             }
-
-            Text(UpdateLocalization.text(
-                ru: "Заполните остальные поля и отправьте обращение на GitHub.",
-                en: "Fill in the remaining fields and submit your feedback on GitHub."
-            ))
-            .foregroundStyle(.secondary)
 
             Spacer(minLength: 0)
             HStack {
