@@ -217,14 +217,18 @@ test("macOS Cloud settings expose device-bound sign-in and native Team managemen
   assert.doesNotMatch(sessions + envelope, /UserDefaults/);
 });
 
-test("macOS exposes direct Cloud management and persists Personal and Team outline disclosure state", async () => {
+test("macOS groups Cloud and Settings in the sidebar footer and preserves outline disclosure", async () => {
   const [content, service, hosts, rows] = await Promise.all([
     readFile(new URL("ContentView.swift", sourceRoot), "utf8"),
     readFile(new URL("SyncStatusUtilityView.swift", sourceRoot), "utf8"),
     readFile(new URL("CloudTeamHosts.swift", sourceRoot), "utf8"),
     readFile(new URL("PersistentOutlineRows.swift", sourceRoot), "utf8"),
   ]);
-  assert.match(content, /CloudSyncServiceBlockView\(/u);
+  const sidebarFooter = content.match(/\.safeAreaInset\(edge: \.bottom, spacing: 0\) \{[\s\S]*?\.background \{/u)?.[0] ?? "";
+  assert.match(sidebarFooter, /accessibilityIdentifier\("sidebar.settings"\)\s*CloudSyncMenu\(/u);
+  assert.match(sidebarFooter, /onCloud: \{ openCloudManagement\(\) \},\s*onSync: \{ showsSyncCenter = true \}/u);
+  assert.doesNotMatch(content, /sidebarCloudExpanded|Облачные сервисы/u);
+  assert.match(service, /english \? "Sync Center" : "Центр синхронизации"/u);
   assert.match(service, /english \? "Cloud Management" : "Управление Cloud"/u);
   assert.match(content, /private func openCloudManagement\(\) \{\s*refreshCloudSessionAvailability \{ available in\s*if available \{ openWindow\(id: SelectiveRemoteWindowID\.teams\) \}/u);
   assert.match(content, /SelectiveRemote\.personal-host\.expanded-folders\.v1/u);
