@@ -129,6 +129,7 @@ struct ContentView: View {
     @ObservedObject private var language = AppLanguageStore.shared
     @EnvironmentObject private var appAppearance: AppAppearanceStore
     @Environment(\.openSettings) private var openSettings
+    @Environment(\.openWindow) private var openWindow
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject private var syncPresentation = SyncPresentationStore.shared
     @ObservedObject private var notificationCenter = MacNotificationCenter.shared
@@ -148,6 +149,7 @@ struct ContentView: View {
     @State private var showsSSHKeyGenerator = false
     @State private var showsSSHDiagnostics = false
     @State private var showsAppearanceSettings = false
+    @State private var usesCompactTitlebarActions = true
     @State private var showsNotifications = false
     @State private var notificationAccountEndpoint: String?
     @State private var notificationAccountID: UUID?
@@ -157,7 +159,8 @@ struct ContentView: View {
     @State private var showsPersonalFolderCreator = false
     @State private var newPersonalFolderName = ""
     @State private var newPersonalFolderParent = ""
-    @State private var showsCloudManagement = false
+    @State private var teamHostsRoute: SelectiveRemoteTeamHostsRoute?
+    @State private var teamHostsRouteEpoch: UUID?
     @State private var showsDeviceTrust = false
     @State private var showsCloudOnboarding = false
     @State private var showsSyncCenter = false
@@ -209,8 +212,6 @@ struct ContentView: View {
     private var sidebarConnectionsOnly = false
     @AppStorage("SelectiveRemote.sidebar.workspace-expanded.v1", store: NativeCloudWorkspace.current.defaults)
     private var sidebarWorkspaceExpanded = true
-    @AppStorage("SelectiveRemote.sidebar.cloud-expanded.v1", store: NativeCloudWorkspace.current.defaults)
-    private var sidebarCloudExpanded = true
     @State private var expandedPersonalFolderIDs = Set(
         NativeCloudWorkspace.current.defaults.stringArray(
             forKey: "SelectiveRemote.personal-host.expanded-folders.v1"
@@ -300,6 +301,21 @@ struct ContentView: View {
                 )
         } detail: {
             detail
+        }
+        .onGeometryChange(for: Bool.self) { proxy in
+            proxy.size.width <= 1_100
+        } action: { compact in
+            usesCompactTitlebarActions = compact
+        }
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                SelectiveRemoteWorkspaceActions(
+                    model: model,
+                    sftpWorkspace: model.sftpWorkspace,
+                    compact: usesCompactTitlebarActions,
+                    openConnectionCenter: { setMainArea(.connectionCenter) }
+                )
+            }
         }
         .background {
             AppWindowBackdrop(appearance: appAppearance.snapshot)
@@ -484,24 +500,10 @@ struct ContentView: View {
         .onReceive(NotificationCenter.default.publisher(for: .selectiveRemoteNewLocalTerminal)) { _ in
             openNewLocalTerminalTab()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .selectiveRemoteOpenTeamHosts)) { _ in
-            showsCloudManagement = false
-            hostScope = teamHosts.vaults.isEmpty ? .personal : .team
-            setMainArea(.hosts)
-        }
-        .sheet(isPresented: $showsCloudManagement) {
-            if let endpoint = try? SelectiveRemoteCloudEndpoint.normalized(cloudEndpoint) {
-                SelectiveRemoteCloudTeamManagementView(
-                    endpoint: endpoint,
-                    client: cloudClient,
-                    onInventoryChanged: {
-                        NotificationCenter.default.post(
-                            name: .selectiveRemoteTeamVaultSyncNow,
-                            object: nil
-                        )
-                    }
-                )
-            }
+        .onChange(of: model.requestedTeamHostsRoute, initial: true) { _, route in
+            guard let route, model.requestedTeamHostsRoute == route else { return }
+            model.requestedTeamHostsRoute = nil
+            openTeamHosts(route)
         }
         .sheet(isPresented: $showsDeviceTrust) {
             if let endpoint = try? SelectiveRemoteCloudEndpoint.normalized(cloudEndpoint) {
@@ -625,8 +627,11 @@ struct ContentView: View {
                     await refreshNotificationSources()
                 }
             }
-            .onReceive(NotificationCenter.default.publisher(for: .selectiveRemoteCloudSessionChanged)) { _ in
-                showsCloudManagement = false
+            .onReceive(NotificationCenter.default.publisher(for: .selectiveRemoteCloudSessionChanged)) { notification in
+                if SelectiveRemoteCloudSessionTransition.invalidatesTeamManagement(notification)
+                    || teamHostsRouteEpoch != currentCloudSessionEpoch {
+                    clearTeamHostsRoute()
+                }
                 notificationAccountID = nil
                 notificationCenter.setAccount(nil)
                 refreshCloudSessionAvailability { _ in
@@ -636,8 +641,11 @@ struct ContentView: View {
             .onChange(of: showsNotifications) { _, visible in
                 if visible { Task { await refreshNotificationSources() } }
             }
+            .onReceive(NotificationCenter.default.publisher(for: .selectiveRemoteCloudSessionLost)) { _ in
+                if teamHostsRouteEpoch != currentCloudSessionEpoch { clearTeamHostsRoute() }
+            }
             .onChange(of: cloudEndpoint) { _, _ in
-                showsCloudManagement = false
+                clearTeamHostsRoute()
                 notificationAccountEndpoint = nil
                 notificationAccountID = nil
                 notificationCenter.setAccount(nil)
@@ -717,6 +725,30 @@ struct ContentView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            HStack(spacing: 6) {
+                let settings = UpdateLocalization.text(ru: "Настройки", en: "Settings")
+                Button {
+                    openSettings()
+                } label: {
+                    Label(settings, systemImage: "gearshape")
+                        .labelStyle(.iconOnly)
+                }
+                .buttonStyle(.borderless)
+                .help("\(settings) (⌘,)")
+                .accessibilityIdentifier("sidebar.settings")
+                CloudSyncMenu(
+                    lifecycle: syncPresentation.aggregate,
+                    english: language.selection.usesEnglish,
+                    cloudSessionAvailable: cloudSessionAvailable,
+                    onCloud: { openCloudManagement() },
+                    onSync: { showsSyncCenter = true }
+                )
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 13)
+            .padding(.vertical, 6)
+        }
         .background {
             LinearGradient(
                 colors: [
@@ -739,9 +771,9 @@ struct ContentView: View {
 
     private var sidebarHeader: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 12) {
+            HStack(spacing: 8) {
                 ZStack {
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
                         .fill(
                             LinearGradient(
                                 colors: [
@@ -753,41 +785,31 @@ struct ContentView: View {
                             )
                         )
                     Image(systemName: "network")
-                        .font(.system(size: 19, weight: .semibold))
+                        .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(.white)
                 }
-                .frame(width: 42, height: 42)
-                .shadow(
-                    color: SelectiveRemoteWorkspaceChrome.accent.opacity(0.20),
-                    radius: 10,
-                    y: 4
-                )
+                .frame(width: 29, height: 29)
 
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(AppBrand.name)
-                        .font(.title3.bold())
-                        .lineLimit(1)
-                    Text("\(AppBrand.tagline) · \(AppBuildInfo.displayText)")
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                }
-                .layoutPriority(1)
+                Text(AppBrand.name)
+                    .font(.headline)
+                    .lineLimit(1)
+                    .layoutPriority(1)
                 Spacer(minLength: 6)
                 sidebarModeButton
                 notificationBell
                 Button {
                     showsAppearanceSettings.toggle()
                 } label: {
-                    Image(systemName: "paintpalette")
+                    Label(UpdateLocalization.text(ru: "Оформление", en: "Appearance"), systemImage: "paintpalette")
+                        .labelStyle(.iconOnly)
                 }
                 .buttonStyle(.borderless)
                 // This is an auxiliary mouse action, not the primary action of
                 // the window. Excluding it from the key-view loop prevents
                 // macOS from painting it as selected immediately after launch.
                 .focusable(false)
-                .help("Оформление приложения и терминала")
+                .help(UpdateLocalization.text(ru: "Оформление приложения и терминала",
+                                              en: "App and Terminal Appearance"))
                 .popover(isPresented: $showsAppearanceSettings, arrowEdge: .top) {
                     TerminalAppearanceView(
                         store: terminalAppearance,
@@ -796,85 +818,44 @@ struct ContentView: View {
                 }
             }
 
-            if model.availableUpdateVersion != nil || model.showsUpdatePopover ||
-                model.runningSessionCount > 0 ||
-                model.runningSSHTunnelCount > 0 {
-                HStack(spacing: 8) {
-                    if model.availableUpdateVersion != nil || model.showsUpdatePopover {
-                        let version = model.availableUpdateVersion
-                        Button {
-                            model.showsUpdatePopover.toggle()
-                        } label: {
-                            Label {
-                                Text(
-                                    model.updateOperationDescription ?? version.map { version in
-                                        UpdateLocalization.text(ru: "Обновление \(version)", en: "Update \(version)")
-                                    } ?? UpdateLocalization.text(ru: "Обновления", en: "Updates")
-                                )
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.85)
-                            } icon: {
-                                Image(systemName: "arrow.down.circle.fill")
-                            }
-                            .font(.caption.bold())
-                            .foregroundStyle(Color.accentColor)
-                        }
-                        .buttonStyle(.borderless)
-                        .focusable(false)
-                        .layoutPriority(1)
-                        .help(
-                            UpdateLocalization.text(ru: "Обновления Selective Remote",
-                                                    en: "Selective Remote Updates")
+            if model.availableUpdateVersion != nil || model.showsUpdatePopover {
+                let version = model.availableUpdateVersion
+                Button {
+                    model.showsUpdatePopover.toggle()
+                } label: {
+                    Label {
+                        Text(
+                            model.updateOperationDescription ?? version.map { version in
+                                UpdateLocalization.text(ru: "Обновление \(version)", en: "Update \(version)")
+                            } ?? UpdateLocalization.text(ru: "Обновления", en: "Updates")
                         )
-                        .popover(isPresented: $model.showsUpdatePopover, arrowEdge: .bottom) {
-                            UpdateExperiencePopover(model: model)
-                        }
-                        .transition(.opacity.combined(with: .scale(scale: 0.96)))
-                        .animation(
-                            reduceMotion ? nil : .easeInOut(duration: 0.2),
-                            value: version
-                        )
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                    } icon: {
+                        Image(systemName: "arrow.down.circle.fill")
                     }
-                    Spacer(minLength: 4)
-                    if model.runningSessionCount > 0 {
-                        Label("\(model.runningSessionCount)", systemImage: "bolt.fill")
-                            .font(.caption.bold())
-                            .foregroundStyle(Color.green)
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 5)
-                            .background(Color.green.opacity(0.12), in: Capsule())
-                            .fixedSize(horizontal: true, vertical: false)
-                            .help(
-                                UpdateLocalization.text(
-                                    ru: "Активных RDP-сессий: \(model.runningSessionCount)",
-                                    en: "Active RDP sessions: \(model.runningSessionCount)"
-                                )
-                            )
-                    }
-                    if model.runningSSHTunnelCount > 0 {
-                        Label(
-                            "\(model.runningSSHTunnelCount)",
-                            systemImage: "arrow.left.arrow.right"
-                        )
-                        .font(.caption.bold())
-                        .foregroundStyle(Color.orange)
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 5)
-                        .background(Color.orange.opacity(0.12), in: Capsule())
-                        .fixedSize(horizontal: true, vertical: false)
-                        .help(
-                            UpdateLocalization.text(
-                                ru: "Активных SSH-туннелей: \(model.runningSSHTunnelCount)",
-                                en: "Active SSH tunnels: \(model.runningSSHTunnelCount)"
-                            )
-                        )
-                    }
+                    .font(.caption.bold())
+                    .foregroundStyle(Color.accentColor)
                 }
+                .buttonStyle(.borderless)
+                .focusable(false)
+                .layoutPriority(1)
+                .help(
+                    UpdateLocalization.text(ru: "Обновления Selective Remote",
+                                            en: "Selective Remote Updates")
+                )
+                .popover(isPresented: $model.showsUpdatePopover, arrowEdge: .bottom) {
+                    UpdateExperiencePopover(model: model)
+                }
+                .transition(.opacity.combined(with: .scale(scale: 0.96)))
+                .animation(
+                    reduceMotion ? nil : .easeInOut(duration: 0.2),
+                    value: version
+                )
             }
         }
-        .padding(.horizontal, 18)
-        .padding(.top, 18)
-        .padding(.bottom, 16)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
     }
 
     private var sidebarHostSearch: some View {
@@ -918,21 +899,6 @@ struct ContentView: View {
 
     private var sidebarSections: some View {
         VStack(alignment: .leading, spacing: 5) {
-            DisclosureGroup(isExpanded: $sidebarCloudExpanded) {
-                CloudSyncServiceBlockView(
-                    lifecycle: syncPresentation.aggregate,
-                    english: language.selection.usesEnglish,
-                    cloudSessionAvailable: cloudSessionAvailable,
-                    onCloud: {
-                        openCloudManagement()
-                    },
-                    onSync: { showsSyncCenter = true }
-                )
-            } label: {
-                Text(UpdateLocalization.text(ru: "Облачные сервисы", en: "Cloud Services"))
-            }
-            .accessibilityIdentifier("sidebar.cloud")
-
             DisclosureGroup(isExpanded: $sidebarWorkspaceExpanded) {
                 VStack(spacing: 5) {
                     ForEach(primaryMainAreas) { area in
@@ -944,8 +910,8 @@ struct ContentView: View {
                                     .frame(width: 22)
                                 Text(area.title)
                                 Spacer()
-                                if area == .hosts, !teamHosts.hosts.isEmpty {
-                                    Text("\(teamHosts.hosts.count)")
+                                if area == .hosts, scopedTeamHostCount > 0 {
+                                    Text("\(scopedTeamHostCount)")
                                         .font(.caption.bold())
                                         .foregroundStyle(Color.accentColor)
                                 }
@@ -1201,9 +1167,11 @@ struct ContentView: View {
 
                     Spacer()
 
-                    SelectiveRemoteTeamVaultFilterControl(
-                        vaults: teamHosts.vaults, rawSelection: $selectedTeamVaultsRaw
-                    )
+                    if teamHostsRoute == nil {
+                        SelectiveRemoteTeamVaultFilterControl(
+                            vaults: teamHosts.vaults, rawSelection: $selectedTeamVaultsRaw
+                        )
+                    }
 
                     ProfileCollectionDisplayModePicker(selection: $teamHostDisplayMode)
 
@@ -1242,9 +1210,11 @@ struct ContentView: View {
                         } label: { Image(systemName: "plus") }
                         .help(UpdateLocalization.text(ru: "Новый Team Host", en: "New Team Host"))
                     }
-                    SelectiveRemoteTeamVaultFilterControl(
-                        vaults: teamHosts.vaults, rawSelection: $selectedTeamVaultsRaw
-                    )
+                    if teamHostsRoute == nil {
+                        SelectiveRemoteTeamVaultFilterControl(
+                            vaults: teamHosts.vaults, rawSelection: $selectedTeamVaultsRaw
+                        )
+                    }
                     ProfileCollectionDisplayModePicker(selection: $teamHostDisplayMode)
                     Menu {
                         Picker(UpdateLocalization.text(ru: "Сортировка", en: "Sort"),
@@ -1578,16 +1548,8 @@ struct ContentView: View {
             raw: selectedTeamVaultsRaw, available: teamHosts.vaults
         )
         return teamHosts.hosts.filter { host in
-            SelectiveRemoteTeamHostVaultFilter.includes(host, selected: selectedVaults)
-                && (query.isEmpty || [
-                host.profile.friendlyName,
-                host.address,
-                host.profile.username,
-                host.teamName,
-                host.vaultName,
-                host.profile.group,
-                host.profile.tags.joined(separator: " ")
-            ].contains { $0.localizedCaseInsensitiveContains(query) })
+            (teamHostsRoute?.contains(host) ?? SelectiveRemoteTeamHostVaultFilter.includes(host, selected: selectedVaults))
+                && host.matchesSearch(query)
         }
         .sorted { lhs, rhs in sidebarTeamHostComesBefore(lhs, rhs) }
     }
@@ -1928,7 +1890,45 @@ struct ContentView: View {
         }
     }
 
+    private var currentCloudSessionEpoch: UUID? {
+        guard let endpoint = try? SelectiveRemoteCloudEndpoint.normalized(cloudEndpoint) else { return nil }
+        return SelectiveRemotePublicationLifecycle.epoch(endpoint: endpoint)
+    }
+
+    private var scopedTeamHostCount: Int {
+        if let teamHostsRoute { return teamHosts.hosts.lazy.filter(teamHostsRoute.contains).count }
+        return teamHosts.hosts.count
+    }
+
+    private func openTeamHosts(_ route: SelectiveRemoteTeamHostsRoute) {
+        teamHostsRoute = route
+        teamHostsRouteEpoch = currentCloudSessionEpoch
+        teamHostSearchText = ""
+        requestedTeamHostAction = nil
+        selectedTeamHostID = nil
+        hostScope = .team
+        teamHostNavigatorVisible = true
+        expandedSidebarTeamIDs.insert(route.teamID)
+        if let host = teamHosts.hosts.first(where: { $0.id == route.hostID && route.contains($0) }) {
+            openTeamHostCard(host)
+        }
+        setMainArea(.hosts)
+        refreshHostPresentations()
+    }
+
+    private func clearTeamHostsRoute() {
+        guard teamHostsRoute != nil else { return }
+        teamHostsRoute = nil
+        teamHostsRouteEpoch = nil
+        selectedTeamHostID = nil
+        requestedTeamHostAction = nil
+        refreshHostPresentations()
+    }
+
     private func openTeamHostCard(_ host: SelectiveRemoteTeamHost) {
+        if let teamHostsRoute, !teamHostsRoute.contains(host) {
+            clearTeamHostsRoute()
+        }
         let detailVisible = NativeCloudWorkspace.current.defaults.bool(
             forKey: "SelectiveRemote.team-host.detail-visible.v1"
         )
@@ -2599,7 +2599,7 @@ struct ContentView: View {
 
     private func openCloudManagement() {
         refreshCloudSessionAvailability { available in
-            if available { showsCloudManagement = true }
+            if available { openWindow(id: SelectiveRemoteWindowID.teams) }
             else { showsCloudOnboarding = true }
         }
     }
@@ -2709,7 +2709,7 @@ struct ContentView: View {
             showsSyncCenter = true
         case .failClosed, .wrapperIssue, .accessGained, .accessLost:
             refreshCloudSessionAvailability { available in
-                if available { showsCloudManagement = true }
+                if available { openWindow(id: SelectiveRemoteWindowID.teams) }
                 else { showsSyncCenter = true }
             }
         case .hostIdentity:
@@ -2997,20 +2997,37 @@ struct ContentView: View {
                     personalHostsManagementDetail
                         .id("personal-host-detail-\(hostScopePresentationID)")
                 } else {
-                    SelectiveRemoteTeamHostsView(
-                        store: teamHosts,
-                        model: model,
-                        selectedHostID: $selectedTeamHostID,
-                        requestedAction: $requestedTeamHostAction,
-                        searchText: $teamHostSearchText,
-                        onOpenTerminal: openTeamTerminal,
-                        onOpenSFTP: openTeamSFTP,
-                        onShowPersonal: {
-                            hostScope = .personal
-                            refreshHostPresentations()
+                    VStack(spacing: 0) {
+                        if let route = teamHostsRoute {
+                            HStack {
+                                Label(route.title, systemImage: "person.3")
+                                    .font(.callout.weight(.medium))
+                                    .lineLimit(1)
+                                Spacer()
+                                Button(UpdateLocalization.text(ru: "Все команды", en: "All Teams")) {
+                                    clearTeamHostsRoute()
+                                }
+                            }
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 7)
+                            Divider()
                         }
-                    )
-                    .id("team-host-detail-\(hostScopePresentationID)")
+                        SelectiveRemoteTeamHostsView(
+                            store: teamHosts,
+                            model: model,
+                            selectedHostID: $selectedTeamHostID,
+                            requestedAction: $requestedTeamHostAction,
+                            searchText: $teamHostSearchText,
+                            route: teamHostsRoute,
+                            onOpenTerminal: openTeamTerminal,
+                            onOpenSFTP: openTeamSFTP,
+                            onShowPersonal: {
+                                hostScope = .personal
+                                refreshHostPresentations()
+                            }
+                        )
+                        .id("team-host-detail-\(hostScopePresentationID)")
+                    }
                 }
             case .snippets:
                 TerminalSnippetsLibraryView(

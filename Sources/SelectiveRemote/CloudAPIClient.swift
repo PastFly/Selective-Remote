@@ -14,120 +14,130 @@ enum SelectiveRemoteCloudError: LocalizedError, Equatable {
 
     var isAuthenticationLoss: Bool { self == .authenticationRequired || self == .logoutUnconfirmed }
 
-    var errorDescription: String? {
-        switch self {
+    var errorDescription: String? { message(english: UpdateLocalization.usesEnglish) }
+
+    func message(english: Bool, includeServiceCode: Bool = true) -> String {
+        func text(ru: String, en: String) -> String { english ? en : ru }
+        return switch self {
         case .personalVaultWriteUnsupported:
-            UpdateLocalization.key(AppCopy.personalVaultWriteUnsupported)
+            UpdateLocalization.key(AppCopy.personalVaultWriteUnsupported, english: english)
         case .personalVaultIdentityMismatch:
-            UpdateLocalization.text(
+            text(
                 ru: "Сессия Cloud относится к другому аккаунту или устройству. Синхронизация Personal Vault приостановлена.",
                 en: "This Cloud session belongs to a different account or device. Personal Vault sync is paused."
             )
         case .invalidEndpoint:
-            UpdateLocalization.text(
+            text(
                 ru: "Укажите корректный адрес Selective Remote Cloud.",
                 en: "Enter a valid Selective Remote Cloud address."
             )
         case .insecureEndpoint:
-            UpdateLocalization.text(
+            text(
                 ru: "Для Cloud требуется HTTPS. HTTP разрешён только для localhost.",
                 en: "Cloud requires HTTPS. HTTP is allowed only for localhost."
             )
         case .invalidRequest:
-            UpdateLocalization.text(
+            text(
                 ru: "Проверьте данные аккаунта и этого Mac.",
                 en: "Check the account and this Mac's details."
             )
         case .authenticationRequired:
-            UpdateLocalization.text(
+            text(
                 ru: "Сессия Cloud завершена. Войдите снова.",
                 en: "The Cloud session ended. Sign in again."
             )
         case .logoutUnconfirmed:
-            UpdateLocalization.text(
+            text(
                 ru: "Завершение предыдущего сеанса Cloud не подтверждено: он может сохраниться после перезапуска. Можно отозвать этот Mac с другого доверенного устройства; повторное подключение может потребовать помощи администратора, а Team Vault — ротации ключей.",
                 en: "The previous Cloud session may remain after restart. You can revoke this Mac from another trusted device; reconnecting may require administrator assistance, and Team Vault keys may require rotation."
             )
         case .invalidResponse:
-            UpdateLocalization.text(
+            text(
                 ru: "Cloud вернул некорректный ответ.",
                 en: "Cloud returned an invalid response."
             )
         case let .serviceError(status, code):
             switch code {
             case "vault_write_temporarily_unavailable" where status == 503:
-                UpdateLocalization.text(
+                text(
                     ru: "Запись в Cloud временно недоступна для защиты данных. Сохраните локальные копии.",
                     en: "Writing to Cloud is temporarily unavailable to protect your data. Keep your local copies."
                 )
             case "vault_client_upgrade_required":
-                UpdateLocalization.text(
+                text(
                     ru: "Обновите приложение или сервер Cloud перед синхронизацией. Синхронизация остановлена.",
                     en: "Update the app or Cloud server before synchronizing. Synchronization has stopped."
                 )
             case "invalid_credentials":
-                UpdateLocalization.text(
+                text(
                     ru: "Неверная электронная почта или пароль.",
                     en: "The email or password is incorrect."
                 )
             case "device_conflict" where status == 409:
-                UpdateLocalization.text(
+                text(
                     ru: "Это устройство уже привязано к другому аккаунту Cloud. Добавьте локальный профиль в настройках Cloud и перезапустите приложение, чтобы войти с другим аккаунтом.",
                     en: "This device already belongs to another Cloud account. Add a local profile in Cloud settings and restart the app to sign in to a different account."
                 )
             case "email_not_verified":
-                UpdateLocalization.text(
+                text(
                     ru: "Сначала подтвердите электронную почту по ссылке из письма.",
                     en: "Verify your email using the link in the message first."
                 )
             case "registration_disabled":
-                UpdateLocalization.text(
+                text(
                     ru: "Регистрация новых аккаунтов отключена на этом сервере.",
                     en: "New-account registration is disabled on this server."
                 )
             case "smtp_not_configured":
-                UpdateLocalization.text(
+                text(
                     ru: "Сервер ещё не настроен для отправки письма подтверждения.",
                     en: "The server is not configured to send verification email yet."
                 )
             case "account_not_found":
-                UpdateLocalization.text(
+                text(
                     ru: "Пользователь с таким username не найден.",
                     en: "No user with that username was found."
                 )
             case "team_member_exists":
-                UpdateLocalization.text(
+                text(
                     ru: "Этот пользователь уже состоит в команде.",
                     en: "This user is already a Team member."
                 )
             case "username_exists":
-                UpdateLocalization.text(
+                text(
                     ru: "Этот username уже занят.",
                     en: "This username is already taken."
                 )
             case "team_access_denied":
-                UpdateLocalization.text(
+                text(
                     ru: "Для этого действия недостаточно прав в команде.",
                     en: "Your Team role does not allow this action."
                 )
             case "team_not_found":
-                UpdateLocalization.text(
+                text(
                     ru: "Команда больше не существует или недоступна.",
                     en: "The Team no longer exists or is unavailable."
                 )
             case "team_last_owner":
-                UpdateLocalization.text(
+                text(
                     ru: "В команде должен остаться хотя бы один владелец.",
                     en: "A Team must keep at least one owner."
                 )
             default:
-                UpdateLocalization.text(
-                    ru: "Cloud недоступен (HTTP \(status)\(code.map { ": \($0)" } ?? "")).",
-                    en: "Cloud is unavailable (HTTP \(status)\(code.map { ": \($0)" } ?? ""))."
-                )
+                if includeServiceCode {
+                    text(
+                        ru: "Cloud недоступен (HTTP \(status)\(code.map { ": \($0)" } ?? "")).",
+                        en: "Cloud is unavailable (HTTP \(status)\(code.map { ": \($0)" } ?? ""))."
+                    )
+                } else {
+                    text(
+                        ru: "Cloud вернул ошибку HTTP \(status). Проверьте адрес сервера и повторите попытку.",
+                        en: "Cloud returned HTTP \(status). Check the server address and try again."
+                    )
+                }
             }
         case let .incompatibleAPI(version):
-            UpdateLocalization.text(
+            text(
                 ru: "Версия Cloud API \(version) пока не поддерживается.",
                 en: "Cloud API version \(version) is not supported yet."
             )

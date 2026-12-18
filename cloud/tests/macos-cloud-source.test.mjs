@@ -156,10 +156,11 @@ test("macOS exposes a complete-choice conflict review without rendering secrets"
 });
 
 test("macOS Cloud settings expose device-bound sign-in and native Team management", async () => {
-  const [settings, accountViews, teamManagement, client, sessions, envelope] = await Promise.all([
+  const [settings, accountViews, teamManagement, teamWindow, client, sessions, envelope] = await Promise.all([
     readFile(new URL("CloudSettingsView.swift", sourceRoot), "utf8"),
     readFile(new URL("CloudAccountViews.swift", sourceRoot), "utf8"),
     readFile(new URL("CloudTeamManagementView.swift", sourceRoot), "utf8"),
+    readFile(new URL("CloudTeamManagementWindow.swift", sourceRoot), "utf8"),
     readFile(new URL("CloudAPIClient.swift", sourceRoot), "utf8"),
     readFile(new URL("CloudSessionStore.swift", sourceRoot), "utf8"),
     readFile(new URL("CloudSecureEnvelopeStore.swift", sourceRoot), "utf8"),
@@ -179,7 +180,8 @@ test("macOS Cloud settings expose device-bound sign-in and native Team managemen
   assert.match(settings, /client\.sharedVaults/);
   assert.match(settings, /client\.logout/);
   assert.match(settings, /client\.register/);
-  assert.match(settings, /SelectiveRemoteCloudTeamManagementView/);
+  assert.match(settings, /onManage: \{ openWindow\(id: SelectiveRemoteWindowID\.teams\) \}/u);
+  assert.match(teamWindow, /SelectiveRemoteCloudTeamManagementView\(/u);
   assert.match(settings, /metadata\?\.registrationEnabled == true/);
   assert.match(accountViews, /Teams & Shared Vaults/);
   assert.match(teamManagement, /NavigationSplitView/);
@@ -197,8 +199,9 @@ test("macOS Cloud settings expose device-bound sign-in and native Team managemen
   assert.match(teamManagement, /client\.createSharedVault/);
   assert.match(teamManagement, /client\.renameSharedVault/);
   assert.match(teamManagement, /SelectiveRemoteTeamVaultAutoSync\.shared\.synchronizeOnce/);
-  assert.match(teamManagement, /selectiveRemoteOpenTeamHosts/);
-  assert.match(teamManagement, /Team Hosts/);
+  assert.match(teamManagement, /SelectiveRemoteCloudTeamHostDirectoryView\(/u);
+  assert.match(teamWindow, /onOpenHosts\(\.init\(teamID: team\.id, title: team\.name, hostID: host\.id\)\)/u);
+  assert.match(teamWindow, /model\.requestedTeamHostsRoute = route/u);
   assert.match(teamManagement, /@\\\(member\.username\)/);
   assert.doesNotMatch(teamManagement, /Text\(member\.email\)/);
   assert.match(teamManagement, /invitationEmail|TextField\("Email"/);
@@ -214,16 +217,20 @@ test("macOS Cloud settings expose device-bound sign-in and native Team managemen
   assert.doesNotMatch(sessions + envelope, /UserDefaults/);
 });
 
-test("macOS exposes direct Cloud management and persists Personal and Team outline disclosure state", async () => {
+test("macOS groups Cloud and Settings in the sidebar footer and preserves outline disclosure", async () => {
   const [content, service, hosts, rows] = await Promise.all([
     readFile(new URL("ContentView.swift", sourceRoot), "utf8"),
     readFile(new URL("SyncStatusUtilityView.swift", sourceRoot), "utf8"),
     readFile(new URL("CloudTeamHosts.swift", sourceRoot), "utf8"),
     readFile(new URL("PersistentOutlineRows.swift", sourceRoot), "utf8"),
   ]);
-  assert.match(content, /CloudSyncServiceBlockView\(/u);
+  const sidebarFooter = content.match(/\.safeAreaInset\(edge: \.bottom, spacing: 0\) \{[\s\S]*?\.background \{/u)?.[0] ?? "";
+  assert.match(sidebarFooter, /accessibilityIdentifier\("sidebar.settings"\)\s*CloudSyncMenu\(/u);
+  assert.match(sidebarFooter, /onCloud: \{ openCloudManagement\(\) \},\s*onSync: \{ showsSyncCenter = true \}/u);
+  assert.doesNotMatch(content, /sidebarCloudExpanded|Облачные сервисы/u);
+  assert.match(service, /english \? "Sync Center" : "Центр синхронизации"/u);
   assert.match(service, /english \? "Cloud Management" : "Управление Cloud"/u);
-  assert.match(content, /showsCloudManagement = true/u);
+  assert.match(content, /private func openCloudManagement\(\) \{\s*refreshCloudSessionAvailability \{ available in\s*if available \{ openWindow\(id: SelectiveRemoteWindowID\.teams\) \}/u);
   assert.match(content, /SelectiveRemote\.personal-host\.expanded-folders\.v1/u);
   assert.match(hosts, /SelectiveRemote\.team-host\.expanded-teams\.v1/u);
   assert.match(hosts, /SelectiveRemote\.team-host\.expanded-folders\.v1/u);
@@ -249,7 +256,8 @@ test("macOS keeps Hosts navigation stable and gates Team UI behind a Cloud sessi
   assert.match(content, /personalHostsManagementDetail/u);
   assert.match(content, /selectedHostID: \$selectedTeamHostID/u);
   assert.match(hosts, /@Binding var selectedHostID: UUID\?/u);
-  assert.match(teamManagement, /navigationSplitViewColumnWidth\(min: 210, ideal: 240, max: 280\)/u);
+  assert.match(teamManagement, /navigationSplitViewColumnWidth\(min: \d+, ideal: \d+, max: \d+\)/u);
+  assert.match(teamManagement, /accessibilityIdentifier\("team-management-team-search"\)/u);
   assert.doesNotMatch(teamManagement, /\.searchable\(/u);
 });
 
@@ -543,15 +551,19 @@ test("macOS surfaces username Team invitations and uses a roomier settings windo
   assert.match(settings, /\.frame\(minWidth: 760, idealWidth: 820, minHeight: 600, idealHeight: 680\)/u);
 });
 
-test("macOS Team workspace is wide, action-oriented, and maps invitation errors", async () => {
-  const [management, client, records, sync] = await Promise.all([
+test("macOS Team management uses a resizable window and preserves invitation actions and error mapping", async () => {
+  const [application, management, client, records, sync] = await Promise.all([
+    readFile(new URL("SelectiveRemoteApp.swift", sourceRoot), "utf8"),
     readFile(new URL("CloudTeamManagementView.swift", sourceRoot), "utf8"),
     readFile(new URL("CloudAPIClient.swift", sourceRoot), "utf8"),
     readFile(new URL("CloudVaultRecordModel.swift", sourceRoot), "utf8"),
     readFile(new URL("CloudTeamVaultAutoSync.swift", sourceRoot), "utf8"),
   ]);
-  assert.match(management, /minWidth: 1_020/u);
-  assert.match(management, /HSplitView/u);
+  const teamScene = application.match(/id: SelectiveRemoteWindowID\.teams\) \{[\s\S]*?(?=\n\s*Settings \{)/u)?.[0] ?? "";
+  assert.match(teamScene, /SelectiveRemoteCloudTeamManagementWindow\(\)/u);
+  assert.match(teamScene, /\.defaultSize\(width:[\s\S]*?\.windowResizability\(\.contentMinSize\)/u);
+  assert.match(management, /NavigationSplitView/u);
+  assert.match(management, /invitationOptions\(team\)/u);
   assert.match(management, /Пригласить по username/u);
   assert.match(management, /Активные приглашения/u);
   assert.match(client, /case "team_member_exists"/u);
@@ -655,7 +667,8 @@ test("macOS Hosts workspace falls back to Personal and persists layout controls"
     readFile(new URL("CloudTeamHosts.swift", sourceRoot), "utf8"),
     readFile(new URL("HostFolderTree.swift", sourceRoot), "utf8"),
   ]);
-  assert.match(content, /hostScope = teamHosts\.vaults\.isEmpty \? \.personal : \.team/);
+  assert.match(content, /if !available \{\s*if endpoint == nil \|\| teamHosts\.hosts\.isEmpty \{\s*hostScope = \.personal/u);
+  assert.match(content, /private func openTeamHosts\(_ route: SelectiveRemoteTeamHostsRoute\)[\s\S]*?teamHostsRoute = route[\s\S]*?hostScope = \.team/u);
   assert.match(content, /SelectiveRemote\.personal-host\.detail-visible\.v1/);
   assert.match(content, /selection: \$model\.profileCollectionDisplayMode/);
   assert.match(content, /selection: \$model\.profileSortMode/);

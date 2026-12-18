@@ -1,0 +1,84 @@
+import hashlib
+import json
+from pathlib import Path
+import plistlib
+import tempfile
+import unittest
+
+from community_dmg_metadata import (
+    BASELINE_BUILD,
+    PREVIOUS_TEST_BUILD,
+    TEST_BUILD,
+    TEST_VERSION,
+    expected_receipt,
+    require_new_build,
+    verify_candidate_bundle,
+    verify_receipt,
+)
+
+
+class CommunityDMGMetadataTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.app = self.root / "Selective Remote.app"
+        self.session = self.app / "Contents/Helpers/Selective Remote Session.app"
+
+    def write_plist(self, app, **fields):
+        path = app / "Contents/Info.plist"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        info = {"CFBundleShortVersionString": TEST_VERSION, "CFBundleVersion": str(TEST_BUILD)}
+        with path.open("wb") as target:
+            plistlib.dump({**info, **fields}, target)
+
+    def test_candidate_must_advance_the_public_and_previous_qa_builds(self):
+        require_new_build(TEST_BUILD)
+        for build in (BASELINE_BUILD - 1, BASELINE_BUILD, PREVIOUS_TEST_BUILD - 1,
+                      PREVIOUS_TEST_BUILD, str(TEST_BUILD)):
+            with self.subTest(build=build), self.assertRaisesRegex(ValueError, "greater than"):
+                require_new_build(build)
+
+    def test_both_bundles_must_match_packaging_settings(self):
+        self.write_plist(self.app)
+        self.write_plist(self.session)
+        verify_candidate_bundle(self.app)
+        for app in (self.app, self.session):
+            for field, value in (
+                ("CFBundleShortVersionString", "0.32.16"),
+                ("CFBundleVersion", str(PREVIOUS_TEST_BUILD)),
+                ("SelectiveRemoteReleaseVersion", TEST_VERSION + "-beta.1"),
+            ):
+                with self.subTest(app=app.name, field=field):
+                    self.write_plist(app, **{field: value})
+                    with self.assertRaisesRegex(ValueError, "does not match"):
+                        verify_candidate_bundle(self.app)
+                    self.write_plist(app)
+
+    def test_receipt_must_bind_the_expected_metadata_and_actual_image(self):
+        package = self.root / f"SelectiveRemote-{TEST_VERSION}-{TEST_BUILD}-test-arm64.dmg"
+        data = b"synthetic disk image"
+        package.write_bytes(data)
+        digest = hashlib.sha256(data).hexdigest()
+        package.with_suffix(".dmg.sha256").write_text(f"{digest}  {package.name}\n", encoding="utf-8")
+        commit = "a" * 40
+        expected = expected_receipt(package, commit)
+        receipt = package.with_suffix(".dmg.json")
+        receipt.write_text(json.dumps(expected), encoding="utf-8")
+        self.assertEqual(verify_receipt(package, commit), digest)
+
+        for field, value in (("version", "0.32.16"), ("build", PREVIOUS_TEST_BUILD),
+                             ("build", float(TEST_BUILD)), ("commit", "b" * 40),
+                             ("file", "other.dmg"), ("sha256", "0" * 64)):
+            with self.subTest(field=field, value=value), self.assertRaisesRegex(ValueError, "receipt"):
+                receipt.write_text(json.dumps({**expected, field: value}), encoding="utf-8")
+                verify_receipt(package, commit)
+
+        receipt.write_text(json.dumps(expected), encoding="utf-8")
+        package.write_bytes(data + b" tampered")
+        with self.assertRaisesRegex(ValueError, "Checksum"):
+            verify_receipt(package, commit)
+
+
+if __name__ == "__main__":
+    unittest.main()

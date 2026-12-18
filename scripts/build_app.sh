@@ -9,6 +9,17 @@ VERSION="0.32.15"
 # by macOS and the update comparator. It is deliberately not shown as part of
 # the public application version.
 BUILD_NUMBER="178"
+TEST_DMG="${SELECTIVEREMOTE_TEST_DMG:-0}"
+if [[ "$TEST_DMG" != "0" ]]; then
+    if [[ "$TEST_DMG" != "1" || "${SELECTIVEREMOTE_RELEASE_MODE:-}" != "community" ]]; then
+        echo "SELECTIVEREMOTE_TEST_DMG=1 requires Community packaging." >&2
+        exit 1
+    fi
+    TEST_DMG_METADATA="$ROOT/scripts/tests/community_dmg_metadata.py"
+    test_settings="$(python3 "$TEST_DMG_METADATA" settings)"
+    IFS=' ' read -r VERSION BUILD_NUMBER <<< "$test_settings"
+fi
+
 is_canonical_version_number() {
     local number="$1" LC_ALL=C
     [[ "$number" =~ ^(0|[1-9][0-9]{0,18})$ && ( ${#number} -lt 19 || "$number" < "9223372036854775808" ) ]]
@@ -23,6 +34,10 @@ if [[ "$VERSION" != "$major.$minor.$patch" ]] ||
     exit 1
 fi
 RELEASE_VERSION="${SELECTIVEREMOTE_RELEASE_VERSION:-$VERSION}"
+if [[ "$TEST_DMG" == "1" && "$RELEASE_VERSION" != "$VERSION" ]]; then
+    echo "The Test DMG release version must match the configured bundle version." >&2
+    exit 1
+fi
 if [[ "$RELEASE_VERSION" != "$VERSION" ]]; then
     beta_prefix="$VERSION-beta."
     beta_number="${RELEASE_VERSION#"$beta_prefix"}"
@@ -38,6 +53,9 @@ EXECUTABLE_NAME="SelectiveRemote"
 BUILD_ARCH="$(uname -m)"
 APP="$ROOT/dist/$APP_NAME.app"
 DMG="$ROOT/dist/$ARTIFACT_NAME-$RELEASE_VERSION-$BUILD_ARCH.dmg"
+if [[ "$TEST_DMG" == "1" ]]; then
+    DMG="$ROOT/dist/$ARTIFACT_NAME-$VERSION-$BUILD_NUMBER-test-$BUILD_ARCH.dmg"
+fi
 DMG_HASH="$DMG.sha256"
 DMG_STAGE="$ROOT/.build/dmg-stage"
 DMG_RW="$ROOT/.build/$ARTIFACT_NAME-$RELEASE_VERSION-$BUILD_ARCH-rw.dmg"
@@ -300,6 +318,9 @@ if [[ -d "$APP" ]]; then
     rm -rf "$APP"
 fi
 rm -f "$DMG" "$DMG_HASH" "$DMG_RW" "$DMG_ATTACH_PLIST"
+if [[ "$TEST_DMG" == "1" ]]; then
+    rm -f "$DMG.json"
+fi
 rm -rf "$DMG_STAGE"
 mkdir -p \
     "$BIN_DIR" \
@@ -844,6 +865,10 @@ if [[ -n "$COMMUNITY_UPDATE_PUBLIC_KEY" ]]; then
     if [[ -n "$COMMUNITY_PRERELEASE_UPDATE_FEED_URL" ]]; then
         /usr/bin/plutil -insert SelectiveRemoteCommunityPrereleaseUpdateFeedURL -string "$COMMUNITY_PRERELEASE_UPDATE_FEED_URL" "$APP/Contents/Info.plist"
     fi
+fi
+
+if [[ "$TEST_DMG" == "1" ]]; then
+    python3 "$TEST_DMG_METADATA" verify-bundle "$APP"
 fi
 
 require_nonempty_plist_string() {
@@ -1611,6 +1636,10 @@ if [[ "${#VISIBLE_DMG_ITEMS[@]}" -ne 2 ]]; then
     exit 1
 fi
 
+if [[ "$TEST_DMG" == "1" ]]; then
+    python3 "$TEST_DMG_METADATA" verify-bundle "$DMG_MOUNT/$APP_NAME.app"
+fi
+
 detach_dmg
 echo "Drag & Drop DMG layout test passed"
 
@@ -1627,6 +1656,11 @@ fi
     cd "$(dirname "$DMG")"
     shasum -a 256 "$(basename "$DMG")" >"$(basename "$DMG_HASH")"
 )
+
+if [[ "$TEST_DMG" == "1" ]]; then
+    hdiutil verify "$DMG" >/dev/null
+    python3 "$TEST_DMG_METADATA" write-receipt "$DMG" "$(git rev-parse HEAD)"
+fi
 
 if [[ "$RELEASE_MODE" == "community" ]]; then
     echo "Community/Test artifact: эта сборка использует временную ad-hoc подпись."

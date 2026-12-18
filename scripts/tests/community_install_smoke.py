@@ -1,4 +1,4 @@
-"""Exercise a real clean install or Community build 176 replacement on disposable CI."""
+"""Exercise a clean install or replacement of the public Community DMG on disposable CI."""
 
 import hashlib
 import json
@@ -14,19 +14,27 @@ from community_update_vm import (
     CURRENT_PROFILE_KEY,
     EXECUTABLE,
     PROFILE_KEY,
-    app_info,
     mounted,
     preferences,
     run,
     wait_until,
 )
+from community_dmg_metadata import (
+    BASELINE_BUILD,
+    BASELINE_SHA256,
+    BASELINE_VERSION,
+    TEST_BUILD,
+    TEST_VERSION,
+    verify_bundle,
+    verify_candidate_bundle,
+    verify_receipt,
+)
 
 
 BASELINE_URL = (
     "https://github.com/PastFly/Selective-Remote/releases/download/"
-    "v0.32.13/SelectiveRemote-0.32.13-arm64.dmg"
+    f"v{BASELINE_VERSION}/SelectiveRemote-{BASELINE_VERSION}-arm64.dmg"
 )
-BASELINE_SHA256 = "19317454ef501bb88286306d473cccfd88676c2ca7ddcfd41275c2d89d717f12"
 
 
 def verified_image(package, expected):
@@ -37,11 +45,9 @@ def verified_image(package, expected):
     return actual
 
 
-def install(package, mountpoint, app):
-    with mounted(package, mountpoint) as source:
-        run("/usr/bin/ditto", source, app)
+def install(source, app):
+    run("/usr/bin/ditto", source, app)
     run("/usr/bin/codesign", "--verify", "--deep", "--strict", app)
-    return int(app_info(app)["CFBundleVersion"])
 
 
 def build_window_probe(root):
@@ -105,41 +111,46 @@ def main():
         raise RuntimeError("This test requires a disposable GitHub-hosted macOS runner")
 
     folder, scenario = sys.argv[1:]
+    if scenario not in ("clean", "upgrade"):
+        raise ValueError("Unknown installation scenario")
     (candidate,) = Path(folder).resolve().glob("*.dmg")
-    candidate_sha = verified_image(candidate, candidate.with_suffix(".dmg.sha256").read_text().split()[0])
+    commit = run("git", "rev-parse", "HEAD", capture_output=True, text=True).stdout.strip()
+    candidate_sha = verify_receipt(candidate, commit)
+    run("/usr/bin/hdiutil", "verify", candidate, capture_output=True)
     if subprocess.run(["/usr/bin/defaults", "read", BUNDLE_ID], capture_output=True).returncode == 0:
         raise RuntimeError("The runner already has Selective Remote preferences")
 
     with tempfile.TemporaryDirectory(prefix="sr-install-", dir=os.environ["RUNNER_TEMP"]) as work:
         root = Path(work)
         app = root / "Selective Remote.app"
-        probe = build_window_probe(root)
-        profile = None
-        if scenario == "upgrade":
-            baseline = root / "community-176.dmg"
-            run("/usr/bin/curl", "--fail", "--location", "--silent", "--show-error",
-                "--output", baseline, BASELINE_URL, timeout=120)
-            verified_image(baseline, BASELINE_SHA256)
-            if install(baseline, root / "baseline", app) != 176:
-                raise RuntimeError("The Community baseline is not build 176")
-            profile = {
-                "id": str(uuid.uuid4()).upper(),
-                "friendlyName": "QA Community 176",
-                "host": "127.0.0.1",
-                "connectionType": "rdp",
-            }
-            run("/usr/bin/defaults", "write", BUNDLE_ID, PROFILE_KEY,
-                "-data", json.dumps([profile]).encode().hex())
+        with mounted(candidate, root / "candidate") as source:
+            verify_candidate_bundle(source)
+            probe = build_window_probe(root)
+            profile = None
+            if scenario == "upgrade":
+                baseline = root / f"community-{BASELINE_BUILD}.dmg"
+                run("/usr/bin/curl", "--fail", "--location", "--silent", "--show-error",
+                    "--output", baseline, BASELINE_URL, timeout=120)
+                verified_image(baseline, BASELINE_SHA256)
+                with mounted(baseline, root / "baseline") as previous:
+                    verify_bundle(previous, BASELINE_VERSION, BASELINE_BUILD)
+                    install(previous, app)
+                profile = {
+                    "id": str(uuid.uuid4()).upper(),
+                    "friendlyName": f"QA Community {BASELINE_BUILD}",
+                    "host": "127.0.0.1",
+                    "group": "QA/Finder migration",
+                    "connectionType": "rdp",
+                }
+                run("/usr/bin/defaults", "write", BUNDLE_ID, PROFILE_KEY,
+                    "-data", json.dumps([profile]).encode().hex())
+                launch(app, probe, profile)
+                app.rename(root / "Previous Selective Remote.app")
+            install(source, app)
             launch(app, probe, profile)
-            app.rename(root / "Previous Selective Remote.app")
-        elif scenario != "clean":
-            raise ValueError("Unknown installation scenario")
-        build = install(candidate, root / "candidate", app)
-        if build <= 176:
-            raise RuntimeError("This candidate does not advance the build number")
-        launch(app, probe, profile)
-        print(json.dumps({"scenario": scenario, "build": build, "dmg_sha256": candidate_sha,
-                          "baseline_build": 176 if profile else None,
+        print(json.dumps({"scenario": scenario, "version": TEST_VERSION, "build": TEST_BUILD,
+                          "source_commit": commit, "dmg_sha256": candidate_sha,
+                          "baseline_build": BASELINE_BUILD if profile else None,
                           "retained_profile": profile is not None}), flush=True)
 
 

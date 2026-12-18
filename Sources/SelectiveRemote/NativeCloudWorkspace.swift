@@ -71,16 +71,19 @@ struct NativeCloudWorkspace: @unchecked Sendable {
     enum RegistryError: LocalizedError, Equatable {
         case damagedRegistry, invalidName, missingProfile, differentIdentity, missingDeviceKey
 
-        var errorDescription: String? {
-            switch self {
+        var errorDescription: String? { message(english: UpdateLocalization.usesEnglish) }
+
+        func message(english: Bool) -> String {
+            func text(ru: String, en: String) -> String { english ? en : ru }
+            return switch self {
             case .damagedRegistry, .missingProfile:
-                UpdateLocalization.text(ru: "Не удалось открыть список локальных профилей.", en: "Couldn't open the list of local profiles.")
+                text(ru: "Не удалось открыть список локальных профилей.", en: "Couldn't open the list of local profiles.")
             case .invalidName:
-                UpdateLocalization.text(ru: "Введите название локального профиля длиной до 80 символов.", en: "Enter a local profile name of up to 80 characters.")
+                text(ru: "Введите название локального профиля длиной до 80 символов.", en: "Enter a local profile name of up to 80 characters.")
             case .differentIdentity:
-                UpdateLocalization.text(ru: "Этот профиль привязан к другому аккаунту или устройству Cloud.", en: "This local profile belongs to a different Cloud account or device.")
+                text(ru: "Этот профиль привязан к другому аккаунту или устройству Cloud.", en: "This local profile belongs to a different Cloud account or device.")
             case .missingDeviceKey:
-                UpdateLocalization.text(ru: "Ключ устройства для этого профиля отсутствует в Keychain.", en: "This profile's device key is missing from Keychain.")
+                text(ru: "Ключ устройства для этого профиля отсутствует в Keychain.", en: "This profile's device key is missing from Keychain.")
             }
         }
     }

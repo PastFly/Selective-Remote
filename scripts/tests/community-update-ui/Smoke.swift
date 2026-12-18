@@ -10,7 +10,7 @@ final class CommunityInstallSmoke: XCTestCase {
         }
     }
 
-    private func isCandidateInstalled(at appURL: URL) -> Bool {
+    private func hasCandidateVersion(at appURL: URL) -> Bool {
         guard let info = NSDictionary(contentsOf: appURL.appendingPathComponent("Contents/Info.plist"))
         else { return false }
         let version = info["SelectiveRemoteReleaseVersion"] as? String
@@ -46,6 +46,18 @@ final class CommunityInstallSmoke: XCTestCase {
         let modalTitle = NSPredicate(format: "label IN %@", ["Обновления Selective Remote", "Selective Remote Updates"])
         XCTAssertFalse(app.alerts.staticTexts.matching(modalTitle).firstMatch.exists,
                        "The old modal update window interrupts the fixture")
+    }
+
+    func testReplacementLocationMatchesInstalledOrTranslocatedCopy() {
+        let filename = "Selective Remote.app"
+        let installed = URL(fileURLWithPath: "/Applications/" + filename, isDirectory: true)
+        let relocated = URL(fileURLWithPath: "/private/var/folders/qa/T/AppTranslocation/mount/d", isDirectory: true)
+        let downloads = URL(fileURLWithPath: "/private/tmp/QA Downloads", isDirectory: true)
+
+        XCTAssertTrue(isCommunityReplacementLocation(installed, installedAt: installed))
+        XCTAssertTrue(isCommunityReplacementLocation(relocated.appendingPathComponent(filename), installedAt: installed))
+        XCTAssertFalse(isCommunityReplacementLocation(downloads.appendingPathComponent(filename), installedAt: installed))
+        XCTAssertFalse(isCommunityReplacementLocation(relocated.appendingPathComponent("Previous.app"), installedAt: installed))
     }
 
     @MainActor
@@ -94,21 +106,20 @@ final class CommunityInstallSmoke: XCTestCase {
 
         let deadline = Date().addingTimeInterval(45)
         repeat {
-            if processExited(processID), isCandidateInstalled(at: appURL) {
-                let running = runningAt(appURL, identifier: identifier)
-                if running.count == 1, running[0].processIdentifier != processID, running[0].isFinishedLaunching {
-                    let replacement = XCUIApplication(url: appURL)
-                    if (replacement.state == .runningForeground || replacement.state == .runningBackground),
-                       replacement.windows.firstMatch.exists {
-                        print("INSTALL_UI_CANDIDATE_WINDOW_READY pid=\(running[0].processIdentifier)")
-                        return
-                    }
+            if processExited(processID), hasCandidateVersion(at: appURL),
+               let running = runningCommunityReplacement(installedAt: appURL, identifier: identifier, excluding: processID),
+               let bundleURL = running.bundleURL, hasCandidateVersion(at: bundleURL) {
+                let replacement = XCUIApplication(url: bundleURL)
+                if (replacement.state == .runningForeground || replacement.state == .runningBackground),
+                   replacement.windows.firstMatch.exists {
+                    print("INSTALL_UI_CANDIDATE_WINDOW_READY pid=\(running.processIdentifier)")
+                    return
                 }
             }
             RunLoop.main.run(until: Date().addingTimeInterval(0.3))
         } while Date() < deadline
 
-        XCTAssertTrue(processExited(processID) && isCandidateInstalled(at: appURL),
+        XCTAssertTrue(processExited(processID) && hasCandidateVersion(at: appURL),
                       "The verified replacement was not installed after the previous process exited")
         // The VM harness verifies the exact candidate, backup, transaction identity and writer state.
         print("INSTALL_UI_CANDIDATE_NOT_READY")

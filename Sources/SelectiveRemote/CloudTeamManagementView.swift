@@ -54,8 +54,23 @@ struct SelectiveRemoteCloudTeamManagementView: View {
     let endpoint: URL
     let client: SelectiveRemoteCloudAPIClient
     let onInventoryChanged: () -> Void
+    let onOpenHosts: (SelectiveRemoteTeamHostsRoute) -> Void
 
-    @Environment(\.dismiss) private var dismiss
+    private enum Tab: Hashable {
+        case hosts, members, vaults
+    }
+
+    @State private var tab = Tab.hosts
+    @State private var isLoadingTeams = true
+    @State private var teamListError: String?
+    @State private var teamListRequestID = UUID()
+    @State private var detailTeamID: UUID?
+    @State private var detailRequestID = UUID()
+    @State private var hostDirectory = SelectiveRemoteTeamHostDirectory.loading
+    @State private var isCreatingTeam = false
+    @State private var showsInvitations = false
+    @AppStorage("SelectiveRemote.team-management.selected-team.v1", store: NativeCloudWorkspace.current.defaults)
+    private var rememberedTeamID = ""
     @State private var teams: [SelectiveRemoteCloudTeam] = []
     @State private var selectedTeamID: UUID?
     @State private var teamSearch = ""
@@ -92,72 +107,72 @@ struct SelectiveRemoteCloudTeamManagementView: View {
 
     var body: some View {
         NavigationSplitView {
-            List(selection: $selectedTeamID) {
-                Section {
-                    HStack(spacing: 7) {
-                        Image(systemName: "magnifyingglass")
-                            .foregroundStyle(.secondary)
-                        TextField(
-                            UpdateLocalization.text(ru: "Найти команду", en: "Search Teams"),
-                            text: $teamSearch
-                        )
-                        .textFieldStyle(.plain)
-                        if !teamSearch.isEmpty {
-                            Button { teamSearch = "" } label: {
-                                Image(systemName: "xmark.circle.fill")
-                            }
-                            .buttonStyle(.plain)
-                            .foregroundStyle(.secondary)
-                            .accessibilityLabel(Text(UpdateLocalization.text(
-                                ru: "Очистить поиск команд", en: "Clear Team Search"
-                            )))
+            VStack(spacing: 0) {
+                HStack(spacing: 8) {
+                    TextField(UpdateLocalization.text(ru: "Найти команду", en: "Search Teams"), text: $teamSearch)
+                        .textFieldStyle(.roundedBorder)
+                        .accessibilityIdentifier("team-management-team-search")
+                    Button {
+                        newTeamName = ""
+                        isCreatingTeam = true
+                    } label: {
+                        Label(UpdateLocalization.text(ru: "Создать команду", en: "Create Team"), systemImage: "plus")
+                            .labelStyle(.iconOnly)
+                    }
+                    .help(UpdateLocalization.text(ru: "Создать команду", en: "Create Team"))
+                    .disabled(isBusy)
+                }
+                .padding(12)
+                List(selection: $selectedTeamID) {
+                    Section(UpdateLocalization.text(ru: "Команды", en: "Teams")) {
+                        ForEach(visibleTeams) { team in
+                            Label(team.name, systemImage: "person.3.fill")
+                                .tag(team.id)
+                        }
+                        if visibleTeams.isEmpty && !isLoadingTeams && teamListError == nil {
+                            Text(UpdateLocalization.text(ru: "Команды не найдены", en: "No Teams Found"))
+                                .foregroundStyle(.secondary)
                         }
                     }
-                }
 
-                Section(UpdateLocalization.text(ru: "Команды", en: "Teams")) {
-                    ForEach(visibleTeams) { team in
-                        Label(team.name, systemImage: "person.3.fill")
-                            .tag(team.id)
-                    }
-                    if visibleTeams.isEmpty {
-                        Text(UpdateLocalization.text(ru: "Команды не найдены", en: "No Teams Found"))
-                            .foregroundStyle(.secondary)
-                    }
-                }
-
-                if !pendingInvitations.isEmpty {
-                    Section(UpdateLocalization.text(ru: "Приглашения", en: "Invitations")) {
-                        ForEach(pendingInvitations) { invitation in
-                            Button {
-                                accept(invitation)
-                            } label: {
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(invitation.displayTeamName())
-                                    Text(roleTitle(invitation.role))
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
+                    if !pendingInvitations.isEmpty {
+                        Section(UpdateLocalization.text(ru: "Приглашения", en: "Invitations")) {
+                            ForEach(pendingInvitations) { invitation in
+                                Button {
+                                    accept(invitation)
+                                } label: {
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(invitation.displayTeamName())
+                                        Text(roleTitle(invitation.role))
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
                                 }
+                                .disabled(isBusy)
                             }
-                            .disabled(isBusy)
                         }
                     }
-                }
 
-                Section(UpdateLocalization.text(ru: "Новая команда", en: "New Team")) {
-                    TextField(UpdateLocalization.text(ru: "Название", en: "Name"), text: $newTeamName)
-                    Button(UpdateLocalization.text(ru: "Создать команду", en: "Create Team"), systemImage: "plus") {
-                        createTeam()
-                    }
-                    .disabled(isBusy || normalized(newTeamName).isEmpty)
                 }
+                .listStyle(.sidebar)
+                .disabled(isBusy)
             }
-            .navigationTitle(UpdateLocalization.text(ru: "Cloud Workspace", en: "Cloud Workspace"))
-            .navigationSplitViewColumnWidth(min: 210, ideal: 240, max: 280)
+            .navigationSplitViewColumnWidth(min: 175, ideal: 220, max: 295)
         } detail: {
             Group {
-                if let team = selectedTeam {
+                if let teamListError {
+                    ContentUnavailableView {
+                        Label(UpdateLocalization.text(ru: "Не удалось загрузить команды", en: "Unable to Load Teams"),
+                              systemImage: "exclamationmark.triangle")
+                    } description: {
+                        Text(teamListError)
+                    } actions: {
+                        Button(UpdateLocalization.text(ru: "Повторить", en: "Retry"), action: reload)
+                    }
+                } else if let team = selectedTeam {
                     teamDetail(team)
+                } else if isLoadingTeams {
+                    ProgressView(UpdateLocalization.text(ru: "Загрузка команд…", en: "Loading Teams…"))
                 } else {
                     ContentUnavailableView(
                         UpdateLocalization.text(ru: "Выберите команду", en: "Select a Team"),
@@ -165,26 +180,28 @@ struct SelectiveRemoteCloudTeamManagementView: View {
                     )
                 }
             }
-            .frame(minWidth: 720, maxWidth: .infinity, maxHeight: .infinity)
+            .frame(minWidth: 410, maxWidth: .infinity, maxHeight: .infinity)
         }
-        .frame(
-            minWidth: 1_020,
-            idealWidth: 1_160,
-            minHeight: 700,
-            idealHeight: 800
-        )
+        .navigationSplitViewStyle(.balanced)
         .toolbar {
             ToolbarItem(placement: .automatic) {
                 Button(UpdateLocalization.text(ru: "Обновить", en: "Refresh"), systemImage: "arrow.clockwise") {
                     reload()
                 }
-                .disabled(isBusy)
-            }
-            ToolbarItem(placement: .confirmationAction) {
-                Button(UpdateLocalization.text(ru: "Готово", en: "Done")) { dismiss() }
+                .disabled(isBusy || isLoadingTeams)
             }
         }
-        .task { await loadTeams() }
+        .alert(UpdateLocalization.text(ru: "Новая команда", en: "New Team"), isPresented: $isCreatingTeam) {
+            TextField(UpdateLocalization.text(ru: "Название", en: "Name"), text: $newTeamName)
+            Button(UpdateLocalization.text(ru: "Создать", en: "Create")) { createTeam() }
+                .disabled(normalized(newTeamName).isEmpty)
+            Button(UpdateLocalization.text(ru: "Отмена", en: "Cancel"), role: .cancel) {}
+        }
+        .task {
+            sessionActive = true
+            await loadTeams()
+        }
+        .task(id: selectedTeamID) { await loadSelectedTeam() }
         .sheet(item: $accessReference) { reference in
             SelectiveRemoteCloudResourceAccessView(
                 reference: reference,
@@ -198,37 +215,56 @@ struct SelectiveRemoteCloudTeamManagementView: View {
                 }
             )
         }
-        .onChange(of: selectedTeamID) { _, _ in
-            guard sessionActive else { return }
-            accessVaultRequestID = UUID()
-            accessVaults = []
-            accessVaultCursor = nil
-            accessVaultError = nil
-            accessReference = nil
-            latestInvitationURL = nil
-            renamingVaultID = nil
-            vaultNameDraft = ""
-            if selectedTeam?.role != .owner, invitationRole == .admin {
-                invitationRole = .viewer
+        .onReceive(NotificationCenter.default.publisher(for: .selectiveRemoteCloudSessionChanged)) { notification in
+            if SelectiveRemoteCloudSessionTransition.invalidatesTeamManagement(notification) {
+                invalidateAccessSession()
             }
-            Task { await loadSelectedTeam() }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .selectiveRemoteCloudSessionChanged)) { _ in
-            invalidateAccessSession()
-            dismiss()
         }
         .onDisappear { invalidateAccessSession() }
     }
 
+    private func resetTeamDetail() {
+        detailTeamID = nil
+        detailRequestID = UUID()
+        memberRequestID = UUID()
+        accessVaultRequestID = UUID()
+        accessReference = nil
+        accessVaults = []
+        accessVaultCursor = nil
+        accessVaultError = nil
+        accessVaultLoading = false
+        members = []
+        memberNextCursor = nil
+        memberTotal = 0
+        isLoadingMembers = false
+        vaults = []
+        hostDirectory = .loading
+        invitations = []
+        memberSearch = ""
+        memberRoleFilter = ""
+        invitationUsername = ""
+        invitationEmail = ""
+        latestInvitationURL = nil
+        showsInvitations = false
+        renamingVaultID = nil
+        vaultNameDraft = ""
+        statusMessage = nil
+        errorMessage = nil
+    }
+
     private func invalidateAccessSession() {
         sessionActive = false
-        memberRequestID = UUID(); accessVaultRequestID = UUID()
-        accessReference = nil; accessVaults = []; accessVaultCursor = nil; accessVaultError = nil; accessVaultLoading = false
-        teams = []; selectedTeamID = nil; members = []; memberNextCursor = nil; memberTotal = 0; isLoadingMembers = false
-        vaults = []; invitations = []; pendingInvitations = []
-        teamSearch = ""; memberSearch = ""; memberRoleFilter = ""
-        latestInvitationURL = nil; statusMessage = nil; errorMessage = nil
-        isBusy = false; synchronizingVaultID = nil; renamingVaultID = nil; vaultNameDraft = ""
+        teamListRequestID = UUID()
+        resetTeamDetail()
+        teams = []
+        selectedTeamID = nil
+        pendingInvitations = []
+        teamSearch = ""
+        tab = .hosts
+        isLoadingTeams = true
+        teamListError = nil
+        isBusy = false
+        synchronizingVaultID = nil
     }
 
     private var selectedTeam: SelectiveRemoteCloudTeam? {
@@ -265,141 +301,136 @@ struct SelectiveRemoteCloudTeamManagementView: View {
                     .padding(.horizontal)
             }
 
-            TabView {
-                membersView(team)
-                    .tabItem { Label(UpdateLocalization.text(ru: "Участники", en: "Members"), systemImage: "person.2") }
-                vaultsView(team)
-                    .tabItem { Label("Team Vaults", systemImage: "lock.square.stack") }
-                hostsView
-                    .tabItem {
-                        Label(UpdateLocalization.text(ru: "Хосты", en: "Hosts"), systemImage: "server.rack")
+            TabView(selection: $tab) {
+                SelectiveRemoteCloudTeamHostDirectoryView(
+                    team: team,
+                    directory: detailTeamID == team.id ? hostDirectory : .loading,
+                    onOpenHosts: onOpenHosts,
+                    onRetry: { Task { await loadSelectedTeam() } }
+                )
+                .id(team.id)
+                .tabItem { Label(UpdateLocalization.text(ru: "Хосты", en: "Hosts"), systemImage: "server.rack") }
+                .tag(Tab.hosts)
+
+                Group {
+                    if detailTeamID == team.id {
+                        membersView(team)
+                    } else {
+                        ProgressView()
                     }
+                }
+                .tabItem { Label(UpdateLocalization.text(ru: "Участники", en: "Members"), systemImage: "person.2") }
+                .tag(Tab.members)
+
+                Group {
+                    if detailTeamID == team.id {
+                        vaultsView(team)
+                    } else {
+                        ProgressView()
+                    }
+                }
+                .tabItem { Label("Team Vaults", systemImage: "lock.square.stack") }
+                .tag(Tab.vaults)
             }
-            .padding()
+            .padding(12)
         }
     }
 
     private func membersView(_ team: SelectiveRemoteCloudTeam) -> some View {
-        HSplitView {
-            VStack(alignment: .leading, spacing: 12) {
-                Label(
-                    UpdateLocalization.text(ru: "Участники", en: "Members"),
-                    systemImage: "person.2.fill"
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 10) {
+                Picker(UpdateLocalization.text(ru: "Роль", en: "Role"), selection: $memberRoleFilter) {
+                    Text(UpdateLocalization.text(ru: "Все роли", en: "All Roles")).tag("")
+                    Text(roleTitle(.owner)).tag(SelectiveRemoteCloudTeamRole.owner.rawValue)
+                    Text(roleTitle(.admin)).tag(SelectiveRemoteCloudTeamRole.admin.rawValue)
+                    Text(roleTitle(.editor)).tag(SelectiveRemoteCloudTeamRole.editor.rawValue)
+                    Text(roleTitle(.viewer)).tag(SelectiveRemoteCloudTeamRole.viewer.rawValue)
+                }
+                .modernMenuPicker(minWidth: 138)
+                Spacer()
+                Text("\(members.count) / \(memberTotal)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                if team.role == .owner || team.role == .admin {
+                    Button(UpdateLocalization.text(ru: "Пригласить", en: "Invite"),
+                           systemImage: "person.badge.plus") {
+                        showsInvitations = true
+                    }
+                    .disabled(isBusy)
+                    .popover(isPresented: $showsInvitations, arrowEdge: .bottom) {
+                        invitationOptions(team)
+                    }
+                }
+            }
+
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass")
+                    .foregroundStyle(.secondary)
+                TextField(
+                    UpdateLocalization.text(ru: "Имя или @username", en: "Name or @username"),
+                    text: $memberSearch
                 )
-                .font(.headline)
-
-                HStack(spacing: 10) {
-                    Picker(UpdateLocalization.text(ru: "Роль", en: "Role"), selection: $memberRoleFilter) {
-                        Text(UpdateLocalization.text(ru: "Все роли", en: "All Roles")).tag("")
-                        Text(roleTitle(.owner)).tag(SelectiveRemoteCloudTeamRole.owner.rawValue)
-                        Text(roleTitle(.admin)).tag(SelectiveRemoteCloudTeamRole.admin.rawValue)
-                        Text(roleTitle(.editor)).tag(SelectiveRemoteCloudTeamRole.editor.rawValue)
-                        Text(roleTitle(.viewer)).tag(SelectiveRemoteCloudTeamRole.viewer.rawValue)
+                .textFieldStyle(.plain)
+                if !memberSearch.isEmpty {
+                    Button { memberSearch = "" } label: {
+                        Image(systemName: "xmark.circle.fill")
                     }
-                    .modernMenuPicker(minWidth: 138)
-                    Spacer()
-                    Text("\(members.count) / \(memberTotal)")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+                    .accessibilityLabel(Text(UpdateLocalization.text(
+                        ru: "Очистить поиск участников", en: "Clear Member Search"
+                    )))
                 }
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 34)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 9))
+            .overlay {
+                RoundedRectangle(cornerRadius: 9)
+                    .strokeBorder(Color.primary.opacity(0.08))
+            }
 
-                HStack(spacing: 8) {
-                    Image(systemName: "magnifyingglass")
-                        .foregroundStyle(.secondary)
-                    TextField(
-                        UpdateLocalization.text(ru: "Имя или @username", en: "Name or @username"),
-                        text: $memberSearch
-                    )
-                    .textFieldStyle(.plain)
-                    if !memberSearch.isEmpty {
-                        Button { memberSearch = "" } label: {
-                            Image(systemName: "xmark.circle.fill")
-                        }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(.secondary)
-                        .accessibilityLabel(Text(UpdateLocalization.text(
-                            ru: "Очистить поиск участников", en: "Clear Member Search"
-                        )))
-                    }
-                }
-                .padding(.horizontal, 10)
-                .frame(height: 34)
-                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 9))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 9)
-                        .strokeBorder(Color.primary.opacity(0.08))
-                }
-
-                List(members) { member in
-                    HStack(spacing: 12) {
-                        Image(systemName: "person.crop.circle.fill")
-                            .font(.title2)
-                            .foregroundStyle(Color.accentColor)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(member.displayName).font(.headline)
-                            Text("@\(member.username)")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        Text(roleTitle(member.role))
-                            .font(.callout.weight(.medium))
+            List(members) { member in
+                HStack(spacing: 12) {
+                    Image(systemName: "person.crop.circle.fill")
+                        .font(.title2)
+                        .foregroundStyle(Color.accentColor)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(member.displayName).font(.headline)
+                        Text("@\(member.username)")
+                            .font(.caption)
                             .foregroundStyle(.secondary)
                     }
-                    .padding(.vertical, 6)
+                    Spacer()
+                    Text(roleTitle(member.role))
+                        .font(.callout.weight(.medium))
+                        .foregroundStyle(.secondary)
                 }
-                .listStyle(.inset)
-                .task(id: memberSearch) {
-                    try? await Task.sleep(for: .milliseconds(250))
-                    guard !Task.isCancelled else { return }
-                    await loadMembers(team, reset: true)
-                }
-                .onChange(of: memberRoleFilter) { _, _ in
-                    Task { await loadMembers(team, reset: true) }
-                }
-
-                if memberNextCursor != nil {
-                    Button(UpdateLocalization.text(ru: "Показать ещё", en: "Load More")) {
-                        Task { await loadMembers(team, reset: false) }
-                    }
-                    .disabled(isLoadingMembers)
-                }
+                .padding(.vertical, 6)
             }
-            .padding(16)
-            .frame(minWidth: 300, idealWidth: 350, maxWidth: 430)
-
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    if team.role == .owner || team.role == .admin {
-                        usernameInvitationCard(team)
-                        alternativeInvitationCard(team)
-                        activeInvitationsCard
-                    } else {
-                        ContentUnavailableView(
-                            UpdateLocalization.text(
-                                ru: "Управление участниками недоступно",
-                                en: "Member Management Unavailable"
-                            ),
-                            systemImage: "person.badge.shield.checkmark",
-                            description: Text(UpdateLocalization.text(
-                                ru: "Приглашения доступны владельцу и администраторам команды.",
-                                en: "Invitations are available to the Team owner and administrators."
-                            ))
-                        )
-                    }
-                }
-                .padding(18)
-                .frame(maxWidth: .infinity, alignment: .topLeading)
+            .listStyle(.inset)
+            .task(id: memberSearch) {
+                try? await Task.sleep(for: .milliseconds(250))
+                guard !Task.isCancelled else { return }
+                await loadMembers(team, reset: true)
             }
-            .frame(minWidth: 360, maxWidth: .infinity)
+            .onChange(of: memberRoleFilter) { _, _ in
+                Task { await loadMembers(team, reset: true) }
+            }
+
+            if memberNextCursor != nil {
+                Button(UpdateLocalization.text(ru: "Показать ещё", en: "Load More")) {
+                    Task { await loadMembers(team, reset: false) }
+                }
+                .disabled(isLoadingMembers)
+            }
         }
+        .padding(14)
     }
 
-    private func usernameInvitationCard(_ team: SelectiveRemoteCloudTeam) -> some View {
-        GroupBox {
+    private func invitationOptions(_ team: SelectiveRemoteCloudTeam) -> some View {
+        ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                TextField("@username", text: $invitationUsername)
-                    .textFieldStyle(.roundedBorder)
                 Picker(UpdateLocalization.text(ru: "Роль", en: "Role"), selection: $invitationRole) {
                     Text(roleTitle(.viewer)).tag(SelectiveRemoteCloudTeamRole.viewer)
                     Text(roleTitle(.editor)).tag(SelectiveRemoteCloudTeamRole.editor)
@@ -408,6 +439,20 @@ struct SelectiveRemoteCloudTeamManagementView: View {
                     }
                 }
                 .modernMenuPicker()
+                usernameInvitationCard(team)
+                alternativeInvitationCard(team)
+                activeInvitationsCard
+            }
+            .padding(14)
+        }
+        .frame(width: 370, height: 485)
+    }
+
+    private func usernameInvitationCard(_ team: SelectiveRemoteCloudTeam) -> some View {
+        GroupBox {
+            VStack(alignment: .leading, spacing: 12) {
+                TextField("@username", text: $invitationUsername)
+                    .textFieldStyle(.roundedBorder)
                 Button(UpdateLocalization.text(ru: "Отправить приглашение", en: "Send Invitation")) {
                     invite(team)
                 }
@@ -547,61 +592,7 @@ struct SelectiveRemoteCloudTeamManagementView: View {
             }
             Section("Team Vaults") {
                 ForEach(vaults) { vault in
-                    HStack {
-                        if renamingVaultID == vault.id {
-                            TextField(
-                                UpdateLocalization.text(ru: "Название Vault", en: "Vault Name"),
-                                text: $vaultNameDraft
-                            )
-                            .textFieldStyle(.roundedBorder)
-                        } else {
-                            Label(vault.name, systemImage: "lock.square.stack.fill")
-                        }
-                        Spacer()
-                        Text("r\(vault.revision) · k\(vault.keyGeneration)")
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                        Button(UpdateLocalization.text(ru: "Открыть хосты", en: "Open Hosts")) {
-                            NotificationCenter.default.post(
-                                name: .selectiveRemoteOpenTeamHosts,
-                                object: nil
-                            )
-                            dismiss()
-                        }
-                        .buttonStyle(.bordered)
-                        Button(
-                            UpdateLocalization.text(ru: "Синхронизировать", en: "Synchronize"),
-                            systemImage: "arrow.triangle.2.circlepath"
-                        ) {
-                            synchronizeVault(vault)
-                        }
-                        .buttonStyle(.bordered)
-                        .disabled(isBusy || synchronizingVaultID != nil)
-                        if team.role == .owner || team.role == .admin {
-                            if renamingVaultID == vault.id {
-                                Button(UpdateLocalization.text(ru: "Сохранить", en: "Save")) {
-                                    renameVault(vault, team: team)
-                                }
-                                .buttonStyle(.borderedProminent)
-                                .disabled(normalized(vaultNameDraft).isEmpty || isBusy)
-                                Button(UpdateLocalization.text(ru: "Отмена", en: "Cancel")) {
-                                    renamingVaultID = nil
-                                    vaultNameDraft = ""
-                                }
-                                .buttonStyle(.bordered)
-                            } else {
-                                Button(
-                                    UpdateLocalization.text(ru: "Переименовать", en: "Rename"),
-                                    systemImage: "pencil"
-                                ) {
-                                    renamingVaultID = vault.id
-                                    vaultNameDraft = vault.name
-                                }
-                                .buttonStyle(.bordered)
-                                .disabled(isBusy)
-                            }
-                        }
-                    }
+                    sharedVaultRow(vault, team: team)
                 }
             }
 
@@ -619,106 +610,159 @@ struct SelectiveRemoteCloudTeamManagementView: View {
         .formStyle(.grouped)
     }
 
-    private var hostsView: some View {
-        ContentUnavailableView {
-            Label(UpdateLocalization.text(ru: "Командные хосты", en: "Team Hosts"), systemImage: "server.rack")
-        } description: {
-            Text(UpdateLocalization.text(
-                ru: "Просмотр, подключение, редактирование, папки и drag-and-drop доступны в разделе «Хосты» главного окна — переключите область на «Командные».",
-                en: "Browse, connect, edit, organize, and drag Team Hosts in the main Hosts area by switching the scope to Team."
-            ))
+    private func sharedVaultRow(_ vault: SelectiveRemoteCloudSharedVault, team: SelectiveRemoteCloudTeam) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                if renamingVaultID == vault.id {
+                    TextField(UpdateLocalization.text(ru: "Название Vault", en: "Vault Name"), text: $vaultNameDraft)
+                        .textFieldStyle(.roundedBorder)
+                } else {
+                    Label(vault.name, systemImage: "lock.square.stack.fill")
+                }
+                Spacer()
+                Text("r\(vault.revision) · k\(vault.keyGeneration)")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            HStack {
+                if renamingVaultID == vault.id {
+                    Button(UpdateLocalization.text(ru: "Сохранить", en: "Save")) {
+                        renameVault(vault, team: team)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(normalized(vaultNameDraft).isEmpty || isBusy)
+                    Button(UpdateLocalization.text(ru: "Отмена", en: "Cancel")) {
+                        renamingVaultID = nil
+                        vaultNameDraft = ""
+                    }
+                } else {
+                    Button(UpdateLocalization.text(ru: "Открыть хосты", en: "Open Hosts")) {
+                        onOpenHosts(.init(teamID: team.id, title: "\(team.name) · \(vault.name)", vaultID: vault.id))
+                    }
+                    Menu {
+                        Button(UpdateLocalization.text(ru: "Синхронизировать", en: "Synchronize"),
+                               systemImage: "arrow.triangle.2.circlepath") {
+                            synchronizeVault(vault)
+                        }
+                        .disabled(isBusy || synchronizingVaultID != nil)
+                        if team.role == .owner || team.role == .admin {
+                            Button(UpdateLocalization.text(ru: "Переименовать", en: "Rename"), systemImage: "pencil") {
+                                renamingVaultID = vault.id
+                                vaultNameDraft = vault.name
+                            }
+                            .disabled(isBusy)
+                        }
+                    } label: {
+                        Label(UpdateLocalization.text(ru: "Действия", en: "Actions"), systemImage: "ellipsis.circle")
+                    }
+                    .fixedSize()
+                    .accessibilityLabel(UpdateLocalization.text(ru: "Действия с Vault", en: "Vault Actions"))
+                }
+            }
+            .buttonStyle(.bordered)
         }
+        .padding(.vertical, 3)
     }
 
     private func reload() {
-        Task { await loadTeams(preferredID: selectedTeamID) }
+        Task { await loadTeams() }
     }
 
     @MainActor
     private func loadTeams(preferredID: UUID? = nil) async {
         guard sessionActive else { return }
-        isBusy = true
-        errorMessage = nil
-        do {
-            async let loadedTeams = client.teams(endpoint: endpoint)
-            async let loadedInvitations = client.pendingTeamInvitations(endpoint: endpoint)
-            let (teamResult, invitationResult) = try await (loadedTeams, loadedInvitations)
-            guard sessionActive else { return }
-            teams = teamResult
-                .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
-            pendingInvitations = invitationResult.sorted {
-                ($0.teamName ?? "").localizedCaseInsensitiveCompare($1.teamName ?? "") == .orderedAscending
+        let requestID = UUID()
+        teamListRequestID = requestID
+        isLoadingTeams = true
+        teamListError = nil
+        defer {
+            if teamListRequestID == requestID {
+                isLoadingTeams = false
+                isBusy = false
             }
-            selectedTeamID = preferredID.flatMap { id in teams.contains { $0.id == id } ? id : nil }
-                ?? teams.first?.id
-            await loadSelectedTeam()
-            guard sessionActive else { return }
-        } catch {
-            guard sessionActive else { return }
-            errorMessage = error.localizedDescription
         }
-        isBusy = false
+        do {
+            async let loadedInvitations = client.pendingTeamInvitations(endpoint: endpoint)
+            let teamResult = try await client.teams(endpoint: endpoint)
+            guard sessionActive, teamListRequestID == requestID, !Task.isCancelled else { return }
+            teams = teamResult.sorted {
+                $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
+            }
+            let previous = selectedTeamID
+            let proposed = preferredID ?? previous ?? UUID(uuidString: rememberedTeamID)
+            let selection = teams.first { $0.id == proposed }?.id ?? teams.first?.id
+            selectedTeamID = selection
+            if let selection {
+                rememberedTeamID = selection.uuidString
+            }
+            if selection == previous { await loadSelectedTeam() }
+            guard sessionActive, teamListRequestID == requestID, !Task.isCancelled else { return }
+            do {
+                let invitationResult = try await loadedInvitations
+                guard sessionActive, teamListRequestID == requestID, !Task.isCancelled else { return }
+                pendingInvitations = invitationResult.sorted {
+                    ($0.teamName ?? "").localizedCaseInsensitiveCompare($1.teamName ?? "") == .orderedAscending
+                }
+            } catch {
+                guard sessionActive, teamListRequestID == requestID, !Task.isCancelled else { return }
+                errorMessage = error.localizedDescription
+            }
+        } catch {
+            guard sessionActive, teamListRequestID == requestID, !Task.isCancelled else { return }
+            teamListError = error.localizedDescription
+        }
     }
 
     @MainActor
     private func loadSelectedTeam() async {
-        guard sessionActive else { return }
-        guard let team = selectedTeam else {
-            members = []
-            memberNextCursor = nil
-            memberTotal = 0
-            vaults = []
-            accessVaults = []
-            accessVaultCursor = nil
+        guard sessionActive, let team = selectedTeam, !Task.isCancelled else { return }
+        if detailTeamID != team.id {
+            resetTeamDetail()
+            detailTeamID = team.id
+            rememberedTeamID = team.id.uuidString
+            if team.role != .owner, invitationRole == .admin { invitationRole = .viewer }
+        }
+        let requestID = UUID()
+        detailRequestID = requestID
+        defer {
+            if detailRequestID == requestID { isBusy = false }
+        }
+
+        async let memberLoad: Void = loadMembers(team, reset: true)
+        async let vaultLoad: Void = loadVaultDirectory(teamID: team.id, requestID: requestID)
+        async let accessLoad: Void = loadAccessVaults(teamID: team.id, reset: true)
+        if team.role == .owner || team.role == .admin {
+            do {
+                let result = try await client.teamInvitations(endpoint: endpoint, teamID: team.id)
+                guard isCurrentTeam(team.id, requestID: requestID) else { return }
+                invitations = result
+            } catch {
+                guard isCurrentTeam(team.id, requestID: requestID) else { return }
+                errorMessage = error.localizedDescription
+            }
+        } else {
             invitations = []
-            return
         }
-        isBusy = true
-        errorMessage = nil
-        let requestedMemberSearch = memberSearch
-        let requestedMemberRole = memberRoleFilter
-        let memberLoadID = UUID()
-        memberRequestID = memberLoadID
+        _ = await (memberLoad, vaultLoad, accessLoad)
+    }
+
+    private func isCurrentTeam(_ teamID: UUID, requestID: UUID) -> Bool {
+        sessionActive && selectedTeamID == teamID && detailRequestID == requestID && !Task.isCancelled
+    }
+
+    @MainActor
+    private func loadVaultDirectory(teamID: UUID, requestID: UUID) async {
+        guard isCurrentTeam(teamID, requestID: requestID) else { return }
+        hostDirectory = .loading
         do {
-            async let loadedMemberPage = client.teamMembersPage(
-                endpoint: endpoint,
-                teamID: team.id,
-                search: requestedMemberSearch,
-                role: SelectiveRemoteCloudTeamRole(rawValue: requestedMemberRole),
-                limit: 50
-            )
-            async let loadedVaults = client.sharedVaults(endpoint: endpoint, teamID: team.id)
-            let (memberPage, vaultResult) = try await (loadedMemberPage, loadedVaults)
-            guard sessionActive else { return }
-            let invitationResult: [SelectiveRemoteCloudTeamInvitation]
-            if team.role == .owner || team.role == .admin {
-                invitationResult = try await client.teamInvitations(endpoint: endpoint, teamID: team.id)
-                guard sessionActive else { return }
-            } else {
-                invitationResult = []
-            }
-            if selectedTeamID == team.id,
-               memberRequestID == memberLoadID,
-               memberSearch == requestedMemberSearch,
-               memberRoleFilter == requestedMemberRole {
-                members = memberPage.members
-                memberNextCursor = memberPage.nextCursor
-                memberTotal = memberPage.total
-            }
-            if selectedTeamID == team.id {
-                vaults = vaultResult.sorted {
-                    $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
-                }
-                invitations = invitationResult
-            }
+            let result = try await client.sharedVaults(endpoint: endpoint, teamID: teamID)
+            guard isCurrentTeam(teamID, requestID: requestID) else { return }
+            vaults = result.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+            hostDirectory = .available(vaults)
         } catch {
-            guard sessionActive else { return }
-            if selectedTeamID == team.id { errorMessage = error.localizedDescription }
-        }
-        guard sessionActive else { return }
-        if selectedTeamID == team.id {
-            isBusy = false
-            await loadAccessVaults(teamID: team.id, reset: true)
+            guard isCurrentTeam(teamID, requestID: requestID) else { return }
+            vaults = []
+            hostDirectory = .failure(error)
         }
     }
 
@@ -758,7 +802,9 @@ struct SelectiveRemoteCloudTeamManagementView: View {
         let requestID = UUID()
         memberRequestID = requestID
         isLoadingMembers = true
-        errorMessage = nil
+        defer {
+            if memberRequestID == requestID { isLoadingMembers = false }
+        }
         do {
             let page = try await client.teamMembersPage(
                 endpoint: endpoint,
@@ -768,19 +814,16 @@ struct SelectiveRemoteCloudTeamManagementView: View {
                 limit: 50,
                 cursor: requestedCursor
             )
-            guard sessionActive else { return }
-            if selectedTeamID == team.id,
-               memberSearch == requestedSearch,
-               memberRoleFilter == requestedRole {
-                members = reset ? page.members : members + page.members
-                memberNextCursor = page.nextCursor
-                memberTotal = page.total
-            }
+            guard sessionActive, selectedTeamID == team.id, memberRequestID == requestID,
+                  !Task.isCancelled else { return }
+            members = reset ? page.members : members + page.members
+            memberNextCursor = page.nextCursor
+            memberTotal = page.total
         } catch {
-            guard sessionActive else { return }
+            guard sessionActive, selectedTeamID == team.id, memberRequestID == requestID,
+                  !Task.isCancelled else { return }
             errorMessage = error.localizedDescription
         }
-        if memberRequestID == requestID { isLoadingMembers = false }
     }
 
     private func createTeam() {

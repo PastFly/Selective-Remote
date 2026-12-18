@@ -301,6 +301,9 @@ final class AppModel: NSObject, ObservableObject {
     @Published var pendingPersonalVaultEnrollmentEpoch: UUID?
     var personalVaultEnrollmentTask: Task<Void, Never>?
     var personalVaultEnrollmentAllowed = true
+    weak var mainWorkspaceWindow: NSWindow?
+    @Published var requestedTeamHostsRoute: SelectiveRemoteTeamHostsRoute?
+    @Published var cloudSignInPresentation: UUID?
 
     func cancelPersonalVaultEnrollment() {
         personalVaultEnrollmentTask?.cancel()
@@ -5044,7 +5047,7 @@ final class AppModel: NSObject, ObservableObject {
 
     func showMainWindow() {
         NSApp.activate(ignoringOtherApps: true)
-        let window = NSApp.windows.first(where: { $0.canBecomeMain && !($0 is NSPanel) })
+        let window = mainWorkspaceWindow ?? NSApp.windows.first(where: { $0.canBecomeMain && !($0 is NSPanel) })
         window?.makeKeyAndOrderFront(nil)
     }
 

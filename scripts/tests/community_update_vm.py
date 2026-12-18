@@ -46,6 +46,7 @@ CLOUD_ENDPOINT_KEY = "SelectiveRemote.cloud.endpoint.v1"
 CLOUD_DEVICE_KEY = "SelectiveRemote.cloud.device-id.v1"
 CLOUD_REVISION_KEY = "SelectiveRemote.cloud.personal-vault-sync-revision.v1"
 CLOUD_SENTINEL = "TEST-ONLY-UPDATED-PERSONAL-VAULT"
+CLOUD_REPLACEMENT_SENTINEL = "TEST-ONLY-AFTER-COMMUNITY-UPDATE"
 ROOT = Path(__file__).resolve().parents[2]
 REPORT_PATH = None
 OPERATOR_TIMEOUT = 300
@@ -227,7 +228,7 @@ class PersonalVaultFixture:
         self.data = json.loads(run("node", "--input-type=module", "-e", """
           import {createHash, randomUUID} from "node:crypto";
           import {pathToFileURL} from "node:url";
-          const [modulePath, recordID, title] = process.argv.slice(1);
+          const [modulePath, recordID, title, replacementTitle] = process.argv.slice(1);
           const {generateVaultKey, wrapVaultKey, encryptVaultPayload} = await import(pathToFileURL(modulePath));
           const vaultKey = await generateVaultKey();
           const wrappedKey = await wrapVaultKey(vaultKey, randomUUID() + randomUUID());
@@ -239,6 +240,10 @@ class PersonalVaultFixture:
           const updated = {...initial, records: [{
             id: recordID, type: "host", version: {[actor]: 1}, modifiedAt: updatedAt,
             data: {address, title, connectionType: "ssh"}
+          }]};
+          const updatedRecord = updated.records[0];
+          const replacement = {...updated, records: [{
+            ...updatedRecord, version: {[actor]: 2}, data: {...updatedRecord.data, title: replacementTitle}
           }]};
           async function frame(payload, revision) {
             const {baseRevision, ...wire} = await encryptVaultPayload({
@@ -252,13 +257,14 @@ class PersonalVaultFixture:
             documentHash: createHash("sha256").update(JSON.stringify(initial)).digest("base64")
           };
           process.stdout.write(JSON.stringify({
-            material, baseline: await frame(initial, 1), updated: await frame(updated, 2)
+            material, baseline: await frame(initial, 1), updated: await frame(updated, 2),
+            replacement: await frame(replacement, 3)
           }));
-        """, ROOT / "cloud/public/vault-crypto.js", self.record_id, CLOUD_SENTINEL,
+        """, ROOT / "cloud/public/vault-crypto.js", self.record_id, CLOUD_SENTINEL, CLOUD_REPLACEMENT_SENTINEL,
             capture_output=True, timeout=30).stdout)
         self.active = False
         self.current_revision = 1
-        self.reads = {1: 0, 2: 0}
+        self.reads = {1: 0, 2: 0, 3: 0}
         self.history_reads = 0
         self.unexpected_mutations = 0
 
@@ -284,6 +290,12 @@ class PersonalVaultFixture:
     def publish_update(self):
         with self.lock:
             self.current_revision = 2
+
+    def publish_replacement_update(self):
+        with self.lock:
+            if self.current_revision != 2:
+                raise RuntimeError("expected revision 2 before publishing the replacement Vault revision")
+            self.current_revision = 3
 
     def close(self):
         with self.lock:
@@ -312,27 +324,41 @@ class PersonalVaultFixture:
                 return 405, {}
             if path == "/v1/meta":
                 return 200, {"apiVersion": 1, "vaultSchemaVersion": 1, "registrationEnabled": False}
-            history = {
-                "/v1/vault/revisions/1": "baseline",
-                "/v1/vault/revisions/2": "updated",
-            }
-            if path != "/v1/vault" and path not in history:
+            current = path == "/v1/vault"
+            revision = self.current_revision if current else {
+                "/v1/vault/revisions/1": 1,
+                "/v1/vault/revisions/2": 2,
+                "/v1/vault/revisions/3": 3,
+            }.get(path)
+            if revision is None or revision > self.current_revision:
                 return 404, {}
             if not secrets.compare_digest(authorization or "", "Bearer " + self.token):
                 return 401, {}
-            if path in history:
+            if current:
+                self.reads[revision] += 1
+            else:
                 self.history_reads += 1
-                return 200, self.data[history[path]]
-            self.reads[self.current_revision] += 1
-            return 200, self.data[("baseline", "updated")[self.current_revision - 1]]
+            return 200, self.data[("baseline", "updated", "replacement")[revision - 1]]
 
-    def applied(self):
+    def applied(self, revision=2):
+        title = {2: CLOUD_SENTINEL, 3: CLOUD_REPLACEMENT_SENTINEL}[revision]
         values = preferences()
         profiles = json.loads(values.get(CURRENT_PROFILE_KEY, b"[]"))
-        return values.get(CLOUD_REVISION_KEY) == 2 and any(
-            profile.get("id", "").lower() == self.record_id and profile.get("friendlyName") == CLOUD_SENTINEL
+        return values.get(CLOUD_REVISION_KEY) == revision and any(
+            profile.get("id", "").lower() == self.record_id and profile.get("friendlyName") == title
             for profile in profiles
         )
+
+
+def verify_post_install_vault(cloud, same_replacement):
+    if not same_replacement() or not cloud.applied():
+        raise RuntimeError("the verified replacement did not retain the applied Vault revision")
+    # Revision 3 is unavailable until the previous process has exited and the replacement is verified.
+    cloud.publish_replacement_update()
+    wait_until(lambda: same_replacement() and cloud.authenticated_current_reads() > 0 and cloud.applied(3),
+               "the verified replacement did not authenticate and apply Vault revision 3", timeout=90, interval=0.25)
+    if cloud.evidence()["unexpected_cloud_mutations"] != 0:
+        raise RuntimeError("the replacement unexpectedly wrote to the synthetic Cloud")
 
 
 class FixtureHandler(SimpleHTTPRequestHandler):
@@ -733,7 +759,9 @@ def verify_channel(root, assets, served, baseline, candidates, previous_build, k
     candidate = candidates[channel]
     envelope = json.loads((assets / f"{channel}.json").read_text())
     manifest = json.loads(base64.b64decode(envelope["payload"], validate=True))
-    candidate_version = manifest["releaseVersion"]
+    candidate_version = manifest.get("releaseVersion")
+    if candidate_version is None:
+        candidate_version = manifest["version"]
     download_directory = parent / "downloads"
     downloaded_package = download_directory / candidate.name
     with mounted(baseline, parent / "baseline-mount") as app_on_image:
@@ -872,7 +900,7 @@ def verify_channel(root, assets, served, baseline, candidates, previous_build, k
             require_stock_gatekeeper()
         wait_until(lambda: install_work_entries(app) <= prior_work and not os.path.lexists(shortcut),
                    "the backup and recovery shortcut were not retired after the verified replacement opened its window")
-        running = replacement_processes(app) if operator_guest else {pid: app for pid in exact_processes(app)}
+        running = replacement_processes(app)
         if len(running) != 1 or previous_pid in running or (window_pid is not None and set(running) != {window_pid}):
             raise RuntimeError("the process with the verified replacement window is not the sole running application")
         pid, running_bundle = next(iter(running.items()))
@@ -882,15 +910,9 @@ def verify_channel(root, assets, served, baseline, candidates, previous_build, k
             raise RuntimeError("the installed candidate changed before startup confirmation")
         verify_bundle_identity(app, candidate_cdhash, manifest["build"])
         def same_replacement():
-            if operator_guest:
-                return replacement_processes(app) == running
-            return exact_processes(app) == set(running)
+            return replacement_processes(app) == running
 
-        reads = cloud.authenticated_current_reads()
-        wait_until(lambda: same_replacement() and cloud.authenticated_current_reads() > reads,
-                   "the replacement did not perform a fresh read of the synthetic Vault over TLS", timeout=35)
-        if not cloud.applied() or cloud.evidence()["unexpected_cloud_mutations"] != 0:
-            raise RuntimeError("the replacement did not preserve the synthetic Vault")
+        verify_post_install_vault(cloud, same_replacement)
         if installed_file_identity(app) != installed_identity or not same_replacement():
             raise RuntimeError("the verified replacement changed during its Vault check")
         verify_bundle_identity(app, candidate_cdhash, manifest["build"])
@@ -904,9 +926,12 @@ def verify_channel(root, assets, served, baseline, candidates, previous_build, k
              previous_pid_exited=True, quarantine_preserved=True, profiles_preserved=True,
              window_ready=True, previous_backup_retired=True, recovery_shortcut_retired=True,
              launch_location="app_translocation" if "AppTranslocation" in running_bundle.parts else "installed",
-             replacement_authenticated_read=True, operator_reported_macos_confirmation=operator_guest)
+             previous_build=previous_build, previous_pid=previous_pid, replacement_build=manifest["build"],
+             replacement_pid=pid, replacement_cdhash=candidate_cdhash, dmg_sha256=manifest["sha256"],
+             replacement_authenticated_read=True, replacement_vault_revision=3,
+             operator_reported_macos_confirmation=operator_guest)
     finally:
-        if operator_guest and verified_replacement:
+        if verified_replacement:
             pid, bundle = verified_replacement
             if pid in executable_processes(bundle / EXECUTABLE):
                 try:
