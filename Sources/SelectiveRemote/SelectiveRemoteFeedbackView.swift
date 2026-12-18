@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import SwiftUI
 
@@ -46,11 +47,17 @@ struct SelectiveRemoteFeedbackDraft {
             Field(id: "macos", label: "macOS", value: macOS)
         ]
         if let errorCode {
-            fields.append(Field(id: "actual", label: UpdateLocalization.text(ru: "Фактическое поведение",
-                                                                              en: "Actual Behavior"),
+            fields.append(Field(id: "diagnostic_code", label: UpdateLocalization.text(ru: "Код ошибки FreeRDP",
+                                                                                       en: "FreeRDP Error Code"),
                                 value: errorCode.rawValue))
         }
         return fields
+    }
+
+    var previewText: String? {
+        let visibleFields = fields
+        guard !visibleFields.isEmpty else { return nil }
+        return visibleFields.map { "\($0.label) · \($0.value)" }.joined(separator: "\n")
     }
 
     @discardableResult
@@ -78,6 +85,7 @@ struct SelectiveRemoteFeedbackView: View {
     @State private var reviewedDraft: SelectiveRemoteFeedbackDraft?
     @State private var confirming = false
     @State private var couldNotOpenBrowser = false
+    @State private var copyStatus: String?
 
     private var draft: SelectiveRemoteFeedbackDraft {
         let os = ProcessInfo.processInfo.operatingSystemVersion
@@ -90,6 +98,7 @@ struct SelectiveRemoteFeedbackView: View {
     }
 
     var body: some View {
+        let currentDraft = draft
         VStack(alignment: .leading, spacing: 14) {
             if kind == .bug {
                 Picker(UpdateLocalization.text(ru: "Код ошибки FreeRDP", en: "FreeRDP Error Code"),
@@ -103,7 +112,7 @@ struct SelectiveRemoteFeedbackView: View {
                 .pickerStyle(.menu)
                 GroupBox(UpdateLocalization.text(ru: "Поля формы GitHub", en: "GitHub Form Fields")) {
                     VStack(alignment: .leading, spacing: 8) {
-                        ForEach(draft.fields) { field in
+                        ForEach(currentDraft.fields) { field in
                             LabeledContent(field.label) {
                                 Text(field.value)
                                     .textSelection(.enabled)
@@ -111,6 +120,22 @@ struct SelectiveRemoteFeedbackView: View {
                         }
                     }
                     .padding(4)
+                }
+                if let preview = currentDraft.previewText {
+                    HStack(spacing: 10) {
+                        Button(UpdateLocalization.text(ru: "Скопировать данные", en: "Copy Details"),
+                               systemImage: "doc.on.doc") {
+                            let pasteboard = NSPasteboard.general
+                            pasteboard.clearContents()
+                            copyStatus = pasteboard.setString(preview, forType: .string)
+                                ? UpdateLocalization.text(ru: "Скопировано", en: "Copied")
+                                : UpdateLocalization.text(ru: "Не удалось скопировать", en: "Could Not Copy")
+                        }
+                        .accessibilityIdentifier("feedback.preview.copy")
+                        if let copyStatus {
+                            Text(copyStatus).foregroundStyle(.secondary)
+                        }
+                    }
                 }
             } else {
                 Text(UpdateLocalization.text(
@@ -131,7 +156,7 @@ struct SelectiveRemoteFeedbackView: View {
                 Button(UpdateLocalization.text(ru: "Отмена", en: "Cancel"), role: .cancel, action: onClose)
                     .keyboardShortcut(.cancelAction)
                 Button(UpdateLocalization.text(ru: "Открыть форму GitHub…", en: "Open GitHub Form…")) {
-                    reviewedDraft = draft
+                    reviewedDraft = currentDraft
                     confirming = true
                 }
                 .buttonStyle(.borderedProminent)
@@ -140,6 +165,7 @@ struct SelectiveRemoteFeedbackView: View {
         }
         .padding(20)
         .frame(minWidth: 480, minHeight: 260)
+        .onChange(of: errorCode) { _, _ in copyStatus = nil }
         .confirmationDialog(
             UpdateLocalization.text(ru: "Открыть форму в браузере?", en: "Open the Form in Your Browser?"),
             isPresented: $confirming,
@@ -162,11 +188,8 @@ struct SelectiveRemoteFeedbackView: View {
             }
             Button(UpdateLocalization.text(ru: "Отмена", en: "Cancel"), role: .cancel) {}
         } message: { reviewed in
-            Text(
-                reviewed.fields.isEmpty
-                    ? UpdateLocalization.text(ru: "Шаблон «Предложить функцию»", en: "Feature request template")
-                    : reviewed.fields.map { "\($0.label) · \($0.value)" }.joined(separator: "\n")
-            )
+            Text(reviewed.previewText ?? UpdateLocalization.text(ru: "Шаблон «Предложить функцию»",
+                                                                   en: "Feature request template"))
         }
         .alert(UpdateLocalization.text(ru: "Не удалось открыть браузер", en: "Could Not Open the Browser"),
                isPresented: $couldNotOpenBrowser) {
