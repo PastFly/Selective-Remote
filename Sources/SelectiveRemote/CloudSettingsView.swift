@@ -20,6 +20,7 @@ enum SelectiveRemoteCloudSessionTransition {
 struct CloudSettingsView: View {
     @ObservedObject var model: AppModel
     @ObservedObject private var syncPresentation = SyncPresentationStore.shared
+    @ObservedObject private var language = AppLanguageStore.shared
 
     @AppStorage("SelectiveRemote.cloud.endpoint.v1", store: NativeCloudWorkspace.current.defaults)
     private var endpoint = SelectiveRemoteCloudEndpoint.production
@@ -38,7 +39,6 @@ struct CloudSettingsView: View {
 
     @State private var phase = Phase.idle
     @State private var metadata: SelectiveRemoteCloudMetadata?
-    @State private var errorMessage: String?
     @State private var accountPhase = AccountPhase.signedOut
     @State private var accountUser: SelectiveRemoteCloudUser?
     @State private var accountSession: SelectiveRemoteCloudSessionBinding?
@@ -46,7 +46,7 @@ struct CloudSettingsView: View {
     @State private var signInPriorSessionLoss: SelectiveRemoteCloudSessionLoss?
     @State private var teams: [SelectiveRemoteCloudTeam] = []
     @State private var vaultsByTeam: [UUID: [SelectiveRemoteCloudSharedVault]] = [:]
-    @State private var accountErrorMessage: String?
+    @State private var accountIssue: CloudConnectionIssue?
     @State private var registrationErrorMessage: String?
     @State private var registeredEmail: String?
     @State private var inventoryErrorMessage: String?
@@ -137,15 +137,17 @@ struct CloudSettingsView: View {
                 )
                 .textFieldStyle(.roundedBorder)
                 .onSubmit { checkConnection() }
-                .disabled(localOwner != nil)
+                .disabled(localOwner != nil || phase == .checking)
 
-                HStack {
+                if case .failed = phase {
                     statusLabel
-                    Spacer()
-                    Button(UpdateLocalization.text(ru: "Проверить соединение", en: "Check Connection"), systemImage: "network") {
-                        checkConnection()
+                    connectionCheckButton
+                } else {
+                    HStack {
+                        statusLabel
+                        Spacer()
+                        connectionCheckButton
                     }
-                    .disabled(phase == .checking)
                 }
 
                 Text(UpdateLocalization.text(
@@ -201,7 +203,7 @@ struct CloudSettingsView: View {
                         ),
                         systemImage: "person.crop.circle.badge.checkmark"
                     ) {
-                        accountErrorMessage = nil
+                        accountIssue = nil
                         registrationErrorMessage = nil
                         registeredEmail = nil
                         accountSheetMode = .signIn
@@ -244,8 +246,9 @@ struct CloudSettingsView: View {
                     }
                 }
 
-                if let accountErrorMessage {
-                    Label(accountErrorMessage, systemImage: "exclamationmark.triangle.fill")
+                if let accountIssue {
+                    Label(accountIssue.message(english: language.selection.usesEnglish),
+                          systemImage: "exclamationmark.triangle.fill")
                         .foregroundStyle(.orange)
                         .font(.caption)
                         .fixedSize(horizontal: false, vertical: true)
@@ -487,7 +490,7 @@ struct CloudSettingsView: View {
             let priorSessionLost = accountPhase == .signingIn && signInPriorSessionLoss == loss
             if personalVaultEnrollmentPending { model.cancelPersonalVaultEnrollment() }
             resetAccountPresentation(endpoint: session.endpoint, preservingSignIn: priorSessionLost)
-            if !priorSessionLost { accountErrorMessage = SelectiveRemoteCloudError.authenticationRequired.localizedDescription }
+            if !priorSessionLost { accountIssue = .cloud(.authenticationRequired) }
         }
         .onReceive(NotificationCenter.default.publisher(for: .selectiveRemoteCloudTeamMembershipChanged)) { _ in
             refreshInventory()
@@ -495,9 +498,13 @@ struct CloudSettingsView: View {
         .onChange(of: accountUser?.id) { _, _ in
             SelectiveRemoteCloudSessionTransition.notify(.accountObserved)
         }
-        .onChange(of: endpoint) { _, _ in
-            if personalVaultEnrollmentPending,
-               (try? SelectiveRemoteCloudEndpoint.normalized(endpoint)) != accountSession?.endpoint {
+        .onChange(of: endpoint) { previous, current in
+            let url = try? SelectiveRemoteCloudEndpoint.normalized(current)
+            if url == nil || url != (try? SelectiveRemoteCloudEndpoint.normalized(previous)) {
+                metadata = nil
+                if phase != .checking { phase = .idle }
+            }
+            if personalVaultEnrollmentPending, url != accountSession?.endpoint {
                 model.cancelPersonalVaultEnrollment()
             }
         }
@@ -659,11 +666,24 @@ struct CloudSettingsView: View {
         case .available:
             Label(UpdateLocalization.text(ru: "Сервис доступен", en: "Service available"), systemImage: "checkmark.circle.fill")
                 .foregroundStyle(.green)
-        case .failed:
-            Label(errorMessage ?? UpdateLocalization.text(ru: "Недоступен", en: "Unavailable"), systemImage: "exclamationmark.triangle.fill")
+        case .failed(let issue):
+            Label(issue.message(english: language.selection.usesEnglish),
+                  systemImage: "exclamationmark.triangle.fill")
                 .foregroundStyle(.orange)
-                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("cloud.connection.error")
         }
+    }
+
+    private var connectionCheckButton: some View {
+        let title = if case .failed = phase {
+            UpdateLocalization.text(ru: "Повторить проверку", en: "Check Again")
+        } else {
+            UpdateLocalization.text(ru: "Проверить соединение", en: "Check Connection")
+        }
+        return Button(title, systemImage: "network", action: checkConnection)
+            .disabled(phase == .checking)
+            .accessibilityIdentifier("cloud.connection.check")
     }
 
     private func checkConnection() {
@@ -691,17 +711,27 @@ struct CloudSettingsView: View {
 
     @MainActor
     private func refreshCloudMetadata() async -> URL? {
+        guard phase != .checking else { return nil }
+        let enteredEndpoint = endpoint
         phase = .checking
-        errorMessage = nil
         do {
-            let url = try SelectiveRemoteCloudEndpoint.normalized(endpoint)
+            let url = try SelectiveRemoteCloudEndpoint.normalized(enteredEndpoint)
+            let result = try await client.metadata(endpoint: url)
+            guard endpoint == enteredEndpoint, !Task.isCancelled else {
+                phase = .idle
+                return nil
+            }
             endpoint = url.absoluteString
-            metadata = try await client.metadata(endpoint: url)
+            metadata = result
             phase = .available
             return url
         } catch {
-            errorMessage = error.localizedDescription
-            phase = .failed
+            if endpoint != enteredEndpoint || Task.isCancelled || error is CancellationError
+                || (error as? URLError)?.code == .cancelled {
+                phase = .idle
+            } else {
+                phase = .failed(CloudConnectionIssue(error))
+            }
             return nil
         }
     }
@@ -715,7 +745,7 @@ struct CloudSettingsView: View {
                     endpoint: url,
                     registrationEnabled: metadata?.registrationEnabled,
                     isSigningIn: accountPhase == .signingIn,
-                    errorMessage: accountErrorMessage,
+                    errorMessage: accountIssue?.message(english: language.selection.usesEnglish),
                     onCancel: closeAccountSheet,
                     onCreateAccount: {
                         registrationErrorMessage = nil
@@ -774,7 +804,7 @@ struct CloudSettingsView: View {
     private func closeAccountSheet() {
         guard !accountPhase.isBusy else { return }
         showsAccountSheet = false
-        accountErrorMessage = nil
+        accountIssue = nil
         registrationErrorMessage = nil
         registeredEmail = nil
     }
@@ -793,9 +823,11 @@ struct CloudSettingsView: View {
         resetAccountPresentation(endpoint: url, invalidateSyncPresentation: false)
         let generation = accountPresentationGeneration
         accountPhase = .restoring
+        var hadStoredSession = false
         do {
             try NativeCloudWorkspace.checkCloudEndpoint(url)
             let session = try await client.sessionBinding(endpoint: url)
+            hadStoredSession = true
             guard accountPresentationGeneration == generation else { return }
             let identity = try await client.currentAccount(endpoint: url, session: session) { accountID, deviceID in
                 try NativeCloudWorkspace.bindCloudIdentity(endpoint: url, accountID: accountID, deviceID: deviceID)
@@ -815,8 +847,9 @@ struct CloudSettingsView: View {
         } catch {
             guard accountPresentationGeneration == generation else { return }
             resetAccountPresentation(endpoint: url, invalidateSyncPresentation: false)
-            if error is CancellationError || error as? SelectiveRemoteCloudError == .authenticationRequired { return }
-            accountErrorMessage = error.localizedDescription
+            if error is CancellationError { return }
+            if !hadStoredSession, error as? SelectiveRemoteCloudError == .authenticationRequired { return }
+            accountIssue = CloudConnectionIssue(error)
         }
     }
 
@@ -829,7 +862,7 @@ struct CloudSettingsView: View {
         SelectiveRemoteCloudSessionTransition.notify(.signingIn)
         accountEndpoint = url.absoluteString
         accountPhase = .signingIn
-        accountErrorMessage = nil
+        accountIssue = nil
         inventoryErrorMessage = nil
         Task { @MainActor in
             defer {
@@ -924,22 +957,17 @@ struct CloudSettingsView: View {
                 }
             } catch {
                 guard accountPresentationGeneration == generation else { return }
-                let interrupted = UpdateLocalization.text(
-                    ru: "Вход не завершён: сеанс изменился. Повторите попытку.",
-                    en: "Sign-in did not complete because the session changed. Please try again."
-                )
+                let issue = error is CancellationError ? CloudConnectionIssue.signInInterrupted : CloudConnectionIssue(error)
                 if let session = accountSession, isCurrentPresentation(generation, session: session) {
-                    await recoverCancelledPresentation(generation, session: session,
-                                                       message: error is CancellationError ? interrupted : error.localizedDescription)
+                    await recoverCancelledPresentation(generation, session: session, issue: issue)
                     return
                 }
                 if error is CancellationError {
                     resetAccountPresentation(endpoint: url)
-                    accountErrorMessage = interrupted
-                    return
+                } else {
+                    accountPhase = .signedOut
                 }
-                accountPhase = .signedOut
-                accountErrorMessage = error.localizedDescription
+                accountIssue = issue
             }
         }
     }
@@ -1065,7 +1093,7 @@ struct CloudSettingsView: View {
                     self.accountUser = accountUser
                     accountPhase = .signedIn
                 }
-                accountErrorMessage = error.localizedDescription
+                accountIssue = CloudConnectionIssue(error)
             }
         }
     }
@@ -1114,7 +1142,7 @@ struct CloudSettingsView: View {
             }
             if (error as? SelectiveRemoteCloudError)?.isAuthenticationLoss == true {
                 resetAccountPresentation(endpoint: url)
-                accountErrorMessage = error.localizedDescription
+                accountIssue = CloudConnectionIssue(error)
                 return
             }
             personalVaultRevision = nil
@@ -1144,7 +1172,7 @@ struct CloudSettingsView: View {
             }
             if (error as? SelectiveRemoteCloudError)?.isAuthenticationLoss == true {
                 resetAccountPresentation(endpoint: url)
-                accountErrorMessage = error.localizedDescription
+                accountIssue = CloudConnectionIssue(error)
                 return
             }
             teams = []
@@ -1162,7 +1190,7 @@ struct CloudSettingsView: View {
         let url = session.endpoint
         let generation = accountPresentationGeneration
         accountPhase = .signingOut
-        accountErrorMessage = nil
+        accountIssue = nil
         Task { @MainActor in
             do {
                 try await client.logout(endpoint: url, session: session)
@@ -1183,7 +1211,7 @@ struct CloudSettingsView: View {
                     name: .selectiveRemoteTeamVaultSyncNow,
                     object: nil
                 )
-                accountErrorMessage = error.localizedDescription
+                accountIssue = CloudConnectionIssue(error)
             }
         }
     }
@@ -1231,7 +1259,7 @@ struct CloudSettingsView: View {
                 }
                 if (error as? SelectiveRemoteCloudError)?.isAuthenticationLoss == true {
                     resetAccountPresentation(endpoint: session.endpoint)
-                    accountErrorMessage = error.localizedDescription
+                    accountIssue = CloudConnectionIssue(error)
                     return
                 }
                 if showsPersonalVaultUnlock { personalVaultUnlockError = error.localizedDescription }
@@ -1322,7 +1350,7 @@ struct CloudSettingsView: View {
         personalVaultRecoveryPhrase = ""
         personalVaultRecoveryConfirmation = ""
         includePersonalVaultCredentials = false
-        accountErrorMessage = nil
+        accountIssue = nil
         inventoryErrorMessage = nil
         personalVaultLoadErrorMessage = nil
     }
@@ -1335,24 +1363,21 @@ struct CloudSettingsView: View {
 
     @MainActor
     private func recoverCancelledPresentation(_ generation: UUID, session: SelectiveRemoteCloudSessionBinding,
-                                              message: String? = nil) async {
+                                              issue: CloudConnectionIssue? = nil) async {
         guard isCurrentPresentation(generation, session: session) else { return }
         do {
             try await client.checkSessionAuthorization(session)
             guard isCurrentPresentation(generation, session: session) else { return }
             accountPhase = .signedIn
-            accountErrorMessage = message
+            accountIssue = issue
         } catch {
             guard isCurrentPresentation(generation, session: session) else { return }
             if error is CancellationError {
                 resetAccountPresentation(endpoint: session.endpoint)
-                accountErrorMessage = message
+                accountIssue = issue
             } else {
                 accountPhase = .signedIn
-                accountErrorMessage = UpdateLocalization.text(
-                    ru: "Не удалось проверить текущий сеанс Cloud. Повторите попытку.",
-                    en: "The current Cloud session could not be checked. Please try again."
-                )
+                accountIssue = .sessionCheckFailed
             }
         }
     }
@@ -2075,11 +2100,11 @@ struct CloudSettingsView: View {
         }
     }
 
-    private enum Phase {
+    private enum Phase: Equatable {
         case idle
         case checking
         case available
-        case failed
+        case failed(CloudConnectionIssue)
     }
 
     private enum AccountSheetMode {
