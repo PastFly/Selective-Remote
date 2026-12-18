@@ -38,6 +38,7 @@ struct SelectiveRemoteFeedbackDraft {
     let version: String
     let macOS: String
     let errorCode: SelectiveRemoteFeedbackErrorCode?
+    var ideaText = ""
 
     var fields: [Field] {
         guard kind == .bug else { return [] }
@@ -55,9 +56,10 @@ struct SelectiveRemoteFeedbackDraft {
     }
 
     var previewText: String? {
-        let visibleFields = fields
-        guard !visibleFields.isEmpty else { return nil }
-        return visibleFields.map { "\($0.label) · \($0.value)" }.joined(separator: "\n")
+        if kind == .idea {
+            return ideaText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : ideaText
+        }
+        return fields.map { "\($0.label) · \($0.value)" }.joined(separator: "\n")
     }
 
     @discardableResult
@@ -82,6 +84,7 @@ struct SelectiveRemoteFeedbackView: View {
 
     @Environment(\.openURL) private var openURL
     @State private var errorCode: SelectiveRemoteFeedbackErrorCode?
+    @State private var ideaText = ""
     @State private var reviewedDraft: SelectiveRemoteFeedbackDraft?
     @State private var confirming = false
     @State private var couldNotOpenBrowser = false
@@ -93,7 +96,8 @@ struct SelectiveRemoteFeedbackView: View {
             kind: kind,
             version: "\(AppBuildInfo.version) (\(AppBuildInfo.build))",
             macOS: "\(os.majorVersion).\(os.minorVersion).\(os.patchVersion)",
-            errorCode: errorCode
+            errorCode: errorCode,
+            ideaText: ideaText
         )
     }
 
@@ -126,34 +130,39 @@ struct SelectiveRemoteFeedbackView: View {
                     }
                     .padding(4)
                 }
-                if let preview = currentDraft.previewText {
-                    HStack(spacing: 10) {
-                        Button(UpdateLocalization.text(ru: "Скопировать данные", en: "Copy Details"),
-                               systemImage: "doc.on.doc") {
-                            let pasteboard = NSPasteboard.general
-                            pasteboard.clearContents()
-                            copyStatus = pasteboard.setString(preview, forType: .string)
-                                ? UpdateLocalization.text(ru: "Скопировано", en: "Copied")
-                                : UpdateLocalization.text(ru: "Не удалось скопировать", en: "Could Not Copy")
-                        }
-                        .accessibilityIdentifier("feedback.preview.copy")
-                        if let copyStatus {
-                            Text(copyStatus).foregroundStyle(.secondary)
-                        }
-                    }
-                }
-                Text(UpdateLocalization.text(
-                    ru: "Заполните и отправьте форму на GitHub.",
-                    en: "Complete and submit the form on GitHub."
-                ))
-                .foregroundStyle(.secondary)
             } else {
-                Text(UpdateLocalization.text(
-                    ru: "Откроется шаблон «Предложить функцию». Идею можно описать в форме GitHub.",
-                    en: "The feature request template will open. Describe your idea in the GitHub form."
-                ))
+                let label = UpdateLocalization.text(ru: "Текст идеи", en: "Idea Draft")
+                GroupBox(label) {
+                    TextEditor(text: $ideaText)
+                        .font(.body)
+                        .frame(minHeight: 90)
+                        .accessibilityLabel(label)
+                }
             }
 
+            HStack(spacing: 10) {
+                Button(UpdateLocalization.text(ru: "Скопировать данные", en: "Copy Details"),
+                       systemImage: "doc.on.doc") {
+                    guard let preview = currentDraft.previewText else { return }
+                    let pasteboard = NSPasteboard.general
+                    pasteboard.clearContents()
+                    copyStatus = pasteboard.setString(preview, forType: .string)
+                        ? UpdateLocalization.text(ru: "Скопировано", en: "Copied")
+                        : UpdateLocalization.text(ru: "Не удалось скопировать", en: "Could Not Copy")
+                }
+                .disabled(currentDraft.previewText == nil)
+                .accessibilityIdentifier("feedback.preview.copy")
+                if let copyStatus {
+                    Text(copyStatus).foregroundStyle(.secondary)
+                }
+            }
+
+            Text(kind == .bug
+                 ? UpdateLocalization.text(ru: "Заполните и отправьте форму на GitHub.",
+                                           en: "Complete and submit the form on GitHub.")
+                 : UpdateLocalization.text(ru: "Скопируйте текст и вставьте его в форму GitHub.",
+                                           en: "Copy your draft and paste it into the GitHub form."))
+                .foregroundStyle(.secondary)
             Spacer(minLength: 0)
             HStack {
                 Spacer()
@@ -169,7 +178,7 @@ struct SelectiveRemoteFeedbackView: View {
         }
         .padding(20)
         .frame(minWidth: 480, minHeight: 260)
-        .onChange(of: errorCode) { _, _ in copyStatus = nil }
+        .onChange(of: currentDraft.previewText) { _, _ in copyStatus = nil }
         .confirmationDialog(
             UpdateLocalization.text(ru: "Открыть форму в браузере?", en: "Open the Form in Your Browser?"),
             isPresented: $confirming,
@@ -192,8 +201,12 @@ struct SelectiveRemoteFeedbackView: View {
             }
             Button(UpdateLocalization.text(ru: "Отмена", en: "Cancel"), role: .cancel) {}
         } message: { reviewed in
-            Text(reviewed.previewText ?? UpdateLocalization.text(ru: "Шаблон «Предложить функцию»",
-                                                                   en: "Feature request template"))
+            if reviewed.kind == .idea {
+                Text(UpdateLocalization.text(ru: "Откроется шаблон идеи. Вставьте скопированный текст в форму.",
+                                              en: "The idea template will open. Paste your draft into the form."))
+            } else if let preview = reviewed.previewText {
+                Text(preview)
+            }
         }
         .alert(UpdateLocalization.text(ru: "Не удалось открыть браузер", en: "Could Not Open the Browser"),
                isPresented: $couldNotOpenBrowser) {

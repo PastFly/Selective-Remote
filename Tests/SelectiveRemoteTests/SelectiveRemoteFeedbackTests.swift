@@ -62,14 +62,17 @@ struct SelectiveRemoteFeedbackTests {
 
     @Test("Ideas open the existing feature form without diagnostic fields")
     func ideaDraft() throws {
-        let draft = SelectiveRemoteFeedbackDraft(kind: .idea, version: "0.32.16", macOS: "26.6.2",
-                                                errorCode: .dns)
+        var draft = SelectiveRemoteFeedbackDraft(kind: .idea, version: "0.32.16", macOS: "26.6.2",
+                                                errorCode: .dns, ideaText: " \n")
+        #expect(draft.previewText == nil)
+        let idea = "Keep the selected folder.\nPreserve selection on relaunch. "
+        draft.ideaText = idea
+        #expect(draft.previewText == idea)
         var opened: URL?
         #expect(draft.openForm(confirmed: true) { opened = $0 })
         let url = try #require(opened)
         let fields = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
         #expect(draft.fields.isEmpty)
-        #expect(draft.previewText == nil)
         #expect(fields == [.init(name: "template", value: "feature_request.yml")])
     }
 }
