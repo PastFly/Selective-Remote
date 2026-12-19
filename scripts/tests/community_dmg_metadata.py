@@ -4,6 +4,7 @@ import hashlib
 import json
 from pathlib import Path
 import plistlib
+import re
 import sys
 
 
@@ -11,12 +12,38 @@ BASELINE_VERSION = "0.32.16"
 BASELINE_BUILD = 183
 BASELINE_SHA256 = "5aef69f06169c772ee48d2f384fe1b62450d6a590accc74b732891191ca381ec"
 PREVIOUS_TEST_BUILD = 203
-TEST_VERSION = "0.32.17"
 TEST_BUILD = 205
 
 
+def packaging_identity(script):
+    values = re.findall(r'^(VERSION|BUILD_NUMBER)="([^"\n]+)"$', script, re.MULTILINE)
+    settings = dict(values)
+    if len(values) != 2 or len(settings) != 2:
+        raise ValueError("build_app.sh must declare VERSION and BUILD_NUMBER exactly once")
+
+    version = settings["VERSION"]
+    component = r"(0|[1-9][0-9]{0,18})"
+    maximum = (1 << 63) - 1
+    if (not re.fullmatch(rf"{component}\.{component}\.{component}", version)
+            or any(int(part) > maximum for part in version.split("."))):
+        raise ValueError("build_app.sh VERSION must contain three canonical numeric components")
+
+    build = settings["BUILD_NUMBER"]
+    if not re.fullmatch(r"[1-9][0-9]{0,18}", build) or int(build) > maximum:
+        raise ValueError("build_app.sh BUILD_NUMBER must be a canonical positive integer")
+    build = int(build)
+    if not max(BASELINE_BUILD, PREVIOUS_TEST_BUILD) < build < TEST_BUILD:
+        raise ValueError("Community build must exceed previous builds and precede the Test DMG build")
+    return version, build
+
+
+TEST_VERSION, COMMUNITY_BUILD = packaging_identity(
+    (Path(__file__).resolve().parents[1] / "build_app.sh").read_text(encoding="utf-8")
+)
+
+
 def require_new_build(build):
-    minimum = max(BASELINE_BUILD, PREVIOUS_TEST_BUILD)
+    minimum = COMMUNITY_BUILD
     if type(build) is not int or build <= minimum:
         raise ValueError(f"Test DMG build must be an integer greater than {minimum}")
 
