@@ -106,6 +106,17 @@ struct SelectiveRemoteFeedbackView: View {
         )
     }
 
+    // LaunchServices can deliver the browser result off the main actor.
+    nonisolated static func browserCompletion(
+        _ update: @escaping @MainActor (Bool) -> Void
+    ) -> @Sendable (Bool) -> Void {
+        { accepted in
+            Task { @MainActor in
+                update(accepted)
+            }
+        }
+    }
+
     var body: some View {
         let currentDraft = draft
         VStack(alignment: .leading, spacing: 14) {
@@ -199,15 +210,13 @@ struct SelectiveRemoteFeedbackView: View {
         ) { reviewed in
             Button(UpdateLocalization.text(ru: "Открыть в браузере", en: "Open in Browser")) {
                 let prepared = reviewed.openForm(confirmed: true) { url in
-                    openURL(url) { accepted in
-                        Task { @MainActor in
-                            if accepted {
-                                onClose()
-                            } else {
-                                couldNotOpenBrowser = true
-                            }
+                    openURL(url, completion: Self.browserCompletion { accepted in
+                        if accepted {
+                            onClose()
+                        } else {
+                            couldNotOpenBrowser = true
                         }
-                    }
+                    })
                 }
                 if !prepared { couldNotOpenBrowser = true }
             }

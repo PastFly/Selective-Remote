@@ -1,4 +1,5 @@
 import AppKit
+import Dispatch
 import Foundation
 import Testing
 @testable import SelectiveRemote
@@ -75,6 +76,24 @@ struct SelectiveRemoteFeedbackTests {
         let fields = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
         #expect(draft.fields.isEmpty)
         #expect(fields == [.init(name: "template", value: "feature_request.yml")])
+    }
+
+    @Test("Browser completion returns from a background queue to the main actor",
+          .timeLimit(.minutes(1)), arguments: [true, false])
+    @MainActor
+    func browserCompletionFromBackground(accepted: Bool) async {
+        let received: Bool = await withCheckedContinuation { continuation in
+            let completion = SelectiveRemoteFeedbackView.browserCompletion { result in
+                MainActor.preconditionIsolated()
+                continuation.resume(returning: result)
+            }
+
+            DispatchQueue.global().async {
+                #expect(!Thread.isMainThread)
+                completion(accepted)
+            }
+        }
+        #expect(received == accepted)
     }
 
     @Test("Reopening the idea window preserves an unsent multiline draft")
