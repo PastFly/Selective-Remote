@@ -4,17 +4,28 @@ import Testing
 
 private func releaseAssignment(
     _ key: String,
-    in script: String
+    in source: String,
+    quoted: Bool = false
 ) -> String? {
-    let prefix = key + "=\""
-    return script
+    let matches = source
         .split(separator: "\n")
-        .map(String.init)
-        .first(where: { $0.hasPrefix(prefix) && $0.hasSuffix("\"") })
-        .map { String($0.dropFirst(prefix.count).dropLast()) }
+        .compactMap { line -> String? in
+            let parts = line.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+            guard parts.count == 2, parts[0].trimmingCharacters(in: .whitespaces) == key else { return nil }
+            return parts[1].trimmingCharacters(in: .whitespaces)
+        }
+    guard matches.count == 1, let value = matches.first else { return nil }
+    if !quoted { return value }
+    guard value.count >= 2, value.first == "\"", value.last == "\"" else { return nil }
+    return String(value.dropFirst().dropLast())
 }
 
-@Test("Release metadata stays synchronized")
+private func canonicalReleaseNumber(_ value: String?) -> Int? {
+    guard let value, let number = Int(value), number >= 0, String(number) == value else { return nil }
+    return number
+}
+
+@Test("Community packaging and RU/EN changelogs stay synchronized")
 func releaseMetadataStaysSynchronized() throws {
     let root = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent()
@@ -25,32 +36,22 @@ func releaseMetadataStaysSynchronized() throws {
         contentsOf: root.appendingPathComponent("scripts/build_app.sh"),
         encoding: .utf8
     )
-    let manifestData = try Data(
-        contentsOf: root.appendingPathComponent("Resources/updates.candidate.json")
+    let testDMGMetadata = try String(
+        contentsOf: root.appendingPathComponent("scripts/tests/community_dmg_metadata.py"),
+        encoding: .utf8
     )
-    let manifest = try JSONSerialization.jsonObject(with: manifestData) as? [String: Any]
 
-    let version = try #require(releaseAssignment("VERSION", in: buildScript))
-    let build = try #require(releaseAssignment("BUILD_NUMBER", in: buildScript))
-    let manifestVersion = try #require(manifest?["version"] as? String)
-    let manifestBuild = try #require(manifest?["build"] as? Int)
-    let downloadURL = try #require(manifest?["downloadURL"] as? String)
-    let releaseNotesURL = try #require(manifest?["releaseNotesURL"] as? String)
+    let version = try #require(releaseAssignment("VERSION", in: buildScript, quoted: true))
+    let components = version.components(separatedBy: ".")
+    #expect(components.count == 3)
+    #expect(components.allSatisfy { canonicalReleaseNumber($0) != nil })
 
-    #expect(version == "0.32.15")
-    #expect(build == "178")
-    #expect(manifestVersion == version)
-    #expect(manifest?["releaseVersion"] as? String == version)
-    #expect(manifestBuild == Int(build))
-    #expect(
-        downloadURL
-            == "https://github.com/PastFly/Selective-Remote/releases/download/"
-                + "v\(version)/SelectiveRemote-\(version)-arm64.dmg"
-    )
-    #expect(
-        releaseNotesURL
-            == "https://github.com/PastFly/Selective-Remote/releases/tag/v\(version)"
-    )
+    let build = try #require(canonicalReleaseNumber(releaseAssignment("BUILD_NUMBER", in: buildScript, quoted: true)))
+    let baseline = try #require(canonicalReleaseNumber(releaseAssignment("BASELINE_BUILD", in: testDMGMetadata)))
+    let previousTest = try #require(canonicalReleaseNumber(releaseAssignment("PREVIOUS_TEST_BUILD", in: testDMGMetadata)))
+    let testBuild = try #require(canonicalReleaseNumber(releaseAssignment("TEST_BUILD", in: testDMGMetadata)))
+    #expect(build > max(baseline, previousTest))
+    #expect(testBuild > build)
 
     let changelog = try String(
         contentsOf: root.appendingPathComponent("CHANGELOG.md"),

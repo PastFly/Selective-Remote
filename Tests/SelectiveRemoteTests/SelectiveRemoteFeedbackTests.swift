@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Testing
 @testable import SelectiveRemote
@@ -74,5 +75,41 @@ struct SelectiveRemoteFeedbackTests {
         let fields = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
         #expect(draft.fields.isEmpty)
         #expect(fields == [.init(name: "template", value: "feature_request.yml")])
+    }
+
+    @Test("Reopening the idea window preserves an unsent multiline draft")
+    @MainActor
+    func reopeningIdeaWindow() async throws {
+        let application = NSApplication.shared
+        let delegate = SelectiveRemoteApplicationDelegate()
+        delegate.showFeedbackWindow(.idea)
+        let window = try #require(application.windows.first { $0.title == SelectiveRemoteFeedbackKind.idea.title })
+        defer { window.close() }
+
+        let idea = "Keep the selected folder.\nPreserve selection after a test refresh. "
+        let editor = try ideaEditor(in: window)
+        editor.insertText(idea, replacementRange: NSRange(location: 0, length: 0))
+        #expect(editor.string == idea)
+        await Task.yield()
+
+        window.close()
+        delegate.showFeedbackWindow(.idea)
+        let reopenedEditor = try ideaEditor(in: window)
+        #expect(reopenedEditor.string == idea)
+    }
+
+    @MainActor
+    private func ideaEditor(in window: NSWindow) throws -> NSTextView {
+        let root = try #require(window.contentView)
+        root.layoutSubtreeIfNeeded()
+        return try #require(editableTextView(in: root))
+    }
+
+    @MainActor
+    private func editableTextView(in view: NSView) -> NSTextView? {
+        if let editor = view as? NSTextView, editor.isEditable {
+            return editor
+        }
+        return view.subviews.lazy.compactMap { editableTextView(in: $0) }.first
     }
 }

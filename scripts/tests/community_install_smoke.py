@@ -23,8 +23,8 @@ from community_dmg_metadata import (
     BASELINE_BUILD,
     BASELINE_SHA256,
     BASELINE_VERSION,
-    TEST_BUILD,
     TEST_VERSION,
+    candidate_build,
     verify_bundle,
     verify_candidate_bundle,
     verify_receipt,
@@ -115,7 +115,11 @@ def main():
         raise ValueError("Unknown installation scenario")
     (candidate,) = Path(folder).resolve().glob("*.dmg")
     commit = run("git", "rev-parse", "HEAD", capture_output=True, text=True).stdout.strip()
-    candidate_sha = verify_receipt(candidate, commit)
+    requested_commit = os.environ.get("SR_COMMUNITY_RELEASE_SHA")
+    if requested_commit and requested_commit != commit:
+        raise ValueError("Requested Community candidate SHA does not match the installation runner")
+    release_candidate = bool(requested_commit)
+    candidate_sha = verify_receipt(candidate, commit, release_candidate=release_candidate)
     run("/usr/bin/hdiutil", "verify", candidate, capture_output=True)
     if subprocess.run(["/usr/bin/defaults", "read", BUNDLE_ID], capture_output=True).returncode == 0:
         raise RuntimeError("The runner already has Selective Remote preferences")
@@ -124,7 +128,7 @@ def main():
         root = Path(work)
         app = root / "Selective Remote.app"
         with mounted(candidate, root / "candidate") as source:
-            verify_candidate_bundle(source)
+            verify_candidate_bundle(source, release_candidate=release_candidate)
             probe = build_window_probe(root)
             profile = None
             if scenario == "upgrade":
@@ -148,7 +152,8 @@ def main():
                 app.rename(root / "Previous Selective Remote.app")
             install(source, app)
             launch(app, probe, profile)
-        print(json.dumps({"scenario": scenario, "version": TEST_VERSION, "build": TEST_BUILD,
+        print(json.dumps({"scenario": scenario, "version": TEST_VERSION,
+                          "build": candidate_build(release_candidate),
                           "source_commit": commit, "dmg_sha256": candidate_sha,
                           "baseline_build": BASELINE_BUILD if profile else None,
                           "retained_profile": profile is not None}), flush=True)

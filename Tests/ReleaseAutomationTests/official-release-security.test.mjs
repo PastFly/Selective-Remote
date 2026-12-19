@@ -59,6 +59,18 @@ test("accepts a complete exact official-release preflight", () => {
   });
 });
 
+test("official preflight rejects a mismatched candidate identity or release path", () => {
+  for (const override of [{ manifestVersion: "0.32.1" }, { manifestBuild: 164 }]) {
+    assert.throws(() => validateOfficialReleasePreflight(withInput(override)), /version\/build/u);
+  }
+  assert.throws(() => validateOfficialReleasePreflight(withInput({
+    manifestDownloadURL: completeInput.manifestDownloadURL.replace("arm64.dmg", "x86_64.dmg"),
+  })), /download URL/u);
+  assert.throws(() => validateOfficialReleasePreflight(withInput({
+    manifestReleaseNotesURL: completeInput.manifestReleaseNotesURL.replace("v0.32.0", "v0.32.1"),
+  })), /release-notes URL/u);
+});
+
 test("beta has an exact tag and asset but retains the numeric bundle version", () => {
   const releaseVersion = "0.32.0-beta.1";
   const tag = `v${releaseVersion}`;
@@ -124,7 +136,6 @@ test("official preflight reads the tagged candidate while public feed remains 0.
       releaseNotesURL: completeInput.manifestReleaseNotesURL,
     };
     await writeFile(join(root, "Resources/updates.json"), JSON.stringify(publicFeed));
-    await writeFile(join(root, "Resources/updates.candidate.json"), JSON.stringify(candidate));
     const env = {
       TAG: completeInput.tag,
       TAG_COMMIT: completeInput.tagCommit,
@@ -138,9 +149,10 @@ test("official preflight reads the tagged candidate while public feed remains 0.
       API_KEY_ID: completeInput.credentials.apiKeyID,
       API_ISSUER_ID: completeInput.credentials.apiIssuerID,
     };
-    const result = await runOfficialReleasePreflight(
-      pathToFileURL(root + "/"), env,
-    );
+    const rootURL = pathToFileURL(root + "/");
+    await assert.rejects(runOfficialReleasePreflight(rootURL, env), /updates\.candidate\.json/u);
+    await writeFile(join(root, "Resources/updates.candidate.json"), JSON.stringify(candidate));
+    const result = await runOfficialReleasePreflight(rootURL, env);
     assert.equal(result.version, "0.32.0");
     assert.equal(result.build, 163);
 

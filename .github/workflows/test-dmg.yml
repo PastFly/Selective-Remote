@@ -4,6 +4,15 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      candidate_sha:
+        description: Exact source SHA for an unpublished Community release candidate
+        type: string
+        required: false
+      artifact_recipient:
+        description: Public RSA X.509 recipient certificate for the candidate archive
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -25,6 +34,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v6
+        with:
+          persist-credentials: false
 
       - name: Select Swift 6 toolchain
         run: |
@@ -41,12 +52,50 @@ jobs:
         run: python3 -m unittest discover -s scripts/tests -p 'test_community_dmg_metadata.py'
 
       - name: Build ad-hoc signed DMG
+        if: ${{ !inputs.candidate_sha }}
         run: ./scripts/build_app.sh
+
+      - name: Build unpublished Community release candidate
+        if: ${{ inputs.candidate_sha }}
+        env:
+          SR_COMMUNITY_RELEASE_SHA: ${{ inputs.candidate_sha }}
+          SR_COMMUNITY_ARTIFACT_RECIPIENT: ${{ inputs.artifact_recipient }}
+        run: python3 scripts/tests/community_release_candidate.py build
+
+      - name: Encrypt Community candidate for operator acceptance
+        if: ${{ inputs.candidate_sha }}
+        env:
+          SR_COMMUNITY_RELEASE_SHA: ${{ inputs.candidate_sha }}
+          SR_COMMUNITY_ARTIFACT_RECIPIENT: ${{ inputs.artifact_recipient }}
+        run: python3 scripts/tests/community_release_candidate.py seal
+
+      - name: Retain sealed Community candidate
+        if: ${{ inputs.candidate_sha }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: SelectiveRemote-community-candidate-${{ github.run_id }}-arm64
+          path: |
+            dist/candidate.cms
+            dist/*.dmg.json
+          if-no-files-found: error
+          retention-days: 7
 
       - name: Test packaged managed Jump Host transport
         run: python3 Tests/SSHPasswordE2E/run_managed_transport.py "dist/Selective Remote.app/Contents/Helpers/SelectiveRemoteSSHProxy"
 
+      - name: Smoke-test clean launch and replacement of the Community candidate
+        if: ${{ inputs.candidate_sha }}
+        env:
+          SR_COMMUNITY_RELEASE_SHA: ${{ inputs.candidate_sha }}
+        run: |
+          python3 scripts/tests/community_install_smoke.py dist clean
+          if /usr/bin/defaults read local.selectiveremote >/dev/null 2>&1; then
+            /usr/bin/defaults delete local.selectiveremote
+          fi
+          python3 scripts/tests/community_install_smoke.py dist upgrade
+
       - name: Upload test DMG
+        if: ${{ !inputs.candidate_sha }}
         uses: actions/upload-artifact@v4
         with:
           name: SelectiveRemote-test-${{ github.event.pull_request.number || github.run_number }}-arm64
@@ -59,6 +108,7 @@ jobs:
 
   install:
     name: Test DMG install (${{ matrix.scenario }})
+    if: ${{ !inputs.candidate_sha }}
     needs: build
     runs-on: macos-15
     timeout-minutes: 12

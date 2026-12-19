@@ -7,10 +7,12 @@ import unittest
 
 from community_dmg_metadata import (
     BASELINE_BUILD,
+    COMMUNITY_BUILD,
     PREVIOUS_TEST_BUILD,
     TEST_BUILD,
     TEST_VERSION,
     expected_receipt,
+    packaging_identity,
     require_new_build,
     verify_candidate_bundle,
     verify_receipt,
@@ -35,9 +37,21 @@ class CommunityDMGMetadataTests(unittest.TestCase):
     def test_candidate_must_advance_the_public_and_previous_qa_builds(self):
         require_new_build(TEST_BUILD)
         for build in (BASELINE_BUILD - 1, BASELINE_BUILD, PREVIOUS_TEST_BUILD - 1,
-                      PREVIOUS_TEST_BUILD, str(TEST_BUILD)):
+                      PREVIOUS_TEST_BUILD, COMMUNITY_BUILD, str(TEST_BUILD)):
             with self.subTest(build=build), self.assertRaisesRegex(ValueError, "greater than"):
                 require_new_build(build)
+
+    def test_community_identity_rejects_invalid_version_or_conflicting_build(self):
+        self.assertEqual(
+            packaging_identity(f'VERSION="{TEST_VERSION}"\nBUILD_NUMBER="{COMMUNITY_BUILD}"\n'),
+            (TEST_VERSION, COMMUNITY_BUILD),
+        )
+        for version in ("0.32", "0.032.17", f"{TEST_VERSION}-beta.1", "0.32.9223372036854775808"):
+            with self.subTest(version=version), self.assertRaisesRegex(ValueError, "VERSION"):
+                packaging_identity(f'VERSION="{version}"\nBUILD_NUMBER="{COMMUNITY_BUILD}"\n')
+        for build in (PREVIOUS_TEST_BUILD, TEST_BUILD, TEST_BUILD + 1):
+            with self.subTest(build=build), self.assertRaisesRegex(ValueError, "precede the Test DMG"):
+                packaging_identity(f'VERSION="{TEST_VERSION}"\nBUILD_NUMBER="{build}"\n')
 
     def test_both_bundles_must_match_packaging_settings(self):
         self.write_plist(self.app)
@@ -78,6 +92,27 @@ class CommunityDMGMetadataTests(unittest.TestCase):
         package.write_bytes(data + b" tampered")
         with self.assertRaisesRegex(ValueError, "Checksum"):
             verify_receipt(package, commit)
+
+    def test_community_release_candidate_keeps_its_own_identity(self):
+        package = self.root / f"SelectiveRemote-{TEST_VERSION}-arm64.dmg"
+        data = b"synthetic Community release candidate"
+        package.write_bytes(data)
+        digest = hashlib.sha256(data).hexdigest()
+        package.with_suffix(".dmg.sha256").write_text(f"{digest}  {package.name}\n", encoding="utf-8")
+        commit = "a" * 40
+        receipt = expected_receipt(package, commit, release_candidate=True)
+        self.assertEqual(receipt["build"], COMMUNITY_BUILD)
+        package.with_suffix(".dmg.json").write_text(json.dumps(receipt), encoding="utf-8")
+        self.assertEqual(verify_receipt(package, commit, release_candidate=True), digest)
+        with self.assertRaisesRegex(ValueError, "filename"):
+            verify_receipt(package, commit)
+
+        self.write_plist(self.app, CFBundleVersion=str(COMMUNITY_BUILD))
+        self.write_plist(self.session, CFBundleVersion=str(COMMUNITY_BUILD))
+        verify_candidate_bundle(self.app, release_candidate=True)
+        self.write_plist(self.session)
+        with self.assertRaisesRegex(ValueError, "CFBundleVersion"):
+            verify_candidate_bundle(self.app, release_candidate=True)
 
 
 if __name__ == "__main__":
