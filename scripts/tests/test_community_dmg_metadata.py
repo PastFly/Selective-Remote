@@ -93,6 +93,27 @@ class CommunityDMGMetadataTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Checksum"):
             verify_receipt(package, commit)
 
+    def test_community_release_candidate_keeps_its_own_identity(self):
+        package = self.root / f"SelectiveRemote-{TEST_VERSION}-arm64.dmg"
+        data = b"synthetic Community release candidate"
+        package.write_bytes(data)
+        digest = hashlib.sha256(data).hexdigest()
+        package.with_suffix(".dmg.sha256").write_text(f"{digest}  {package.name}\n", encoding="utf-8")
+        commit = "a" * 40
+        receipt = expected_receipt(package, commit, release_candidate=True)
+        self.assertEqual(receipt["build"], COMMUNITY_BUILD)
+        package.with_suffix(".dmg.json").write_text(json.dumps(receipt), encoding="utf-8")
+        self.assertEqual(verify_receipt(package, commit, release_candidate=True), digest)
+        with self.assertRaisesRegex(ValueError, "filename"):
+            verify_receipt(package, commit)
+
+        self.write_plist(self.app, CFBundleVersion=str(COMMUNITY_BUILD))
+        self.write_plist(self.session, CFBundleVersion=str(COMMUNITY_BUILD))
+        verify_candidate_bundle(self.app, release_candidate=True)
+        self.write_plist(self.session)
+        with self.assertRaisesRegex(ValueError, "CFBundleVersion"):
+            verify_candidate_bundle(self.app, release_candidate=True)
+
 
 if __name__ == "__main__":
     unittest.main()

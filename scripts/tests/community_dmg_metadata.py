@@ -11,8 +11,8 @@ import sys
 BASELINE_VERSION = "0.32.16"
 BASELINE_BUILD = 183
 BASELINE_SHA256 = "5aef69f06169c772ee48d2f384fe1b62450d6a590accc74b732891191ca381ec"
-PREVIOUS_TEST_BUILD = 203
-TEST_BUILD = 205
+PREVIOUS_TEST_BUILD = 205
+TEST_BUILD = 207
 
 
 def packaging_identity(script):
@@ -58,29 +58,39 @@ def verify_bundle(app, version, build):
         raise ValueError(f"{app.name} release version does not match expected {version}")
 
 
-def verify_candidate_bundle(app):
+def candidate_build(release_candidate):
+    if release_candidate:
+        return COMMUNITY_BUILD
     require_new_build(TEST_BUILD)
-    verify_bundle(app, TEST_VERSION, TEST_BUILD)
-    verify_bundle(app / "Contents/Helpers/Selective Remote Session.app", TEST_VERSION, TEST_BUILD)
+    return TEST_BUILD
 
 
-def expected_receipt(package, commit):
-    require_new_build(TEST_BUILD)
+def verify_candidate_bundle(app, *, release_candidate=False):
+    build = candidate_build(release_candidate)
+    verify_bundle(app, TEST_VERSION, build)
+    verify_bundle(app / "Contents/Helpers/Selective Remote Session.app", TEST_VERSION, build)
+
+
+def expected_receipt(package, commit, *, release_candidate=False):
+    build = candidate_build(release_candidate)
+    suffix = "" if release_candidate else f"-{build}-test"
+    if package.name != f"SelectiveRemote-{TEST_VERSION}{suffix}-arm64.dmg":
+        raise ValueError("DMG filename does not match the expected packaging mode")
     digest = hashlib.sha256(package.read_bytes()).hexdigest()
     checksum = package.with_suffix(".dmg.sha256").read_text(encoding="utf-8").splitlines()
     if checksum != [f"{digest}  {package.name}"]:
         raise ValueError("Checksum does not match the Test DMG bytes and filename")
     return {
         "version": TEST_VERSION,
-        "build": TEST_BUILD,
+        "build": build,
         "commit": commit,
         "file": package.name,
         "sha256": digest,
     }
 
 
-def verify_receipt(package, commit):
-    expected = expected_receipt(package, commit)
+def verify_receipt(package, commit, *, release_candidate=False):
+    expected = expected_receipt(package, commit, release_candidate=release_candidate)
     receipt = json.loads(package.with_suffix(".dmg.json").read_text(encoding="utf-8"))
     if receipt != expected or type(receipt["build"]) is not int:
         raise ValueError("Test DMG receipt does not match the expected version, build, source, or image")
