@@ -667,6 +667,37 @@ def verify_pending_handoff(app, entries, previous_cdhash, previous_build, previo
             raise RuntimeError("the pending state did not preserve an idle storage handoff")
 
 
+@contextmanager
+def observe_startup_backup(app, prior_work):
+    """Watch for the original bundle still in recovery when the Started receipt appears."""
+    previous_identity = installed_file_identity(app)
+    observed = set()
+    stop = threading.Event()
+
+    def watch():
+        while not stop.is_set():
+            for work in install_work_entries(app) - prior_work:
+                try:
+                    marker = (work / "Started").lstat()
+                    if (stat.S_ISREG(marker.st_mode) and marker.st_uid == os.getuid()
+                            and stat.S_IMODE(marker.st_mode) == 0o600 and marker.st_nlink == 1
+                            and installed_file_identity(work / "Previous.app") == previous_identity):
+                        observed.add(installed_file_identity(app))
+                        return
+                except (OSError, RuntimeError):
+                    # The installer can publish or retire the transaction between observations.
+                    continue
+            stop.wait(0.025)
+
+    watcher = threading.Thread(target=watch, daemon=True)
+    watcher.start()
+    try:
+        yield observed
+    finally:
+        stop.set()
+        watcher.join()
+
+
 def press_install(gui, fixture_arguments):
     result = subprocess.run(
         [gui / "run.sh", "test", *fixture_arguments],
@@ -789,8 +820,9 @@ def verify_channel(root, assets, served, baseline, candidates, previous_build, k
 
         enable_updates(download_directory, channel)
         language, theme = ("russian", "dark") if channel == "stable" else ("english", "light")
-        for key, value in (("SelectiveRemote.applicationLanguage.v1", language),
-                           ("SelectiveRemote.appearance.theme.v1", theme)):
+        settings = {"SelectiveRemote.applicationLanguage.v1": language,
+                    "SelectiveRemote.appearance.theme.v1": theme}
+        for key, value in settings.items():
             run("/usr/bin/defaults", "write", BUNDLE_ID, key, "-string", value)
         gui = parent / "gui"
         fixture_arguments = [app, candidate, str(previous_build), str(manifest["build"]), candidate_version, language]
@@ -864,7 +896,8 @@ def verify_channel(root, assets, served, baseline, candidates, previous_build, k
             if operator_guest:
                 outcome, window_pid = operator_install(app, previous_pid, manifest["build"])
             else:
-                outcome, window_pid = press_install(gui, fixture_arguments)
+                with observe_startup_backup(app, prior_work) as startup_with_backup:
+                    outcome, window_pid = press_install(gui, fixture_arguments)
         except RuntimeError:
             emit_install_observation(app, downloaded_package, previous_pid, previous_build, manifest["build"])
             raise
@@ -878,6 +911,7 @@ def verify_channel(root, assets, served, baseline, candidates, previous_build, k
         if not process_exited(previous_pid):
             raise RuntimeError("the previous application still runs")
         installed_identity = installed_file_identity(app)
+        backup_observed_at_startup = not operator_guest and installed_identity in startup_with_backup
         verify_bundle_identity(app, candidate_cdhash, manifest["build"])
         run("/usr/bin/xattr", "-p", "com.apple.quarantine", app, capture_output=True)
         if mounted_update_images(downloaded_package):
@@ -917,9 +951,20 @@ def verify_channel(root, assets, served, baseline, candidates, previous_build, k
             raise RuntimeError("the verified replacement changed during its Vault check")
         verify_bundle_identity(app, candidate_cdhash, manifest["build"])
         verify_bundle_identity(running_bundle, candidate_cdhash, manifest["build"])
+        if install_work_entries(app) != prior_work or os.path.lexists(shortcut) or not process_exited(previous_pid):
+            raise RuntimeError("the replacement did not leave a clean installation")
         if (not downloaded_package.is_file() or hashlib.sha256(downloaded_package.read_bytes()).hexdigest()
                 != manifest["sha256"]):
             raise RuntimeError("the verified Community image changed during replacement startup")
+        updated_preferences = preferences()
+        updated_profiles = json.loads(updated_preferences[CURRENT_PROFILE_KEY])
+        # Only the synthetic Vault host is expected to change when r3 is applied.
+        unchanged_profiles = [p for p in current_profiles if p.get("id", "").lower() != cloud.record_id]
+        if (not all(profile in updated_profiles for profile in unchanged_profiles)
+                or any(updated_preferences.get(key) != value for key, value in settings.items())):
+            raise RuntimeError("the replacement did not preserve fixture profiles and settings")
+        with baseline.open("rb") as image:
+            baseline_sha256 = hashlib.file_digest(image, "sha256").hexdigest()
         preserve_for_vm_teardown = False
         emit(event="community_install", channel=channel, outcome="verified_replacement_relaunched",
              version=candidate_version, language=language, configured_theme=theme,
@@ -928,7 +973,11 @@ def verify_channel(root, assets, served, baseline, candidates, previous_build, k
              launch_location="app_translocation" if "AppTranslocation" in running_bundle.parts else "installed",
              previous_build=previous_build, previous_pid=previous_pid, replacement_build=manifest["build"],
              replacement_pid=pid, replacement_cdhash=candidate_cdhash, dmg_sha256=manifest["sha256"],
+             baseline_dmg_sha256=baseline_sha256,
              replacement_authenticated_read=True, replacement_vault_revision=3,
+             vault_r3_published_after_replacement=True, settings_preserved=True,
+             automatic_launch=not operator_guest and outcome == "relaunched" and window_pid == pid,
+             backup_observed_at_startup=backup_observed_at_startup,
              operator_reported_macos_confirmation=operator_guest)
     finally:
         if verified_replacement:
@@ -1046,6 +1095,7 @@ def main():
                     baseline, old_build, candidates = build_packages(root, assets, origin, key, public_key)
                 verify_channel(root, assets, served, baseline, candidates, old_build, keychain, origin, cloud,
                                args.channel, download_hold=download_hold, operator_guest=args.operator_guest)
+    emit(event="runner_completed", channel=args.channel)
 
 
 def public_error(error):

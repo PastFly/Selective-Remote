@@ -5,7 +5,8 @@ on:
     paths:
       - '.github/workflows/community-update-vm.yml'
       - 'scripts/tests/community_update_vm.py'
-      - 'scripts/tests/test_community_update_vault.py'
+      - 'scripts/tests/test_community_update_*.py'
+      - 'scripts/tests/verify_community_update_report.py'
       - 'scripts/tests/community-update-ui/**'
       - 'scripts/build_app.sh'
       - 'scripts/sign_community_update.mjs'
@@ -43,12 +44,16 @@ jobs:
         run: |
           brew update
           brew install freerdp sdl3
-      - name: Verify the post-install Vault fixture
-        run: python3 -m unittest discover -s scripts/tests -p 'test_community_update_vault.py'
-      - name: Check signed download, one-click install and Vault continuity
+      - name: Verify the Vault fixture and strict release receipt checks
+        run: python3 -m unittest discover -s scripts/tests -p 'test_community_update_*.py'
+      - name: Check signed download and safe handoff (automatic launch when available)
         env:
           UPDATE_CHANNEL: ${{ matrix.channel }}
         run: python3 scripts/tests/community_update_vm.py --channel "$UPDATE_CHANNEL"
+      - name: Explain release acceptance scope
+        if: always()
+        run: |
+          echo 'This smoke job allows a verified pending handoff. Release acceptance requires the JSONL receipt and independent artifact identities checked by scripts/tests/verify_community_update_report.py.' >> "$GITHUB_STEP_SUMMARY"
       - name: Retain sanitized acceptance receipts
         if: always()
         uses: actions/upload-artifact@v4
