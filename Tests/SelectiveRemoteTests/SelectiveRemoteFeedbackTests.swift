@@ -6,10 +6,26 @@ import Testing
 
 @Suite("GitHub feedback form handoff")
 struct SelectiveRemoteFeedbackTests {
+    @Test("Settings Help routes both actions to the shared feedback window")
+    func settingsHelpRoutesToFeedback() throws {
+        let repo = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let settings = try String(contentsOf: repo.appending(path: "Sources/SelectiveRemote/UpdateExperienceView.swift"),
+                                  encoding: .utf8)
+        let app = try String(contentsOf: repo.appending(path: "Sources/SelectiveRemote/SelectiveRemoteApp.swift"),
+                             encoding: .utf8)
+        #expect(settings.contains(#".tag("help")"#))
+        #expect(settings.contains(#"UpdateLocalization.text(ru: "Помощь", en: "Help")"#))
+        #expect(settings.contains("showFeedback(.bug)"))
+        #expect(settings.contains("showFeedback(.idea)"))
+        #expect(app.contains("showFeedback: appDelegate.showFeedbackWindow"))
+    }
+
     @Test("Bug reports open the existing template with only the reviewed metadata")
     func bugDraft() throws {
         let draft = SelectiveRemoteFeedbackDraft(
-            kind: .bug, version: "0.32.16 (191) + QA", macOS: "26.6.2", errorCode: nil
+            kind: .bug, version: "0.32.16 (191) + QA", macOS: "26.6.2", errorCode: nil,
+            ideaText: "Synthetic: host.invalid qa-login qa-password qa-vault /qa/local/path raw-log"
         )
         var opened: URL?
         #expect(draft.openForm(confirmed: true) { opened = $0 })
@@ -19,6 +35,7 @@ struct SelectiveRemoteFeedbackTests {
         #expect(components.host == "github.com")
         #expect(components.path == "/PastFly/Selective-Remote/issues/new")
         #expect(components.percentEncodedQuery?.contains("%2B") == true)
+        #expect(draft.previewText?.contains(draft.ideaText) == false)
         #expect(components.queryItems == [
             .init(name: "template", value: "bug_report.yml"),
             .init(name: "version", value: "0.32.16 (191) + QA"),

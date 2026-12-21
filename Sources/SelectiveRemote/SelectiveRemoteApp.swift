@@ -492,7 +492,8 @@ struct SelectiveRemoteApp: App {
                 AppSettingsView(
                     model: model,
                     appearance: appAppearance,
-                    appLock: appLock
+                    appLock: appLock,
+                    showFeedback: appDelegate.showFeedbackWindow
                 )
                 .toggleStyle(SelectiveRemoteCheckboxToggleStyle())
                 .background(
