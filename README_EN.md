@@ -51,6 +51,8 @@ Vault data is encrypted on the device. Selective Remote uses macOS Keychain, ver
 2. Check its SHA-256 digest against the checksum file next to the DMG.
 3. Open the DMG and drag **Selective Remote** into Applications.
 
-Community builds use ad-hoc signing. The app can download updates and verify their SHA-256 digest. Install manually from the DMG. If macOS prompts you to confirm the launch, follow Apple’s instructions. [Opening apps on macOS](https://support.apple.com/en-gb/102445)
+To update to Community 0.32.17 (213), go to **Settings → Updates → Check Now**. When the update appears, click **Install**. Before replacing the app, the updater verifies the Stable manifest signature and checks the downloaded DMG’s SHA-256 digest. If the app offers **Open DMG** instead, finish installing in Finder.
+
+Build 213 uses ad hoc signing without Apple notarization. macOS may ask for confirmation or block the first launch. Automatic relaunch after an in-app update remains unconfirmed. [Opening apps on macOS](https://support.apple.com/en-gb/102445)
 
 [Changelog](CHANGELOG_EN.md) · [Build from source](BUILD-RU.md) · [Telegram](https://t.me/SelectiveRemoteApp) · [Support the project](SUPPORT.md#english)

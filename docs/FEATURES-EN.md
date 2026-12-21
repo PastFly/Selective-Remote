@@ -163,7 +163,9 @@ Regular profile export still excludes passwords and private keys. Use an encrypt
 - DMG download with SHA-256 verification;
 - update installation only after explicit user confirmation.
 
-The 0.32 candidate is being prepared for manual installation without Developer ID signing or Apple notarization. The in-app update installer does not accept this build; an ad-hoc signature and SHA-256 do not establish publisher identity.
+Community 0.32.17 (213) is available through the signed Stable feed even when Prerelease is selected. In **Settings → Updates**, click **Check Now**. When the update appears, click **Install**. Before replacing the app, the updater verifies the Stable manifest signature and checks the downloaded DMG’s SHA-256 digest. If the app offers **Open DMG** instead, finish installing in Finder.
+
+Build 213 uses ad hoc signing without a Developer ID signature or Apple notarization. macOS may ask for confirmation or block the first launch. Automatic relaunch after an in-app update remains unconfirmed.
 
 ## Security
 
