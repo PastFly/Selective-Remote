@@ -78,13 +78,18 @@ struct SelectiveRemoteFeedbackDraft {
     }
 }
 
+@MainActor
+final class SelectiveRemoteFeedbackIdeaDraft: ObservableObject {
+    @Published var text = ""
+}
+
 struct SelectiveRemoteFeedbackView: View {
     let kind: SelectiveRemoteFeedbackKind
+    @ObservedObject var ideaDraft: SelectiveRemoteFeedbackIdeaDraft
     let onClose: @MainActor () -> Void
 
     @Environment(\.openURL) private var openURL
     @State private var errorCode: SelectiveRemoteFeedbackErrorCode?
-    @State private var ideaText = ""
     @State private var reviewedDraft: SelectiveRemoteFeedbackDraft?
     @State private var confirming = false
     @State private var couldNotOpenBrowser = false
@@ -97,8 +102,19 @@ struct SelectiveRemoteFeedbackView: View {
             version: "\(AppBuildInfo.version) (\(AppBuildInfo.build))",
             macOS: "\(os.majorVersion).\(os.minorVersion).\(os.patchVersion)",
             errorCode: errorCode,
-            ideaText: ideaText
+            ideaText: kind == .idea ? ideaDraft.text : ""
         )
+    }
+
+    // LaunchServices can deliver the browser result off the main actor.
+    nonisolated static func browserCompletion(
+        _ update: @escaping @MainActor (Bool) -> Void
+    ) -> @Sendable (Bool) -> Void {
+        { accepted in
+            Task { @MainActor in
+                update(accepted)
+            }
+        }
     }
 
     var body: some View {
@@ -133,7 +149,7 @@ struct SelectiveRemoteFeedbackView: View {
             } else {
                 let label = UpdateLocalization.text(ru: "Текст идеи", en: "Idea Draft")
                 GroupBox(label) {
-                    TextEditor(text: $ideaText)
+                    TextEditor(text: $ideaDraft.text)
                         .font(.body)
                         .frame(minHeight: 90)
                         .accessibilityLabel(label)
@@ -152,6 +168,13 @@ struct SelectiveRemoteFeedbackView: View {
                 }
                 .disabled(currentDraft.previewText == nil)
                 .accessibilityIdentifier("feedback.preview.copy")
+                if kind == .idea {
+                    Button(UpdateLocalization.text(ru: "Удалить черновик", en: "Clear Draft"), role: .destructive) {
+                        ideaDraft.text = ""
+                    }
+                    .disabled(ideaDraft.text.isEmpty)
+                    .accessibilityIdentifier("feedback.idea.clear")
+                }
                 if let copyStatus {
                     Text(copyStatus).foregroundStyle(.secondary)
                 }
@@ -187,15 +210,13 @@ struct SelectiveRemoteFeedbackView: View {
         ) { reviewed in
             Button(UpdateLocalization.text(ru: "Открыть в браузере", en: "Open in Browser")) {
                 let prepared = reviewed.openForm(confirmed: true) { url in
-                    openURL(url) { accepted in
-                        Task { @MainActor in
-                            if accepted {
-                                onClose()
-                            } else {
-                                couldNotOpenBrowser = true
-                            }
+                    openURL(url, completion: Self.browserCompletion { accepted in
+                        if accepted {
+                            onClose()
+                        } else {
+                            couldNotOpenBrowser = true
                         }
-                    }
+                    })
                 }
                 if !prepared { couldNotOpenBrowser = true }
             }

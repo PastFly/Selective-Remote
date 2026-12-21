@@ -1,3 +1,15 @@
+## 0.32.17
+
+- Team Management opens in a separate, resizable window. Its Hosts tab shows folders and connections for the selected team. Search for a host and open it in the main window.
+- The main window toolbar offers Quick Connect and access to active sessions. Sync status, Sync Center, and Cloud management are available from the icon next to Settings.
+- Cloud connection errors are explained in English and Russian. The address stays in the form after a failure so you can retry.
+- Use Help to prepare a bug report or an idea, copy the details, and open the GitHub form. An idea draft stays in memory until you quit the app or choose Clear Draft.
+
+## 0.32.16
+
+- Reduced Keychain prompts on subsequent Community updates.
+- The first update from 0.32.15 can show two macOS Keychain prompts. Choosing Always Allow for both items lets the same build reuse those permissions after restart.
+
 ## 0.32.15
 
 - From Community 0.32.13 and 0.32.14, install the verified DMG in Finder. Starting with this version, select **Install Update** in Community after the app verifies the downloaded image.
