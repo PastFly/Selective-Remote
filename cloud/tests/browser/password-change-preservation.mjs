@@ -44,9 +44,10 @@ const server = createServer(async (req, res) => {
     let input = {};
     if (["POST", "PATCH", "PUT"].includes(req.method)) { let text = ""; for await (const part of req) text += part; input = JSON.parse(text); }
     let response;
-    if (url.pathname === "/v1/auth/login") {
+    if (url.pathname === "/v1/auth/browser/login") {
       if (!await verifyPassword(input.password, state.passwordHash)) throw Error("invalid_credentials");
-      response = { token: "s".repeat(43), user: { id: userID, email: session.email, username: "synthetic", displayName: "Synthetic" }, deviceID };
+      res.setHeader("X-Selective-Session-Binding", deviceID);
+      response = { user: { id: userID, email: session.email, username: "synthetic", displayName: "Synthetic" }, deviceID };
     } else if (url.pathname === "/v1/account/password") response = await service.changePassword(session, input);
     else if (url.pathname === "/v1/vault") response = req.method === "PUT" ? await service.putVault(session, input) : await service.getVault(session);
     else { res.writeHead(404).end(); return; }

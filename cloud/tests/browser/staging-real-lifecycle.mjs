@@ -306,10 +306,10 @@ export async function installBrowserLifecycle({origin,runID,email,moduleHashes,u
   import('/vault-sync.js'),import('/team-vault-crypto.js'),import('/team-vault-sync.js'),import('/device-trust-v1.js'),import('/device-trust-flow.js'),
   import('/vault-v2-migration.js'),import('/vault-publication-client.js'),import('/whole-publication-flow.js'),import('/whole-publication-client.js'),import('/vault-publication-v1.js')]);
  const equal=(a,b)=>migration.canonicalMigrationJSON(a)===migration.canonicalMigrationJSON(b),fail=code=>{throw Error(code);};
- let lastAuthorization=null,dropCommit=false,dropped=false,failReadback=false;
+ let lastSessionBinding=null,dropCommit=false,dropped=false,failReadback=false;
  const client=sync.createAuthenticatedVaultClient({fetchValue:async(path,options={})=>{
   if(uploadedInterval&&!['GET','HEAD','OPTIONS'].includes((options.method??'GET').toUpperCase())){const now=new Date().toISOString();if(now<uploadedInterval.startsAt||now>=uploadedInterval.endsAt)fail('uploaded_authorization_expired');}
-  const headers=new Headers(options.headers);if(headers.has('authorization'))lastAuthorization=headers.get('authorization');
+  const headers=new Headers(options.headers);if(headers.has('x-selective-session-binding'))lastSessionBinding=headers.get('x-selective-session-binding');
   const response=await fetch(path,options);
   if(dropCommit&&/\/publication\/operations\/[^/]+\/commit$/.test(path)&&response.ok){dropCommit=false;dropped=true;await response.arrayBuffer();throw new TypeError('deliberately_lost_actual_response');}
   if(failReadback&&/\/readback\//.test(path)&&response.ok){failReadback=false;await response.arrayBuffer();throw new TypeError('deliberately_failed_actual_refresh');}
@@ -657,15 +657,16 @@ export async function installBrowserLifecycle({origin,runID,email,moduleHashes,u
   if(command==='retain-revoked-probes'){
    await recipientScope(arg);const t=client.publicationTransport(),header=await t.header(arg);const query={generationID:header.header.payload.generationID,headerHash:header.headerHash};
    const directory=await t.directory(arg,query),r=arg.expected.records.find(r=>r.type==='credential');
-   await storage('revoked-probe',{authorization:lastAuthorization,scope:{teamID:arg.teamID,vaultID:arg.vaultID},query,resourceID:r.id,directory});return {deviceID:identity.deviceID};
+   if(!lastSessionBinding)fail('browser_session_binding_required');
+   await storage('revoked-probe',{binding:lastSessionBinding,scope:{teamID:arg.teamID,vaultID:arg.vaultID},query,resourceID:r.id,directory});return {deviceID:identity.deviceID};
   }
   if(command==='revoke-device'){
    await actor(true);if(arg.deviceID===identity.deviceID||arg.accountID!==user.id)fail('noncustodian_revoke_scope');
    const done=await storage('step:'+command);if(done)return done;await trustFlow.revokeDevice(arg.deviceID);const result={deviceID:arg.deviceID};await storage('step:'+command,result);return result;
   }
   if(command==='revoked-probes'){
-   const saved=await storage('revoked-probe');if(!saved)fail('revoked_probe_missing');let count=0;
-   const headers={'X-Vault-Schema-Version':'2','X-Vault-Capability':'resource_acl_v2','X-Publication-Version':'1',...(saved.authorization?{Authorization:saved.authorization}:{})};
+   const saved=await storage('revoked-probe');if(!saved?.binding)fail('revoked_probe_missing');let count=0;
+   const headers={'X-Vault-Schema-Version':'2','X-Vault-Capability':'resource_acl_v2','X-Publication-Version':'1',...(saved.binding?{'X-Selective-Session-Binding':saved.binding}:{})};
    const base=`/v1/teams/${saved.scope.teamID}/vaults/${saved.scope.vaultID}`,pin=new URLSearchParams(saved.query);
    for(const path of ['/publication/header','/publication/directory?'+pin,`/publication/resources/${saved.resourceID}/parts/SECRET?${pin}`,'/key-devices']){
     const response=await fetch(base+path,{headers,credentials:'same-origin',cache:'no-store'});const value=await response.json();if(![401,403,409].includes(response.status)||typeof value.error!=='string')fail('revoked_access_not_denied');count++;
@@ -673,7 +674,7 @@ export async function installBrowserLifecycle({origin,runID,email,moduleHashes,u
   }
   if(command==='protocol-negatives'){
    await ownerScope(arg);const saved=await storage('legacy:'+arg.vaultID);if(!saved?.wrapper||!saved.envelope)fail('legacy_probe_body_missing');
-   const base=`/v1/teams/${arg.teamID}/vaults/${arg.vaultID}`,auth=lastAuthorization?{Authorization:lastAuthorization}:{},cap={'X-Vault-Schema-Version':'2','X-Vault-Capability':'resource_acl_v2','X-Publication-Version':'1'};let count=0;
+   const base=`/v1/teams/${arg.teamID}/vaults/${arg.vaultID}`,auth=lastSessionBinding?{'X-Selective-Session-Binding':lastSessionBinding}:{},cap={'X-Vault-Schema-Version':'2','X-Vault-Capability':'resource_acl_v2','X-Publication-Version':'1'};let count=0;
    for(const headers of [{},{'X-Vault-Schema-Version':'1'},{'X-Vault-Schema-Version':'2'},{...cap,'X-Vault-Capability':'wrong'},{...cap,'X-Publication-Version':'2'},...Object.keys(cap).map(key=>Object.fromEntries(Object.entries(cap).filter(([k])=>k!==key)))]){
     for(const [path,method,body] of [['','GET',null],['','PUT',saved.envelope],['/key-devices','GET',null],['/wrappers','POST',{keyGeneration:saved.keyGeneration,wrapper:saved.wrapper}],['/publication/header','GET',null]]){
      const response=await fetch(base+path,{method,headers:{...auth,...headers,'Content-Type':'application/json','Idempotency-Key':crypto.randomUUID()},credentials:'same-origin',cache:'no-store',...(body?{body:JSON.stringify(body)}:{})});
@@ -762,8 +763,8 @@ export async function installRevokedBrowserProbes({origin,runID,accountID,device
  if(location.origin!==origin)throw Error('revoked_origin_mismatch');
  const db=await new Promise((resolve,reject)=>{const r=indexedDB.open('selective-remote-real-'+runID,1);r.onsuccess=()=>resolve(r.result);r.onerror=reject;}),read=key=>new Promise((resolve,reject)=>{const r=db.transaction('run').objectStore('run').get(key);r.onsuccess=()=>resolve(r.result);r.onerror=reject;});
  const enrolled=await read('enrolled'),saved=await read('revoked-probe');
- if(enrolled?.accountID!==accountID||enrolled.deviceID!==deviceID||enrolled.teamID!==teamID||!saved||saved.scope.teamID!==teamID||saved.scope.vaultID!==vaultID)throw Error('revoked_scope_changed');
- const cap={'X-Vault-Schema-Version':'2','X-Vault-Capability':'resource_acl_v2','X-Publication-Version':'1',...(saved.authorization?{Authorization:saved.authorization}:{})},base=`/v1/teams/${teamID}/vaults/${vaultID}`,pin=new URLSearchParams({generationID:current.generationID,headerHash:current.headerHash});let count=0;
+ if(enrolled?.accountID!==accountID||enrolled.deviceID!==deviceID||enrolled.teamID!==teamID||!saved?.binding||saved.scope.teamID!==teamID||saved.scope.vaultID!==vaultID)throw Error('revoked_scope_changed');
+ const cap={'X-Vault-Schema-Version':'2','X-Vault-Capability':'resource_acl_v2','X-Publication-Version':'1',...(saved.binding?{'X-Selective-Session-Binding':saved.binding}:{})},base=`/v1/teams/${teamID}/vaults/${vaultID}`,pin=new URLSearchParams({generationID:current.generationID,headerHash:current.headerHash});let count=0;
  for(const path of ['/v1/me',base+'/publication/header',base+'/publication/directory?'+pin,base+`/publication/resources/${saved.resourceID}/parts/SECRET?${pin}`,base+'/key-devices']){
   const response=await fetch(path,{headers:cap,credentials:'same-origin',cache:'no-store'}),value=await response.json();if(![401,403,409].includes(response.status)||typeof value.error!=='string')throw Error('revoked_restart_access_not_denied');count++;
  }db.close();return {deviceID,checkCount:count,outcome:'DENIED'};

@@ -185,11 +185,11 @@ test("a first 401 from background Team refresh closes the actual browser session
   const accountID = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
   const response = (status, value) => new Response(JSON.stringify(value), {
     status, headers: { "Content-Type": "application/json",
-      ...(status === 200 && value.token && value.user && value.deviceID ? { "X-Selective-Session-Binding": deviceID } : {}) },
+      ...(status === 200 && value.user && value.deviceID ? { "X-Selective-Session-Binding": deviceID } : {}) },
   });
   const client = createAuthenticatedVaultClient({ sessionStorageValue: null, fetchValue: async (path) => (
-    path === "/v1/auth/login"
-      ? response(200, { token: "t".repeat(43), deviceID, user: { id: accountID, email: "synthetic@example.invalid" } })
+    path === "/v1/auth/browser/login"
+      ? response(200, { deviceID, user: { id: accountID, email: "synthetic@example.invalid" } })
       : response(401, { error: "unauthorized" })
   ) });
   await client.login({ email: "synthetic@example.invalid", password: "synthetic-password", deviceID });

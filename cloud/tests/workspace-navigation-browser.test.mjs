@@ -586,7 +586,6 @@ test("Personal Vault opens a Cloud copy only after explicit recovery in the sign
   const { baseRevision, ...wireEnvelope } = await encryptVaultPayload({ vaultKey, wrappedKey, payload, baseRevision: 3 });
   const remote = { id: "dddddddd-dddd-4ddd-8ddd-dddddddddddd", revision: baseRevision + 1,
     updatedAt: "2026-12-02T00:00:00.000Z", ...wireEnvelope };
-  const token = "s".repeat(43);
   const screenshotDir = process.env.SR_UX_SCREENSHOTS_DIR;
   if (screenshotDir) await mkdir(screenshotDir, { recursive: true });
   const { chromium } = await import(pathToFileURL(process.env.PLAYWRIGHT_MODULE));
@@ -612,15 +611,15 @@ test("Personal Vault opens a Cloud copy only after explicit recovery in the sign
           const headers = { "X-Selective-Session-Binding": binding };
           if (url.pathname === "/v1/meta") return route.fulfill({ headers: { "X-Selective-V1-Write-Fence": "1" }, json: {} });
           if (url.pathname === "/v1/me") return route.fulfill({ headers, json: { ...account, deviceID } });
-          if (url.pathname === "/v1/auth/login") {
+          if (url.pathname === "/v1/auth/browser/login") {
             const body = request.postDataJSON();
             if (body.email !== account.email || body.password !== password || body.device?.id !== deviceID) {
               return route.fulfill({ status: 401, json: { error: "invalid_credentials" } });
             }
-            return route.fulfill({ headers, json: { token, user: account, deviceID } });
+            return route.fulfill({ headers, json: { user: account, deviceID } });
           }
           if (url.pathname === "/v1/vault" && request.method() === "GET") {
-            if (request.headers().authorization !== `Bearer ${token}`) {
+            if (request.headers()["x-selective-session-binding"] !== binding) {
               return route.fulfill({ status: 401, json: { error: "unauthorized" } });
             }
             return route.fulfill({ json: remote });
@@ -677,7 +676,7 @@ test("Personal Vault opens a Cloud copy only after explicit recovery in the sign
           const { createIndexedDBVaultRepository } = await import("/vault-local.js");
           return createIndexedDBVaultRepository().loadLegacyState();
         }), legacy);
-        assert.ok(requests.includes("POST /v1/auth/login"));
+        assert.ok(requests.includes("POST /v1/auth/browser/login"));
         assert.ok(requests.includes("GET /v1/vault"));
         assert.equal(requests.includes("PUT /v1/vault"), false);
         assert.deepEqual(errors, []);

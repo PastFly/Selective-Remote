@@ -550,7 +550,6 @@ export function createAuthenticatedVaultClient({ fetchValue = globalThis.fetch, 
       else bindingStorage?.removeItem(bindingStorageKey);
     } catch { /* A memory-only session remains usable until this tab closes. */ }
   }
-  let token = null;
   let user = null;
   let currentDeviceID = null;
   let cookieSessionBinding = null;
@@ -590,13 +589,14 @@ export function createAuthenticatedVaultClient({ fetchValue = globalThis.fetch, 
       headers: {
         ...(options.headers ?? {}),
         Accept: "application/json",
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        ...(!token && cookieSessionBinding ? { "X-Selective-Session-Binding": cookieSessionBinding } : {}),
+        ...(cookieSessionBinding ? { "X-Selective-Session-Binding": cookieSessionBinding } : {}),
         ...(options.body ? { "Content-Type": "application/json" } : {}),
       },
       cache: "no-store",
       credentials: "same-origin",
-      referrerPolicy: "no-referrer",
+      mode: "same-origin",
+      redirect: "error",
+      referrerPolicy: "strict-origin",
     });
     if (response.status === 401 || response.status === 409) {
       const result = await response.clone().json().catch(() => null);
@@ -607,7 +607,6 @@ export function createAuthenticatedVaultClient({ fetchValue = globalThis.fetch, 
         // Local receipt identifies the request that actually retired authentication.
         error.invalidatedSessionEpoch = String(requestEpoch);
         error.retiredAuthenticatedSession = requestHadUser;
-        token = null;
         user = null;
         currentDeviceID = null;
         cookieSessionBinding = null;
@@ -679,7 +678,6 @@ export function createAuthenticatedVaultClient({ fetchValue = globalThis.fetch, 
     async login({ email, password, deviceID, publicKey = null }) {
       invalidateIdentity();
       const loginEpoch = sessionEpoch;
-      token = null;
       user = null;
       currentDeviceID = null;
       cookieSessionBinding = null;
@@ -687,7 +685,7 @@ export function createAuthenticatedVaultClient({ fetchValue = globalThis.fetch, 
       const normalizedDeviceID = String(deviceID ?? "").toLowerCase();
       if (!uuidPattern.test(normalizedDeviceID)) throw new Error("invalid_device");
       const normalizedPublicKey = publicKey === null ? null : normalizeTeamDevicePublicKey(publicKey);
-      const response = await fetchValue("/v1/auth/login", {
+      const response = await fetchValue("/v1/auth/browser/login", {
         method: "POST",
         headers: { Accept: "application/json", "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -703,18 +701,20 @@ export function createAuthenticatedVaultClient({ fetchValue = globalThis.fetch, 
         }),
         cache: "no-store",
         credentials: "same-origin",
-        referrerPolicy: "no-referrer",
+        mode: "same-origin",
+        redirect: "error",
+        referrerPolicy: "strict-origin",
       });
       const result = await responseJSON(response, "login_failed");
       if (loginEpoch !== sessionEpoch) throw new Error("authentication_required");
       if (!response.ok) {
         const deviceError = response.status === 409 && result.error === "device_conflict"
           || response.status === 400 && result.error === "invalid_device";
-        const code = deviceError || ["invalid_credentials", "email_not_verified", "rate_limited"].includes(result.error)
+        const code = deviceError || ["invalid_credentials", "email_not_verified", "rate_limited", "cloud_upgrade_required"].includes(result.error)
           ? result.error : "login_failed";
         throw new Error(code);
       }
-      if (typeof result.token !== "string" || result.token.length < 32 || result.token.length > 256) {
+      if (Object.keys(result).some(key => key !== "user" && key !== "deviceID")) {
         throw new Error("login_failed");
       }
       if (!result.user || typeof result.user !== "object" || !uuidPattern.test(String(result.user.id ?? ""))) {
@@ -723,9 +723,8 @@ export function createAuthenticatedVaultClient({ fetchValue = globalThis.fetch, 
       if (String(result.deviceID ?? "").toLowerCase() !== normalizedDeviceID) throw new Error("login_failed");
       const loginBinding = response.headers.get("X-Selective-Session-Binding");
       if (!uuidPattern.test(String(loginBinding ?? ""))) throw new Error("cloud_upgrade_required");
-      token = result.token;
-      cookieSessionBinding = null;
-      writeStoredBinding(String(loginBinding).toLowerCase());
+      cookieSessionBinding = String(loginBinding).toLowerCase();
+      writeStoredBinding(cookieSessionBinding);
       currentDeviceID = normalizedDeviceID;
       user = {
         id: String(result.user.id).toLowerCase(),
@@ -739,20 +738,22 @@ export function createAuthenticatedVaultClient({ fetchValue = globalThis.fetch, 
     async restoreSession() {
       invalidateIdentity();
       const restoreEpoch = sessionEpoch;
+      user = null;
+      currentDeviceID = null;
       cookieSessionBinding = null;
       const response = await authorizedRequest("/v1/me");
       if (!response.ok) throw new Error("authentication_required");
       const result = await responseJSON(response, "authentication_required");
       const binding = response.headers.get("X-Selective-Session-Binding");
       if (restoreEpoch !== sessionEpoch) throw new Error("authentication_required");
-      if (!token && !uuidPattern.test(String(binding ?? ""))) throw new Error("cloud_upgrade_required");
-      if (!token && String(readStoredBinding() ?? "").toLowerCase() !== String(binding).toLowerCase()) {
+      if (!uuidPattern.test(String(binding ?? ""))) throw new Error("cloud_upgrade_required");
+      if (String(readStoredBinding() ?? "").toLowerCase() !== String(binding).toLowerCase()) {
         throw new Error("authentication_required");
       }
       if (!uuidPattern.test(String(result.id ?? "")) || !uuidPattern.test(String(result.deviceID ?? ""))) {
         throw new Error("authentication_required");
       }
-      cookieSessionBinding = token ? null : String(binding).toLowerCase();
+      cookieSessionBinding = String(binding).toLowerCase();
       currentDeviceID = String(result.deviceID).toLowerCase();
       user = {
         id: String(result.id).toLowerCase(),
@@ -840,17 +841,14 @@ export function createAuthenticatedVaultClient({ fetchValue = globalThis.fetch, 
     },
 
     async logout() {
-      const logoutToken = token;
       const logoutBinding = cookieSessionBinding;
-      token = null;
       user = null;
       currentDeviceID = null;
       cookieSessionBinding = null;
       writeStoredBinding(null);
       invalidateIdentity();
       const response = await authorizedRequest("/v1/auth/logout", { method: "POST",
-        headers: { ...(logoutToken ? { Authorization: `Bearer ${logoutToken}` } : {}),
-          ...(logoutBinding ? { "X-Selective-Session-Binding": logoutBinding } : {}) } });
+        headers: logoutBinding ? { "X-Selective-Session-Binding": logoutBinding } : {} });
       if (response.status !== 204) throw new Error("logout_unconfirmed");
     },
 
@@ -870,7 +868,6 @@ export function createAuthenticatedVaultClient({ fetchValue = globalThis.fetch, 
       // A 2xx response confirms the original deletion even if another login
       // has replaced its session while the request was in flight.
       if (sessionEpoch !== deletionEpoch) return { deleted: true, sessionChanged: true };
-      token = null;
       user = null;
       currentDeviceID = null;
       cookieSessionBinding = null;

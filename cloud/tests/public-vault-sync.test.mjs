@@ -94,7 +94,7 @@ function jsonResponse(status, value) {
   return new Response(value === null ? null : JSON.stringify(value), {
     status,
     headers: value === null ? {} : { "Content-Type": "application/json",
-      ...(status === 200 && value.token && value.user && value.deviceID ? { "X-Selective-Session-Binding": deviceA } : {}) },
+      ...(status === 200 && value.user && value.deviceID ? { "X-Selective-Session-Binding": deviceA } : {}) },
   });
 }
 
@@ -107,9 +107,8 @@ function remoteValue(revision, envelope = null) {
   };
 }
 
-test("authenticated client keeps its bearer token in memory and uses only the personal scope", async () => {
+test("authenticated client uses the bound cookie and only the personal scope", async () => {
   const calls = [];
-  const token = "t".repeat(43);
   const envelope = {
     baseRevision: 0,
     envelopeVersion: 1,
@@ -122,9 +121,8 @@ test("authenticated client keeps its bearer token in memory and uses only the pe
   const client = createAuthenticatedVaultClient({
     fetchValue: async (path, options = {}) => {
       calls.push({ path, options });
-      if (path === "/v1/auth/login") {
+      if (path === "/v1/auth/browser/login") {
         return jsonResponse(200, {
-          token,
           user: { id: userID, email: "user@example.invalid", username: "user", displayName: "User" },
           deviceID: deviceA,
         });
@@ -140,7 +138,6 @@ test("authenticated client keeps its bearer token in memory and uses only the pe
 
   const user = await client.login({ email: " user@example.invalid ", password: "synthetic-password", deviceID: deviceA });
   assert.deepEqual(user, { id: userID, email: "user@example.invalid", username: "user", displayName: "User" });
-  assert.equal(JSON.stringify(client.session()).includes(token), false);
 
   await assert.rejects(
     client.getVault({ type: "team", id: vaultID }),
@@ -150,7 +147,8 @@ test("authenticated client keeps its bearer token in memory and uses only the pe
 
   await client.putVault(personalVaultScope, envelope);
   const write = calls.find(call => call.path === "/v1/vault" && call.options.method === "PUT");
-  assert.equal(write.options.headers.Authorization, `Bearer ${token}`);
+  assert.equal(write.options.headers.Authorization, undefined);
+  assert.equal(write.options.headers["X-Selective-Session-Binding"], deviceA);
   assert.equal(write.options.credentials, "same-origin");
   await client.logout();
   assert.equal(client.session(), null);
@@ -158,14 +156,13 @@ test("authenticated client keeps its bearer token in memory and uses only the pe
 
 test("logout is unconfirmed unless the server explicitly revokes the session", async () => {
   for (const status of [200, 202, 403, 500, 503]) {
-    const token = "t".repeat(43);
-    let logoutAuthorization;
+      let logoutBinding;
     const client = createAuthenticatedVaultClient({ fetchValue: async (path, options = {}) => {
-      if (path === "/v1/auth/login") return jsonResponse(200, {
-        token, user: { id: userID, email: "user@example.invalid" }, deviceID: deviceA,
+      if (path === "/v1/auth/browser/login") return jsonResponse(200, {
+        user: { id: userID, email: "user@example.invalid" }, deviceID: deviceA,
       });
       if (path === "/v1/auth/logout") {
-        logoutAuthorization = options.headers.Authorization;
+        logoutBinding = options.headers["X-Selective-Session-Binding"];
         return jsonResponse(status, { error: "synthetic_logout_failure" });
       }
       throw new Error("unexpected_request");
@@ -173,7 +170,7 @@ test("logout is unconfirmed unless the server explicitly revokes the session", a
     await client.login({ email: "user@example.invalid", password: "synthetic-password", deviceID: deviceA });
     await assert.rejects(client.logout(), /logout_unconfirmed/, `status ${status}`);
     assert.equal(client.session(), null, "local identity must still be cleared");
-    assert.equal(logoutAuthorization, `Bearer ${token}`, "the old session must be the revocation target");
+    assert.equal(logoutBinding, deviceA, "the old session must be the revocation target");
   }
 });
 
@@ -191,16 +188,16 @@ test("a late confirmed account deletion preserves the replacement browser sessio
   const started = new Promise(resolve => { entered = resolve; });
   const held = new Promise(resolve => { release = resolve; });
   const client = createAuthenticatedVaultClient({ sessionStorageValue: storage, fetchValue: async (path, options = {}) => {
-    if (path === "/v1/auth/login") {
+    if (path === "/v1/auth/browser/login") {
       const first = JSON.parse(options.body).email === "first@example.invalid";
-      return new Response(JSON.stringify({ token: (first ? "a" : "b").repeat(43),
+      return new Response(JSON.stringify({
         user: { id: first ? userID : secondUser, email: first ? "first@example.invalid" : "second@example.invalid" },
         deviceID: deviceA }), { status: 200, headers: {
         "Content-Type": "application/json", "X-Selective-Session-Binding": first ? firstBinding : secondBinding,
       } });
     }
     if (path === "/v1/me" && options.method === "DELETE") {
-      assert.equal(options.headers.Authorization, `Bearer ${"a".repeat(43)}`);
+      assert.equal(options.headers["X-Selective-Session-Binding"], firstBinding);
       entered(); await held;
       return jsonResponse(200, { deleted: true });
     }
@@ -231,10 +228,10 @@ test("a late account deletion cannot invalidate a replacement login in flight", 
   const loginStarted = new Promise(resolve => { loginEntered = resolve; });
   const loginHeld = new Promise(resolve => { releaseLogin = resolve; });
   const client = createAuthenticatedVaultClient({ sessionStorageValue: null, fetchValue: async (path, options = {}) => {
-    if (path === "/v1/auth/login") {
+    if (path === "/v1/auth/browser/login") {
       const email = JSON.parse(options.body).email;
       if (email === "second@example.invalid") { loginEntered(); await loginHeld; }
-      return jsonResponse(200, { token: "t".repeat(43),
+      return jsonResponse(200, {
         user: { id: email === "second@example.invalid" ? secondUser : userID, email }, deviceID: deviceA });
     }
     if (path === "/v1/me" && options.method === "DELETE") {
@@ -268,14 +265,14 @@ test("a late username update cannot rewrite the replacement account", async () =
   const started = new Promise(resolve => { entered = resolve; });
   const held = new Promise(resolve => { release = resolve; });
   const client = createAuthenticatedVaultClient({ sessionStorageValue: null, fetchValue: async (path, options = {}) => {
-    if (path === "/v1/auth/login") {
+    if (path === "/v1/auth/browser/login") {
       const first = JSON.parse(options.body).email === "first@example.invalid";
-      return jsonResponse(200, { token: (first ? "a" : "b").repeat(43), deviceID: deviceA,
+      return jsonResponse(200, { deviceID: deviceA,
         user: { id: first ? userID : secondUser, email: first ? "first@example.invalid" : "second@example.invalid",
           username: first ? "first" : "second", displayName: first ? "First" : "Second" } });
     }
     if (path === "/v1/account/username" && options.method === "PATCH") {
-      assert.equal(options.headers.Authorization, `Bearer ${"a".repeat(43)}`);
+      assert.equal(options.headers["X-Selective-Session-Binding"], deviceA);
       entered(); await held;
       return jsonResponse(200, { username: "first-renamed" });
     }
@@ -302,7 +299,7 @@ test("a username update confirmed after logout does not recreate a session", asy
   const started = new Promise(resolve => { entered = resolve; });
   const held = new Promise(resolve => { release = resolve; });
   const client = createAuthenticatedVaultClient({ sessionStorageValue: null, fetchValue: async (path, options = {}) => {
-    if (path === "/v1/auth/login") return jsonResponse(200, { token: "a".repeat(43), deviceID: deviceA,
+    if (path === "/v1/auth/browser/login") return jsonResponse(200, { deviceID: deviceA,
       user: { id: userID, email: "first@example.invalid", username: "first", displayName: "First" } });
     if (path === "/v1/account/username" && options.method === "PATCH") {
       entered(); await held; return jsonResponse(200, { username: "first-renamed" });
@@ -333,7 +330,7 @@ test("confirmed deletion retires only its current session and keeps its existing
     removeItem: key => values.delete(key),
   };
   const client = createAuthenticatedVaultClient({ sessionStorageValue: storage, fetchValue: async (path, options = {}) => {
-    if (path === "/v1/auth/login") return new Response(JSON.stringify({ token: "a".repeat(43),
+    if (path === "/v1/auth/browser/login") return new Response(JSON.stringify({
       user: { id: userID, email: "first@example.invalid" }, deviceID: deviceA }), {
       status: 200, headers: { "Content-Type": "application/json", "X-Selective-Session-Binding": binding },
     });
@@ -357,9 +354,9 @@ test("a replacement login during deletion response parsing is preserved", async 
   const started = new Promise(resolve => { entered = resolve; });
   const held = new Promise(resolve => { release = resolve; });
   const client = createAuthenticatedVaultClient({ sessionStorageValue: null, fetchValue: async (path, options = {}) => {
-    if (path === "/v1/auth/login") {
+    if (path === "/v1/auth/browser/login") {
       const first = JSON.parse(options.body).email === "first@example.invalid";
-      return jsonResponse(200, { token: (first ? "a" : "b").repeat(43), deviceID: deviceA,
+      return jsonResponse(200, { deviceID: deviceA,
         user: { id: first ? userID : secondUser, email: first ? "first@example.invalid" : "second@example.invalid" } });
     }
     if (path === "/v1/me" && options.method === "DELETE") return {
@@ -386,9 +383,9 @@ test("a late rejected deletion cannot retire a replacement session", async () =>
   const started = new Promise(resolve => { entered = resolve; });
   const held = new Promise(resolve => { release = resolve; });
   const client = createAuthenticatedVaultClient({ sessionStorageValue: null, fetchValue: async (path, options = {}) => {
-    if (path === "/v1/auth/login") {
+    if (path === "/v1/auth/browser/login") {
       const first = JSON.parse(options.body).email === "first@example.invalid";
-      return jsonResponse(200, { token: (first ? "a" : "b").repeat(43), deviceID: deviceA,
+      return jsonResponse(200, { deviceID: deviceA,
         user: { id: first ? userID : secondUser, email: first ? "first@example.invalid" : "second@example.invalid" } });
     }
     if (path === "/v1/me" && options.method === "DELETE") {
@@ -462,13 +459,41 @@ test("login refuses a legacy server without a verifiable browser session binding
         calls.push({ path, method: options.method });
         const headers = { "Content-Type": "application/json" };
         if (binding !== null) headers["X-Selective-Session-Binding"] = binding;
-        return new Response(JSON.stringify({ token: "a".repeat(43), user: { id: userID }, deviceID: deviceA }), { status: 200, headers });
+        return new Response(JSON.stringify({ user: { id: userID }, deviceID: deviceA }), { status: 200, headers });
       },
     });
     await assert.rejects(client.login({ email: "synthetic@example.invalid", password: "synthetic-password", deviceID: deviceA }), /cloud_upgrade_required/u);
     assert.equal(client.session(), null);
     assert.equal(storage.size, 0);
-    assert.deepEqual(calls, [{ path: "/v1/auth/login", method: "POST" }]);
+    assert.deepEqual(calls, [{ path: "/v1/auth/browser/login", method: "POST" }]);
+  }
+});
+
+test("browser login does not fall back when the cookie-only endpoint is absent or returns a bearer", async () => {
+  for (const mode of ["missing", "legacy-response"]) {
+    const calls = [];
+    const storage = new Map();
+    const client = createAuthenticatedVaultClient({
+      sessionStorageValue: {
+        getItem: key => storage.get(key) ?? null,
+        setItem: (key, value) => storage.set(key, value),
+        removeItem: key => storage.delete(key),
+      },
+      fetchValue: async (path, options) => {
+        calls.push(path);
+        assert.equal(options.credentials, "same-origin");
+        assert.equal(options.mode, "same-origin");
+        assert.equal(options.redirect, "error");
+        assert.equal(Object.hasOwn(options.headers, "Authorization"), false);
+        return mode === "missing" ? Response.json({ error: "not_found" }, { status: 404 })
+          : Response.json({ user: { id: userID }, deviceID: deviceA, token: "synthetic".repeat(5) },
+            { headers: { "X-Selective-Session-Binding": deviceB } });
+      },
+    });
+    await assert.rejects(client.login({ email: "synthetic@example.invalid", password: passphrase, deviceID: deviceA }), /login_failed/u);
+    assert.equal(client.session(), null);
+    assert.equal(storage.size, 0);
+    assert.deepEqual(calls, ["/v1/auth/browser/login"]);
   }
 });
 
@@ -506,7 +531,7 @@ test("a delayed login response cannot replace a later authenticated account", as
     const body = JSON.parse(options.body);
     if (body.email === "first@example.invalid") { entered(); await blocked; }
     const id = body.email === "first@example.invalid" ? userID : secondUser;
-    return jsonResponse(200, { token: id.repeat(2), user: { id, email: body.email }, deviceID: deviceA });
+    return jsonResponse(200, { user: { id, email: body.email }, deviceID: deviceA });
   } });
   const first = client.login({ email: "first@example.invalid", password: passphrase, deviceID: deviceA });
   await started;
@@ -532,7 +557,7 @@ test("a delayed login cookie cannot restore the wrong account after reload", asy
     const body = JSON.parse(options.body), first = body.email === "first@example.invalid";
     if (first) { entered(); await held; }
     cookie = first ? firstBinding : secondBinding;
-    return new Response(JSON.stringify({ token: (first ? "a" : "b").repeat(43),
+    return new Response(JSON.stringify({
       user: { id: first ? userID : secondUser, email: body.email }, deviceID: deviceA }), {
       status: 200, headers: { "Content-Type": "application/json", "X-Selective-Session-Binding": cookie },
     });
@@ -555,7 +580,7 @@ test("browser session storage receives only a non-authenticating session identif
     setItem: (key, value) => values.set(key, value), removeItem: key => values.delete(key) };
   const client = createAuthenticatedVaultClient({ sessionStorageValue: storage, fetchValue: async path => {
     if (path === "/v1/auth/logout") return jsonResponse(204, null);
-    return new Response(JSON.stringify({ token, user: { id: userID, email: "user@example.invalid" }, deviceID: deviceA }), {
+    return new Response(JSON.stringify({ user: { id: userID, email: "user@example.invalid" }, deviceID: deviceA }), {
       status: 200, headers: { "Content-Type": "application/json", "X-Selective-Session-Binding": binding },
     });
   } });
@@ -619,9 +644,9 @@ test("a 401 response clears the in-memory browser session", async () => {
   const client = createAuthenticatedVaultClient({
     fetchValue: async (path) => {
       request += 1;
-      if (path === "/v1/auth/login") {
+      if (path === "/v1/auth/browser/login") {
         return jsonResponse(200, {
-          token: "t".repeat(43),
+
           user: { id: userID, email: "user@example.invalid", username: "user", displayName: "User" },
           deviceID: deviceA,
         });
@@ -638,8 +663,8 @@ test("a 401 response clears the in-memory browser session", async () => {
 
 test("a current authenticated 401 notifies identity listeners with the retired session receipt", async () => {
   const client = createAuthenticatedVaultClient({
-    fetchValue: async (path) => path === "/v1/auth/login"
-      ? jsonResponse(200, { token: "t".repeat(43), deviceID: deviceA,
+    fetchValue: async (path) => path === "/v1/auth/browser/login"
+      ? jsonResponse(200, { deviceID: deviceA,
         user: { id: userID, email: "synthetic@example.invalid", username: "synthetic" } })
       : jsonResponse(401, { error: "unauthorized" }),
   });
@@ -664,9 +689,9 @@ test("a delayed 401 from an older request does not emit retirement for a newer s
   const started = new Promise((resolve) => { enter = resolve; });
   const held = new Promise((resolve) => { release = resolve; });
   const client = createAuthenticatedVaultClient({ fetchValue: async (path, options = {}) => {
-    if (path === "/v1/auth/login") {
+    if (path === "/v1/auth/browser/login") {
       const first = JSON.parse(options.body).email === "first@example.invalid";
-      return jsonResponse(200, { token: (first ? "a" : "b").repeat(43), deviceID: deviceA,
+      return jsonResponse(200, { deviceID: deviceA,
         user: { id: first ? userID : nextUser, email: first ? "first@example.invalid" : "next@example.invalid" } });
     }
     enter();

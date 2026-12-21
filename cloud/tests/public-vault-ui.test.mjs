@@ -302,11 +302,11 @@ async function loginLifecycleFixture({ onVaultRequest, identity = null, onAccept
   const accountA = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee", accountB = "ffffffff-ffff-4fff-8fff-ffffffffffff";
   const deviceID = "11111111-1111-4111-8111-111111111111", password = "synthetic testing password";
   const client = createAuthenticatedVaultClient({ sessionStorageValue: null, fetchValue: async (path, options) => {
-    if (path === "/v1/auth/login") {
+    if (path === "/v1/auth/browser/login") {
       const email = JSON.parse(options.body).email;
       const id = email.startsWith("b@") ? accountB : accountA;
       await onLoginResponse();
-      return new Response(JSON.stringify({ token: "a".repeat(43), user: { id, email, username: "synthetic" }, deviceID }), {
+      return new Response(JSON.stringify({ user: { id, email, username: "synthetic" }, deviceID }), {
         status: 200, headers: legacyServer ? {} : { "X-Selective-Session-Binding": deviceID },
       });
     }
@@ -1051,9 +1051,9 @@ for (const concurrent of [false, true]) test(
     wrappedKey: null, ciphertext: null, nonce: null, authTag: null, contentHash: null,
   };
   const client = createAuthenticatedVaultClient({ fetchValue: async (path, options = {}) => {
-    if (path === "/v1/auth/login") {
+    if (path === "/v1/auth/browser/login") {
       return Response.json({
-        token: "s".repeat(43), user: { id: accountID, email: "pilot@example.invalid" }, deviceID: browserID,
+        user: { id: accountID, email: "pilot@example.invalid" }, deviceID: browserID,
       }, { headers: { "X-Selective-Session-Binding": otherDeviceID } });
     }
     if (path === "/v1/meta") {

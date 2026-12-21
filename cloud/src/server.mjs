@@ -102,18 +102,30 @@ async function route(request, response) {
   if (method === "POST" && url.pathname === "/v1/auth/register") {
     return handleAuthOperation(request, response, "register_ip", "register_email", service.register.bind(service), 201);
   }
-  if (method === "POST" && url.pathname === "/v1/auth/login") {
-    return handleAuthOperation(
-      request, response, "login_ip", "login_email", service.login.bind(service), 200,
-      async (result) => {
-        const authenticated = await service.authenticate(result.token);
-        if (!authenticated || authenticated.user_id !== result.user?.id || authenticated.device_id !== result.deviceID) {
-          throw Error("login_session_invalid");
-        }
-        response.setHeader("X-Selective-Session-Binding", authenticated.session_id);
-        setBrowserSessionCookie(response, result.token);
-      },
-    );
+  if (method === "POST" && ["/v1/auth/login", "/v1/auth/browser/login"].includes(url.pathname)) {
+    const browser = url.pathname === "/v1/auth/browser/login";
+    if (browser) {
+      const site = request.headers["sec-fetch-site"];
+      if (!hasTrustedOrigin(request) || (site !== undefined && site !== "same-origin")) {
+        return sendError(response, 403, "invalid_origin");
+      }
+      if (request.headers.authorization !== undefined) {
+        return sendError(response, 400, "invalid_browser_authentication");
+      }
+    } else if (isBrowserRequest(request)) {
+      // Cached browser code must fail before issuing a session.
+      return sendError(response, 426, "cloud_upgrade_required");
+    }
+    return handleAuthOperation(request, response, "login_ip", "login_email", async input => {
+      const result = await service.login(input);
+      const authenticated = await service.authenticate(result.token);
+      if (!authenticated || authenticated.user_id !== result.user?.id || authenticated.device_id !== result.deviceID) {
+        throw Error("login_session_invalid");
+      }
+      response.setHeader("X-Selective-Session-Binding", authenticated.session_id);
+      setBrowserSessionCookie(response, result.token, browser);
+      return browser ? { user: result.user, deviceID: result.deviceID } : result;
+    });
   }
   if (method === "POST" && url.pathname === "/v1/auth/verify-email") {
     return handleAuthOperation(request, response, "verify_email_ip", null, service.verifyEmail.bind(service));
@@ -144,6 +156,9 @@ async function route(request, response) {
 
   if (url.pathname.startsWith("/v1/")) {
     const bearer = bearerToken(request);
+    if (bearer !== null && isBrowserRequest(request)) {
+      return sendError(response, 426, "cloud_upgrade_required");
+    }
     const cookie = bearer ? null : cookieToken(request);
     if (cookie && !["GET", "HEAD"].includes(method) && !hasTrustedOrigin(request)) {
       return sendError(response, 403, "invalid_origin");
@@ -846,7 +861,7 @@ async function requireDeviceTrustRateLimits(request, session) {
   await authRateLimiter.require("device_trust_ip", clientIPAddress(request, config.proxySharedSecret));
 }
 
-async function handleAuthOperation(request, response, ipScope, emailScope, operation, successStatus = 200, beforeSend = null) {
+async function handleAuthOperation(request, response, ipScope, emailScope, operation, successStatus = 200) {
   return handleOperation(response, async () => {
     await authRateLimiter.require(ipScope, clientIPAddress(request, config.proxySharedSecret));
     const input = await readJSON(request);
@@ -855,9 +870,7 @@ async function handleAuthOperation(request, response, ipScope, emailScope, opera
       try { email = normalizeEmail(input.email); } catch {}
       if (email) await authRateLimiter.require(emailScope, email);
     }
-    const result = await operation(input);
-    if (beforeSend) await beforeSend(result);
-    return result;
+    return operation(input);
   }, successStatus);
 }
 
@@ -901,13 +914,20 @@ function cookieToken(request) {
   return null;
 }
 
-function sessionCookie(value, maximumAge) {
-  const secure = new URL(config.publicOrigin).protocol === "https:" ? "; Secure" : "";
+function sessionCookie(value, maximumAge, forceSecure) {
+  const secure = forceSecure || new URL(config.publicOrigin).protocol === "https:" ? "; Secure" : "";
   return `${browserSessionCookie}=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maximumAge}${secure}`;
 }
 
-function setBrowserSessionCookie(response, token) {
-  response.setHeader("Set-Cookie", sessionCookie(token, config.sessionTTLDays * 86_400));
+function setBrowserSessionCookie(response, token, forceSecure) {
+  response.setHeader("Set-Cookie", sessionCookie(token, config.sessionTTLDays * 86_400, forceSecure));
+}
+
+function isBrowserRequest(request) {
+  const headers = request.headers;
+  // Node's fetch also sends Sec-Fetch-Mode. That header alone does not identify a browser.
+  return headers.origin !== undefined || headers["sec-fetch-site"] !== undefined
+    || headers["sec-fetch-dest"] !== undefined;
 }
 
 function hasTrustedOrigin(request) {

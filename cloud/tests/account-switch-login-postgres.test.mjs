@@ -74,7 +74,8 @@ async function fixture(t) {
   t.after(() => t.diagnostic(`Synthetic HTTP failure codes: ${failures.join(",") || "none"}`));
   const server = createServer(async (request, response) => {
     try {
-      if (request.url === "/v1/auth/login") {
+      if (request.url === "/v1/auth/login" || request.url === "/v1/auth/browser/login") {
+        const browser = request.url === "/v1/auth/browser/login";
         let body = "";
         for await (const chunk of request) body += chunk;
         const input = JSON.parse(body);
@@ -86,9 +87,12 @@ async function fixture(t) {
         response.writeHead(200, {
           "content-type": "application/json",
           "X-Selective-Session-Binding": session.session_id,
-        }).end(JSON.stringify(result));
+          ...(browser ? { "Set-Cookie": `sr_session=${result.token}; Path=/; HttpOnly; Secure; SameSite=Strict` } : {}),
+        }).end(JSON.stringify(browser ? { user: result.user, deviceID: result.deviceID } : result));
       } else if (request.url === "/v1/auth/logout") {
-        const session = await service.authenticate(String(request.headers.authorization ?? "").replace(/^Bearer /u, ""));
+        const bearer = String(request.headers.authorization ?? "").replace(/^Bearer /u, "");
+        const cookie = String(request.headers.cookie ?? "").match(/^sr_session=([^;]+)$/u)?.[1];
+        const session = await service.authenticate(bearer || cookie);
         if (session) await store.revokeSession(session.session_id);
         response.writeHead(204).end();
       } else throw new Error("unexpected_synthetic_route");
@@ -101,7 +105,12 @@ async function fixture(t) {
   server.listen(0, "127.0.0.1"); await once(server, "listening");
   t.after(() => new Promise(resolve => server.close(resolve)));
   const fetchValue = (path, init) => fetch(`http://127.0.0.1:${server.address().port}${path}`, init);
-  const client = vaultSync.createAuthenticatedVaultClient({ fetchValue });
+  let cookie;
+  const client = vaultSync.createAuthenticatedVaultClient({ fetchValue: async (path, options) => {
+    const response = await fetchValue(path, { ...options, headers: { ...options?.headers, ...(cookie ? { Cookie: cookie } : {}) } });
+    cookie = response.headers.get("set-cookie")?.split(";")[0] ?? cookie;
+    return response;
+  } });
   const login = (user, overrides = {}) => loginFlow({
     input: { email: user.email, password, ...overrides }, accountDevices, ensureIdentity,
     login: (input) => client.login(input),

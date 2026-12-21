@@ -590,14 +590,13 @@ try {
       protectedReads = 0;
     const authenticated = createAuthenticatedVaultClient({
       fetchValue: async (path, options) => {
-        if (path === "/v1/auth/login")
+        if (path === "/v1/auth/browser/login")
           return new Response(
             JSON.stringify({
               user: { id: accountID },
               deviceID,
-              token: "t".repeat(43),
             }),
-            { status: 200 },
+            { status: 200, headers: { "X-Selective-Session-Binding": deviceID } },
           );
         if (path === "/v1/auth/logout")
           return new Promise((resolve) => {

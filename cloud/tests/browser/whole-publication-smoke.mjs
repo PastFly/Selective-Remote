@@ -37,8 +37,8 @@ try{
     window.qa={ids:{teamID,vaultID,accountID,deviceID,recordID,secondID},identity,available:true,requests:[],commits:0,foundationWrites:0,legacyWrites:0,current:()=>current,operations,renewSession:()=>{sessionID=id();},snapshot:()=>({rootPublicKey:root.publicKey,checkpoint,certificates:[certificate]})};
     async function fetchValue(path,options={}) {
       const url=new URL(path,location.href),body=options.body?JSON.parse(options.body):null,route=url.pathname;qa.requests.push({route,method:options.method??'GET',body});
-      if(route==='/v1/auth/login')return reply({token:'s'.repeat(40),user:{id:accountID,email:'synthetic@example.test',displayName:'Synthetic Owner',username:'synthetic'},deviceID});
-      if(options.headers?.Authorization!==`Bearer ${'s'.repeat(40)}`)throw Error('missing_fixture_authentication');
+      if(route==='/v1/auth/browser/login')return Response.json({user:{id:accountID,email:'synthetic@example.test',displayName:'Synthetic Owner',username:'synthetic'},deviceID},{headers:{'X-Selective-Session-Binding':sessionID}});
+      if(options.headers?.['X-Selective-Session-Binding']!==sessionID)throw Error('missing_fixture_authentication');
       if(route.endsWith('/access-context'))return reply({formatState:'V2_ACTIVE',policyMutationAvailable:false,groupMutationAvailable:false,blockers:['crypto_publication_required']});
       if(route.includes('/access/preview')||route.includes('/access/commit')){qa.foundationWrites++;return reply({error:'crypto_publication_required'},409);}
       if(route.endsWith('/vaults')||route.endsWith('/access-vaults'))return reply({rows:[{id:vaultID,teamID,name:'Synthetic Vault',formatState:'V2_ACTIVE'}],nextCursor:null});

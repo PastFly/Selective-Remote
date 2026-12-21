@@ -527,11 +527,11 @@ test("authenticated publication adapter uses no-store routes and opaque epoch ch
       if (path === "/v1/auth/logout") return new Response(null, { status: 204 });
       return new Response(
         JSON.stringify(
-          path === "/v1/auth/login"
-            ? { user: { id: accountID }, deviceID, token: "t".repeat(43) }
+          path === "/v1/auth/browser/login"
+            ? { user: { id: accountID }, deviceID }
             : { headerHash: "a".repeat(64) },
         ),
-        { status: 200, headers: path === "/v1/auth/login" ? { "X-Selective-Session-Binding": deviceID } : {} },
+        { status: 200, headers: path === "/v1/auth/browser/login" ? { "X-Selective-Session-Binding": deviceID } : {} },
       );
     },
   });
@@ -554,8 +554,8 @@ test("authenticated publication adapter uses no-store routes and opaque epoch ch
   }
   assert.equal(calls.at(-1).options.cache, "no-store");
   assert.equal(
-    calls.at(-1).options.headers.Authorization,
-    "Bearer " + "t".repeat(43),
+    calls.at(-1).options.headers["X-Selective-Session-Binding"],
+    deviceID,
   );
   await client.logout();
   assert.equal(
@@ -855,12 +855,11 @@ test("logout synchronously removes identity before subscribers and keeps only th
     logoutHeaders;
   const client = createAuthenticatedVaultClient({
     fetchValue: async (path, options) => {
-      if (path === "/v1/auth/login")
+      if (path === "/v1/auth/browser/login")
         return new Response(
           JSON.stringify({
             user: { id: accountID },
             deviceID,
-            token: "t".repeat(43),
           }),
           { status: 200, headers: { "X-Selective-Session-Binding": deviceID } },
         );
@@ -888,7 +887,7 @@ test("logout synchronously removes identity before subscribers and keeps only th
   );
   assert.equal(client.session(), null);
   assert.equal(seenDuringEvent, null);
-  assert.equal(logoutHeaders.Authorization, "Bearer " + "t".repeat(43));
+  assert.equal(logoutHeaders["X-Selective-Session-Binding"], deviceID);
   await assert.rejects(
     client.publicationTransport().header(scope),
     /authentication_required/,
@@ -902,12 +901,12 @@ test("real authenticated 401 clears identity before subscribers and invalidates 
   let deny = false;
   const client = createAuthenticatedVaultClient({
     fetchValue: async (path) => {
-      if (path === "/v1/auth/login")
+      if (path === "/v1/auth/browser/login")
         return new Response(
           JSON.stringify({
             user: { id: f.reader.accountID },
             deviceID: f.reader.deviceID,
-            token: "t".repeat(43),
+
           }),
           { status: 200, headers: { "X-Selective-Session-Binding": f.reader.deviceID } },
         );
@@ -946,12 +945,11 @@ test("a delayed old-session 401 cannot erase a newly authenticated identity", as
   let finishRequest;
   const client = createAuthenticatedVaultClient({
     fetchValue: async (path) => {
-      if (path === "/v1/auth/login")
+      if (path === "/v1/auth/browser/login")
         return new Response(
           JSON.stringify({
             user: { id: accountID },
             deviceID,
-            token: "t".repeat(43),
           }),
           { status: 200, headers: { "X-Selective-Session-Binding": deviceID } },
         );
@@ -1072,9 +1070,9 @@ test("main browser logout clears views synchronously and cannot finish over a ne
 
 test("browser logout locks local data and reports an unconfirmed server session", async () => {
   const { completeBrowserSessionLogout } = await import("../public/app.js");
-  const token = "t".repeat(43), calls = [], deviceID = uuid();
+  const calls = [], deviceID = uuid();
   const client = createAuthenticatedVaultClient({ fetchValue: async (path) => {
-    if (path === "/v1/auth/login") return Response.json({ user: { id: uuid() }, deviceID, token },
+    if (path === "/v1/auth/browser/login") return Response.json({ user: { id: uuid() }, deviceID },
       { headers: { "X-Selective-Session-Binding": deviceID } });
     if (path === "/v1/auth/logout") return Response.json({ error: "publication_guard_unavailable" }, { status: 503 });
     throw new Error("unexpected_request");
@@ -1097,8 +1095,8 @@ async function authenticatedPublicationFixture() {
   let intercept = null;
   const authenticated = createAuthenticatedVaultClient({
     fetchValue: async (path) => {
-      if (path === "/v1/auth/login") return Response.json({
-        user: { id: f.reader.accountID }, deviceID: f.reader.deviceID, token: "t".repeat(43),
+      if (path === "/v1/auth/browser/login") return Response.json({
+        user: { id: f.reader.accountID }, deviceID: f.reader.deviceID,
       }, { headers: { "X-Selective-Session-Binding": f.reader.deviceID } });
       if (path === "/v1/auth/logout") return new Response(null, { status: 204 });
       const url = new URL(path, f.reader.endpoint), q = Object.fromEntries(url.searchParams);

@@ -14,7 +14,7 @@ export function continuationLoginRequestAllowed(value,method,origin){
  try{const url=new URL(value);if(url.origin!==origin||url.hash)return false;
   if(method==='GET'&&/^\/[a-z0-9-]+\.(js|css|svg|png|ico)$/.test(url.pathname))return !url.search||/^\?v=[0-9]+$/.test(url.search);
   if(url.search)return false;
-  if(method==='POST')return url.pathname==='/v1/auth/login';
+  if(method==='POST')return url.pathname==='/v1/auth/browser/login';
   return method==='GET'&&['/','/healthz','/v1/me','/v1/device-trust'].includes(url.pathname);
  }catch{return false;}
 }
