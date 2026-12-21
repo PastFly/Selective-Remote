@@ -512,6 +512,7 @@ private final class RecoveryController: NSObject, NSApplicationDelegate {
     private let detail = NSTextField(wrappingLabelWithString: "")
     private let retryButton = NSButton()
     private let restoreButton = NSButton()
+    private let showInstalledAppButton = NSButton()
     private let showCopiesButton = NSButton()
     private var watch: Timer?
     private var launchDeadline = Date.distantFuture
@@ -557,10 +558,7 @@ private final class RecoveryController: NSObject, NSApplicationDelegate {
             return
         }
         guard update.canLaunch() else {
-            showRecovery(message(
-                "Не удалось проверить обновление в «Программах». Можно попробовать восстановить предыдущую версию.",
-                "The update in Applications could not be verified. You can try restoring the previous version."
-            ))
+            showRecovery(unverifiedInstalledCopy)
             return
         }
         launchInFlight = true
@@ -568,15 +566,26 @@ private final class RecoveryController: NSObject, NSApplicationDelegate {
         launchDeadline = Date().addingTimeInterval(12)
         let configuration = exactConfiguration()
         configuration.arguments = ["--selective-remote-update-started", update.work.path]
-        NSWorkspace.shared.openApplication(at: update.destination, configuration: configuration) { [weak self] _, error in
-            let failed = error != nil
+        NSWorkspace.shared.openApplication(at: update.destination, configuration: configuration) { [weak self] application, error in
+            let failed = application == nil || error != nil
             Task { @MainActor in
                 guard let self, !self.diskRestored else { return }
                 self.launchInFlight = false
                 self.retryButton.isEnabled = true
-                if failed, !self.update.started() { self.showRecovery(self.instructions) }
+                if failed, !self.update.started() { self.showLaunchFailure() }
             }
         }
+    }
+
+    private func showLaunchFailure() {
+        guard update.canLaunch() else {
+            showRecovery(unverifiedInstalledCopy)
+            return
+        }
+        showRecovery(message(
+            "macOS не смогла открыть обновление. Откройте установленную копию из папки «Программы» или восстановите предыдущую версию.",
+            "macOS couldn’t open the update. Open the installed copy from Applications or restore the previous version."
+        ), canRevealInstalledApp: true)
     }
 
     private func pollLaunch() {
@@ -589,6 +598,7 @@ private final class RecoveryController: NSObject, NSApplicationDelegate {
         if diskRestored {
             openRestoredApp(at: update.origin)
         } else {
+            showInstalledAppButton.isHidden = true
             showCopiesButton.isHidden = true
             detail.stringValue = instructions
             launchCandidate()
@@ -599,12 +609,22 @@ private final class RecoveryController: NSObject, NSApplicationDelegate {
         NSWorkspace.shared.open(URL(filePath: "/System/Applications/System Settings.app"))
     }
 
+    @objc private func revealInstalledApp() {
+        guard !diskRestored else { return }
+        guard update.canLaunch() else {
+            showRecovery(unverifiedInstalledCopy)
+            return
+        }
+        NSWorkspace.shared.activateFileViewerSelecting([update.destination])
+    }
+
     @objc private func revealRecoveryCopies() {
         NSWorkspace.shared.activateFileViewerSelecting([update.work])
     }
 
     @objc private func restore() {
         guard !diskRestored else { return }
+        showInstalledAppButton.isHidden = true
         showCopiesButton.isHidden = true
         do {
             let restored = try update.restore()
@@ -677,12 +697,20 @@ private final class RecoveryController: NSObject, NSApplicationDelegate {
         )
     }
 
+    private var unverifiedInstalledCopy: String {
+        message(
+            "Не удалось проверить обновление в «Программах». Можно попробовать восстановить предыдущую версию.",
+            "The update in Applications could not be verified. You can try restoring the previous version."
+        )
+    }
+
     private func message(_ ru: String, _ en: String) -> String {
         update.russian ? ru : en
     }
 
-    private func showRecovery(_ status: String) {
+    private func showRecovery(_ status: String, canRevealInstalledApp: Bool = false) {
         detail.stringValue = status
+        showInstalledAppButton.isHidden = !canRevealInstalledApp
         guard window == nil else { return }
 
         NSApp.setActivationPolicy(.regular)
@@ -706,6 +734,11 @@ private final class RecoveryController: NSObject, NSApplicationDelegate {
         restoreButton.target = self
         restoreButton.action = #selector(restore)
         restoreButton.setAccessibilityIdentifier("restore-previous-version")
+        showInstalledAppButton.title = message("Показать в «Программах»", "Show in Applications")
+        showInstalledAppButton.bezelStyle = .rounded
+        showInstalledAppButton.target = self
+        showInstalledAppButton.action = #selector(revealInstalledApp)
+        showInstalledAppButton.setAccessibilityIdentifier("show-installed-update")
         showCopiesButton.title = message("Показать копии в Finder", "Show Copies in Finder")
         showCopiesButton.bezelStyle = .rounded
         showCopiesButton.target = self
@@ -717,7 +750,7 @@ private final class RecoveryController: NSObject, NSApplicationDelegate {
         launchActions.spacing = 8
         detail.lineBreakMode = .byWordWrapping
         detail.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        let content = NSStackView(views: [title, detail, launchActions, restoreButton, showCopiesButton])
+        let content = NSStackView(views: [title, detail, launchActions, showInstalledAppButton, restoreButton, showCopiesButton])
         content.orientation = .vertical
         content.alignment = .leading
         content.spacing = 11
