@@ -53,27 +53,32 @@ struct SyncStatusUtilityRenderedTests {
                             colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
                         ))
                         hosting.cacheDisplay(in: hosting.bounds, to: bitmap)
-                        let background = try #require(bitmap.colorAt(x: width - 12, y: 24)?.usingColorSpace(.deviceRGB))
                         var cloudPixels: Set<Int> = []
+                        var failurePixels: Set<Int> = []
                         for x in 32..<76 {
                             for y in 12..<36 {
                                 guard let pixel = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else {
                                     continue
                                 }
-                                let contrast = abs(pixel.redComponent - background.redComponent)
-                                    + abs(pixel.greenComponent - background.greenComponent)
-                                    + abs(pixel.blueComponent - background.blueComponent)
-                                if contrast > 0.3 {
+                                let r = pixel.redComponent, g = pixel.greenComponent, b = pixel.blueComponent
+                                if g > r + 0.18 && g > b + 0.12 {
                                     cloudPixels.insert(y * width + x)
+                                }
+                                if r > g + 0.18 && r > b + 0.12 {
+                                    failurePixels.insert(y * width + x)
                                 }
                             }
                         }
                         let variant = "\(english)-\(scheme)-\(width)"
-                        #expect(cloudPixels.count > 20, "\(name), \(variant)")
-                        if lifecycle == .synced {
-                            syncedPixels[variant] = cloudPixels
+                        if [.error, .conflict, .security].contains(lifecycle) {
+                            #expect(failurePixels.count > 5 && cloudPixels.isEmpty, "\(name), \(variant)")
                         } else {
-                            #expect(cloudPixels != syncedPixels[variant], "\(name) matches Synced, \(variant)")
+                            #expect(cloudPixels.count > 5 && failurePixels.isEmpty, "\(name), \(variant)")
+                            if lifecycle == .synced {
+                                syncedPixels[variant] = cloudPixels
+                            } else {
+                                #expect(cloudPixels == syncedPixels[variant], "\(name) differs from Synced, \(variant)")
+                            }
                         }
                         if let output {
                             let filename = "\(name)-\(english ? "en" : "ru")-\(scheme == .dark ? "graphite" : "light")-\(width).png"

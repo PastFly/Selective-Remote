@@ -27,6 +27,40 @@ struct MacNotificationCenterTests {
         #expect(center.attentionCount == 2)
     }
 
+    @Test("Cloud retries do not duplicate or re-notify until confirmed recovery")
+    func cloudRetryNotification() throws {
+        let suite = "SelectiveRemote.notification-retry.\(UUID())"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let center = MacNotificationCenter(defaults: defaults, installationID: local)
+        center.setAccount(accountA)
+        let sync = SyncPresentationStore()
+
+        sync.begin(.personal)
+        center.applySyncSnapshot(sync.personal, at: at)
+        #expect(center.items.isEmpty)
+        sync.recordPersonalFailure(.transientFailure)
+        center.applySyncSnapshot(sync.personal, at: at.addingTimeInterval(1))
+        let failure = try #require(center.items.first)
+        #expect(failure.kind == .syncError && center.unreadCount == 1)
+        center.markRead(failure.id, at: at.addingTimeInterval(2))
+
+        sync.begin(.personal)
+        center.applySyncSnapshot(sync.personal, at: at.addingTimeInterval(3))
+        sync.recordPersonalFailure(.transientFailure)
+        center.applySyncSnapshot(sync.personal, at: at.addingTimeInterval(4))
+        #expect(center.items.map(\.id) == [failure.id])
+        #expect(center.unreadCount == 0 && center.attentionCount == 1)
+
+        sync.recordPersonalSuccess(revision: 1)
+        center.applySyncSnapshot(sync.personal, at: at.addingTimeInterval(5))
+        #expect(center.unreadCount == 0 && center.attentionCount == 0)
+        sync.recordPersonalFailure(.transientFailure)
+        center.applySyncSnapshot(sync.personal, at: at.addingTimeInterval(6))
+        #expect(center.items.filter { $0.resolvedAt == nil }.count == 1)
+        #expect(center.unreadCount == 1)
+    }
+
     @Test("The same user UUID on another Cloud endpoint cannot load prior account cues")
     func endpointIsolation() {
         let defaults = UserDefaults(suiteName: UUID().uuidString)!
