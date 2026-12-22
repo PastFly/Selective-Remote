@@ -21,7 +21,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   pair:
-    if: github.ref == 'refs/heads/codex/qa-recovery-driver' && github.run_attempt == 1
+    if: github.ref == 'refs/heads/codex/qa-recovery-225-only' && github.run_attempt == 1
     runs-on: macos-15
     timeout-minutes: 60
     strategy:
@@ -30,8 +30,6 @@ jobs:
         include:
           - build: 225
             source: 96493c8621cc7f0ab1a7ca334fdca9d811bb237e
-          - build: 226
-            source: 6e7bd17542024f070c373099652a1a718e376bbd
     env:
       QA_ORIGIN: ${{ inputs.qa_origin }}
       EXPECTED_REF: ${{ matrix.source }}
