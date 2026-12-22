@@ -256,8 +256,10 @@ struct UpdatePublisherVerificationTests {
             contentsOf: root.appending(path: "Native/CommunityUpdateHandoff.swift"),
             encoding: .utf8
         )
-        #expect(controller.contains("if failed, !self.update.started() { self.showLaunchFailure() }"))
-        #expect(controller.contains("canRevealInstalledApp: true"))
+        #expect(controller.contains("if failed, !self.update.started() { self.showLaunchNotice(failed: true) }"))
+        #expect(controller.contains("showLaunchNotice(failed: false)"))
+        #expect(controller.contains("LaunchNotice.resolve(failed: failed, verified: update.canLaunch())"))
+        #expect(controller.contains("canRevealInstalledApp: notice.canReveal"))
         #expect(controller.contains("action = #selector(revealInstalledApp)"))
 
         let start = try #require(controller.range(of: "@objc private func revealInstalledApp()"))
