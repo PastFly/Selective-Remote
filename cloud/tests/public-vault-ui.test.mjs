@@ -305,7 +305,8 @@ async function loginLifecycleFixture({ onVaultRequest, identity = null, onAccept
     if (path === "/v1/auth/browser/login") {
       const email = JSON.parse(options.body).email;
       const id = email.startsWith("b@") ? accountB : accountA;
-      await onLoginResponse();
+      const response = await onLoginResponse();
+      if (response) return response;
       return new Response(JSON.stringify({ user: { id, email, username: "synthetic" }, deviceID }), {
         status: 200, headers: legacyServer ? {} : { "X-Selective-Session-Binding": deviceID },
       });
@@ -357,6 +358,20 @@ test("login to a legacy server shows the upgrade requirement before touching the
   assert.equal(fixture.client.session(), null);
   assert.match(fixture.calls.accountMessages.at(-1), /Обновите Cloud/u);
   assert.deepEqual(fixture.calls.sessions, []);
+  assert.equal(fixture.calls.team, 0);
+  assert.equal(fixture.context.form.elements.password.value, "");
+});
+
+test("a browser login upgrade response shows recovery guidance without starting a session", async () => {
+  const fixture = await loginLifecycleFixture({
+    onLoginResponse: async () => Response.json({ error: "cloud_upgrade_required" }, { status: 426 }),
+    onVaultRequest: async () => { throw new Error("unexpected_vault_request"); },
+  });
+  await fixture.submit();
+  assert.equal(fixture.client.session(), null);
+  assert.match(fixture.calls.accountMessages.at(-1), /Обновите Cloud/u);
+  assert.deepEqual(fixture.calls.sessions, []);
+  assert.equal(fixture.calls.personal, 0);
   assert.equal(fixture.calls.team, 0);
   assert.equal(fixture.context.form.elements.password.value, "");
 });
