@@ -21,17 +21,15 @@ concurrency:
   cancel-in-progress: false
 jobs:
   pair:
-    if: github.ref == 'refs/heads/codex/qa-sealed-pair-driver' && github.run_attempt == 1
+    if: github.ref == 'refs/heads/codex/qa-224-only' && github.run_attempt == 1
     runs-on: macos-15
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         include:
-          - build: 223
-            source: c7dd3387dc630f7676aa2f50adb77b6eefea4710
           - build: 224
-            source: d6fd7d0a15c64df0e4f0d36519c4d96f634d8823
+            source: 24bf04d0d2cedf9381d6ccc1843b5557fe16511c
     env:
       QA_ORIGIN: ${{ inputs.qa_origin }}
       EXPECTED_REF: ${{ matrix.source }}
