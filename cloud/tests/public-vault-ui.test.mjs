@@ -2265,6 +2265,34 @@ test("record editor shows only the fields relevant to the selected type", () => 
   });
 });
 
+test("Personal RDP edits preserve a custom port and switching to RDP applies the default", async () => {
+  const { runInNewContext } = await import("node:vm");
+  const source = await readFile(new URL("../public/app.js", import.meta.url), "utf8");
+  const start = source.indexOf("function updateLabels()");
+  const end = source.indexOf("function render()", start);
+  const change = source.indexOf('hostProtocol.addEventListener("change"');
+  const stop = source.indexOf('cancelButton.addEventListener("click"', change);
+  assert.ok(start >= 0 && end > start && change > end && stop > change);
+
+  let onChange;
+  const hostPort = { value: "3391" };
+  const hostProtocol = { value: "rdp", addEventListener(_, listener) { onChange = listener; } };
+  const fields = "targetLabel secretLabel titleRow title saveButton snippetFolderRow snippetFolder secret targetRow target hostFields secretRow";
+  runInNewContext(source.slice(start, end) + source.slice(change, stop) + "updateLabels();", {
+    ...Object.fromEntries(fields.split(" ").map((name) => [name, {}])),
+    hostProtocol, hostPort, type: { value: "host" }, conflictMode: false,
+    recordFormFieldVisibility, setText() {}, documentValue: { querySelector: () => null },
+  });
+  assert.equal(hostPort.disabled, true);
+  assert.equal(hostPort.value, "3391");
+  hostProtocol.value = "ssh";
+  onChange();
+  assert.equal(hostPort.value, "22");
+  hostProtocol.value = "rdp";
+  onChange();
+  assert.equal(hostPort.value, "3389");
+});
+
 test("Personal record edit populates its layout before the dialog becomes visible", async () => {
   const application = await readFile(new URL("../public/app.js", import.meta.url), "utf8");
   const start = application.indexOf("function beginEdit(record)");

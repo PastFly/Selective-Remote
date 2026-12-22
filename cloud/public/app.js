@@ -1276,7 +1276,6 @@ export async function initializeLocalVault({
     hostFields.hidden = !visibility.hostFields;
     secretRow.hidden = !visibility.secret;
     hostPort.disabled = !visibility.hostFields || !["ssh", "telnet"].includes(hostProtocol.value);
-    if (hostProtocol.value === "rdp") hostPort.value = "3389";
     if (hostProtocol.value === "serial") hostPort.value = "1";
   }
 
@@ -1595,6 +1594,7 @@ export async function initializeLocalVault({
   hostProtocol.addEventListener("change", () => {
     if (hostProtocol.value === "ssh") hostPort.value = "22";
     if (hostProtocol.value === "telnet") hostPort.value = "23";
+    if (hostProtocol.value === "rdp") hostPort.value = "3389";
     updateLabels();
   });
   cancelButton.addEventListener("click", () => {
