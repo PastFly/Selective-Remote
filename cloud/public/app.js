@@ -489,6 +489,7 @@ export function personalHostEditorValues(record) {
   let profile = null;
   try { if (data.profile) profile = decodePortableRecord(data.profile); } catch { /* outer fields remain usable */ }
   const connectionType = String(profile?.connectionType ?? data.connectionType ?? "ssh");
+  const profilePort = connectionType === "ssh" || connectionType === "telnet" ? profile?.sshPort : undefined;
   const address = connectionType === "serial"
     ? String(profile?.serialDevicePath ?? data.address ?? "")
     : String(profile?.host ?? data.address ?? "");
@@ -496,7 +497,7 @@ export function personalHostEditorValues(record) {
     title: String(profile?.friendlyName ?? data.title ?? ""),
     address,
     protocol: ["ssh", "rdp", "telnet", "serial"].includes(connectionType) ? connectionType : "ssh",
-    port: Number(profile?.sshPort ?? data.port ?? (connectionType === "telnet" ? 23 : connectionType === "rdp" ? 3389 : 22)),
+    port: Number(profilePort ?? data.port ?? (connectionType === "telnet" ? 23 : connectionType === "rdp" ? 3389 : 22)),
     username: String(profile?.username ?? data.username ?? ""),
     folder: String(profile?.group ?? data.folder ?? ""),
     tags: Array.isArray(profile?.tags ?? data.tags) ? (profile?.tags ?? data.tags).join(", ") : "",

@@ -2177,6 +2177,14 @@ test("Personal Vault editor preserves native fields and maps decrypted form valu
   );
 });
 
+test("Personal RDP details ignore the native profile's dormant SSH port", () => {
+  for (const [connectionType, port] of [["rdp", 3389], ["ssh", 2222], ["telnet", 2222]]) {
+    const profile = Buffer.from(JSON.stringify({ connectionType, sshPort: 2222 })).toString("base64url");
+    assert.equal(personalHostEditorValues({ data: { profile } }).port, port);
+  }
+  assert.equal(personalHostEditorValues({ data: { connectionType: "rdp", port: 3391 } }).port, 3391);
+});
+
 test("Personal Host editor updates organization and the embedded native profile together", () => {
   const profile = {
     id: "44444444-4444-4444-8444-444444444444", connectionType: "ssh",
