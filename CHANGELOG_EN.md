@@ -1,3 +1,9 @@
+## 0.32.18
+
+- The Cloud indicator stays green during normal sync and returns to green when the connection recovers after an error.
+- Use Settings → Help to report a bug or suggest an idea. Both actions open a form before you continue to GitHub.
+- If macOS cannot launch an installed update, the recovery window lets you reveal the installed copy in Applications.
+
 ## 0.32.17
 
 - Team Management opens in a separate, resizable window. Its Hosts tab shows folders and connections for the selected team. Search for a host and open it in the main window.
