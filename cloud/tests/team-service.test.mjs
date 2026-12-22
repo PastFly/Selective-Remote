@@ -626,6 +626,21 @@ test("member and shared-Vault operations preserve explicit Team scope", async ()
   }
 });
 
+test("legacy and paged member lists use username for blank display names", async () => {
+  const store = new TeamStore();
+  const list = store.listTeamMembers.bind(store);
+  store.listTeamMembers = async (...args) => {
+    const result = await list(...args);
+    (result.rows ?? result)[0].display_name = "   ";
+    return result;
+  };
+  const service = new CloudService(store, config);
+  for (const query of [undefined, { limit: "25" }]) {
+    const { members } = await service.listTeamMembers(session, teamID, query);
+    assert.equal(members[0].displayName, "owner");
+  }
+});
+
 test("member directory query is normalized without changing the legacy response contract", async () => {
   const store = new TeamStore();
   const service = new CloudService(store, config);

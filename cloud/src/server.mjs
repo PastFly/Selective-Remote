@@ -8,7 +8,7 @@ import { PostgresStore } from "./postgres-store.mjs";
 import { AuthRateLimiter } from "./rate-limiter.mjs";
 import { clientIPAddress } from "./request-security.mjs";
 import { isUUID, normalizeEmail } from "./security.mjs";
-import { CloudService } from "./service.mjs";
+import { CloudService, publicDisplayName } from "./service.mjs";
 import { DeviceTrustStore } from "./device-trust-store.mjs";
 import { DeviceTrustService } from "./device-trust-service.mjs";
 import { publicOperationError } from "./service-error.mjs";
@@ -216,7 +216,7 @@ async function route(request, response) {
         id: session.user_id,
         email: session.email,
         username: session.username,
-        displayName: session.display_name,
+        displayName: publicDisplayName(session),
         deviceID: session.device_id,
       });
     }
