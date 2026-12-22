@@ -712,7 +712,14 @@ export function createAuthenticatedVaultClient({ fetchValue = globalThis.fetch, 
           || response.status === 400 && result.error === "invalid_device";
         const code = deviceError || ["invalid_credentials", "email_not_verified", "rate_limited", "cloud_upgrade_required"].includes(result.error)
           ? result.error : "login_failed";
-        throw new Error(code);
+        const error = new Error(code);
+        // A legacy route can return a generic denial. Only an explicit upgrade
+        // code identifies a version mismatch. Keep the existing login error.
+        if (code === "login_failed" && (response.status === 426 ||
+            (response.status === 401 && result.error === "unauthorized"))) {
+          error.refreshLoginPage = true;
+        }
+        throw error;
       }
       if (Object.keys(result).some(key => key !== "user" && key !== "deviceID")) {
         throw new Error("login_failed");

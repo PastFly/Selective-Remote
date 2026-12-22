@@ -88,6 +88,7 @@ html[data-account-action-only="true"] .shell > :not(.verification) { display:non
 .auth-tabs button[aria-selected="true"] { color:#092018; background:var(--accent); box-shadow:0 6px 18px #75e0b426; }
 .auth-tabs button:disabled { cursor:not-allowed; opacity:.55; }
 #cloud-account .auth-tabs button:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+#cloud-login-reload { margin:0 0 16px; }
 .auth-message { min-height:40px; margin:0 0 16px; color:var(--muted); line-height:1.45; font-size:14px; }
 .auth-message.error { color:#ffb4a6; }.auth-message.success { color:var(--accent2); }
 .auth-form { display:grid; gap:9px; }.auth-form.compact { padding-top:5px; }

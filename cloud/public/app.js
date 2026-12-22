@@ -745,7 +745,7 @@ export function vaultStorageCompatibilityMessage(code) {
 
 export function cloudCompatibilityMessage(code) {
   return code === "cloud_upgrade_required"
-    ? "Эта версия Cloud не поддерживает безопасную сессию. Обновите Cloud, затем войдите снова. Сохранённые данные не изменены."
+    ? "Версии страницы и сервера Cloud несовместимы. Обновите страницу и войдите снова. Если ошибка повторится, попросите администратора обновить Cloud. Сохранённые данные не изменены."
     : null;
 }
 
@@ -5270,7 +5270,12 @@ export async function initializeCloudAccount({
     if (results.some(result => result === false)) throw new Error("local_vault_cleanup_unconfirmed");
   });
 
+  let startupCompatibilityMessage = null;
+  const reloadLogin = documentValue.querySelector("#cloud-login-reload");
+  reloadLogin?.addEventListener("click", () => documentValue.defaultView.location.reload());
+
   function setAccountMessage(value, tone = null) {
+    if (reloadLogin) reloadLogin.hidden = !startupCompatibilityMessage || value !== startupCompatibilityMessage;
     setText(message, value);
     message.classList.toggle("error", tone === "error");
     message.classList.toggle("success", tone === "success");
@@ -5528,7 +5533,6 @@ export async function initializeCloudAccount({
   });
   globalThis.addEventListener?.("online", () => { void backgroundPersonalVaultSync(); });
 
-  let startupCompatibilityMessage = null;
   function setAuthMode(mode) {
     const registrationAvailable = metadata?.registrationEnabled === true || Boolean(initialTeamInvitationToken);
     const registrationSelected = mode === "registration";
@@ -5736,7 +5740,10 @@ export async function initializeCloudAccount({
     }
     const button = form.querySelector("button");
     const attempt = ++loginAttempt, inputRevision = loginInputRevision;
-    startupCompatibilityMessage = null;
+    if (startupCompatibilityMessage) {
+      startupCompatibilityMessage = null;
+      setAccountMessage("");
+    }
     let operationGeneration = client.sessionGeneration(), authenticatedAccountID = null;
     const isCurrent = () => attempt === loginAttempt && client.sessionGeneration() === operationGeneration
       && (authenticatedAccountID === null || client.session()?.id === authenticatedAccountID);
@@ -5836,20 +5843,19 @@ export async function initializeCloudAccount({
         return;
       }
       const code = String(error?.message ?? "");
-      if (code === "cloud_upgrade_required") {
-        startupCompatibilityMessage = cloudCompatibilityMessage(code);
+      if (code === "cloud_upgrade_required" || error?.refreshLoginPage === true) {
+        startupCompatibilityMessage = cloudCompatibilityMessage(code) ?? "Сервер отклонил вход. Обновите страницу и войдите снова.";
         if (loginInputRevision === inputRevision) form.elements.password.value = "";
       }
       const messages = {
         vault_storage_upgrade_blocked: vaultStorageCompatibilityMessage(code),
-        cloud_upgrade_required: cloudCompatibilityMessage(code),
         invalid_credentials: "Неверная электронная почта или пароль.",
         email_not_verified: "Сначала подтвердите почту по ссылке из письма.",
         rate_limited: "Слишком много попыток входа. Повторите позже.",
         device_conflict: "Сохранённое устройство связано с другим аккаунтом. Войдите в отдельном профиле браузера; сохранённые ключи не изменены.",
         invalid_device: "Устройство отозвано или его ключ не совпадает. Войдите с доверенного устройства.",
       };
-      setAccountMessage(messages[code] ?? "Не удалось войти. Проверьте соединение и повторите попытку.", "error");
+      setAccountMessage(startupCompatibilityMessage ?? messages[code] ?? "Не удалось войти. Проверьте соединение и повторите попытку.", "error");
     } finally {
       if (attempt === loginAttempt) button.disabled = false;
     }

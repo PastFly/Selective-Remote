@@ -66,12 +66,12 @@ import {
 
 test("unsupported Cloud sessions present an upgrade message in both languages", async () => {
   const message = application.cloudCompatibilityMessage("cloud_upgrade_required");
-  assert.match(message, /Обновите Cloud/u);
+  assert.match(message, /Обновите страницу/u);
   assert.match(message, /Сохранённые данные не изменены/u);
   assert.equal(application.cloudCompatibilityMessage("authentication_required"), null);
   const i18n = await readFile(new URL("../public/i18n.js", import.meta.url), "utf8");
   assert.ok(i18n.includes(JSON.stringify(message)));
-  assert.match(i18n, /Update Cloud, then sign in again\. Your saved data has not been changed\./u);
+  assert.match(i18n, /Reload the page and sign in again\. If this continues, ask your administrator to update Cloud\. Your saved data has not been changed\./u);
 });
 
 test("Team role labels follow the active RU and EN locale", () => {
@@ -356,7 +356,7 @@ test("login to a legacy server shows the upgrade requirement before touching the
   const fixture = await loginLifecycleFixture({ legacyServer: true, onVaultRequest: async () => { throw Error("unexpected_vault_request"); } });
   await fixture.submit();
   assert.equal(fixture.client.session(), null);
-  assert.match(fixture.calls.accountMessages.at(-1), /Обновите Cloud/u);
+  assert.match(fixture.calls.accountMessages.at(-1), /Обновите страницу/u);
   assert.deepEqual(fixture.calls.sessions, []);
   assert.equal(fixture.calls.team, 0);
   assert.equal(fixture.context.form.elements.password.value, "");
@@ -369,11 +369,31 @@ test("a browser login upgrade response shows recovery guidance without starting 
   });
   await fixture.submit();
   assert.equal(fixture.client.session(), null);
-  assert.match(fixture.calls.accountMessages.at(-1), /Обновите Cloud/u);
+  assert.match(fixture.calls.accountMessages.at(-1), /Обновите страницу/u);
   assert.deepEqual(fixture.calls.sessions, []);
   assert.equal(fixture.calls.personal, 0);
   assert.equal(fixture.calls.team, 0);
   assert.equal(fixture.context.form.elements.password.value, "");
+});
+
+test("login guidance separates an upgrade, a generic denial and invalid credentials", async () => {
+  for (const [status, error, expected, refresh] of [
+    [426, "upgrade_required", /Сервер отклонил вход/u, true],
+    [401, "unauthorized", /Сервер отклонил вход/u, true],
+    [401, "invalid_credentials", /Неверная электронная почта или пароль/u, false],
+  ]) {
+    let attempts = 0;
+    const fixture = await loginLifecycleFixture({
+      onLoginResponse: async () => { attempts++; return Response.json({ error }, { status }); },
+      onVaultRequest: async () => { throw new Error("unexpected_vault_request"); },
+    });
+    await fixture.submit();
+    assert.equal(attempts, 1);
+    assert.equal(fixture.client.session(), null);
+    assert.match(fixture.calls.accountMessages.at(-1), expected);
+    assert.equal(Boolean(fixture.context.startupCompatibilityMessage), refresh);
+    assert.doesNotMatch(fixture.calls.accountMessages.at(-1), /несовместимы|истекла/u);
+  }
 });
 
 test("a delayed legacy-server rejection does not clear a newer password entry", async () => {
@@ -559,7 +579,7 @@ test("startup on a legacy server explains the upgrade and leaves the Vault close
   const fixture = await startupLifecycleFixture({ unsupportedServer: true, requestVault: async () => { throw Error("unexpected_vault_request"); } });
   await fixture.pending;
   assert.deepEqual(fixture.calls.sessions, [null]);
-  assert.match(fixture.calls.accountMessages.at(-1), /Обновите Cloud/u);
+  assert.match(fixture.calls.accountMessages.at(-1), /Обновите страницу/u);
   // Initial navigation calls setAuthMode after startup and must not erase the warning.
   const { runInNewContext } = await import("node:vm");
   Object.assign(fixture.context, { metadata: { registrationEnabled: false }, initialTeamInvitationToken: null,
@@ -570,7 +590,7 @@ test("startup on a legacy server explains the upgrade and leaves the Vault close
   assert.ok(start >= 0 && end > start);
   runInNewContext(fixture.source.slice(start, end) + "\nglobalThis.navigateToLogin = setAuthMode;", fixture.context);
   fixture.context.navigateToLogin("login");
-  assert.match(fixture.calls.accountMessages.at(-1), /Обновите Cloud/u);
+  assert.match(fixture.calls.accountMessages.at(-1), /Обновите страницу/u);
 });
 
 test("deferred storage does not restore a session or touch account Vault state", async () => {
