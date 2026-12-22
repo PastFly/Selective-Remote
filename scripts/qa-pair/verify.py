@@ -7,7 +7,7 @@ import community_dmg_metadata as metadata
 from community_release_candidate import update_configuration, UPDATE_METADATA
 from community_update_vm import mounted, run
 from community_install_smoke import verified_image
-refs={'c7dd3387dc630f7676aa2f50adb77b6eefea4710':('0.32.17',223),'d6fd7d0a15c64df0e4f0d36519c4d96f634d8823':('0.32.18',224)}
+refs={'96493c8621cc7f0ab1a7ca334fdca9d811bb237e':('0.32.18',225),'6e7bd17542024f070c373099652a1a718e376bbd':('0.32.18',226)}
 import re
 origin=os.environ['QA_ORIGIN']
 if not re.fullmatch(r'https://[a-z0-9.-]+:41749',origin):
