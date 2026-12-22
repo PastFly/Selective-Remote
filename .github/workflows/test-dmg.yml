@@ -1,128 +1,101 @@
 name: Test DMG
-
 on:
-  pull_request:
-    branches: [main]
   workflow_dispatch:
     inputs:
-      candidate_sha:
-        description: Exact source SHA for an unpublished Community release candidate
-        type: string
-        required: false
       artifact_recipient:
-        description: Public RSA X.509 recipient certificate for the candidate archive
+        description: Public QA transport RSA certificate only
         type: string
-        required: false
-
+        required: true
+      qa_origin:
+        description: QA HTTPS origin without a trailing slash
+        type: string
+        required: true
+      qa_verifier:
+        description: Base64 public QA updater key only
+        type: string
+        required: true
 permissions:
   contents: read
-
 concurrency:
-  group: test-dmg-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
-
+  group: sealed-pair-223-224
+  cancel-in-progress: false
 jobs:
-  build:
-    name: Build ARM64 test DMG
+  pair:
+    if: github.ref == 'refs/heads/codex/qa-sealed-pair-driver' && github.run_attempt == 1
     runs-on: macos-15
-    timeout-minutes: 45
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_16.2.app/Contents/Developer
-      SELECTIVEREMOTE_UPDATE_FEED_URL: https://raw.githubusercontent.com/PastFly/Selective-Remote/main/Resources/updates.json
-      SELECTIVEREMOTE_RELEASE_MODE: community
-      SELECTIVEREMOTE_TEST_DMG: "1"
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-
-      - name: Select Swift 6 toolchain
-        run: |
-          xcodebuild -version
-          swift --version
-          swift --version | grep -E 'Swift version 6\.'
-
-      - name: Install build dependencies
-        run: |
-          brew update
-          brew install freerdp sdl3
-
-      - name: Test DMG identity and integrity checks
-        run: python3 -m unittest discover -s scripts/tests -p 'test_community_dmg_metadata.py'
-
-      - name: Build ad-hoc signed DMG
-        if: ${{ !inputs.candidate_sha }}
-        run: ./scripts/build_app.sh
-
-      - name: Build unpublished Community release candidate
-        if: ${{ inputs.candidate_sha }}
-        env:
-          SR_COMMUNITY_RELEASE_SHA: ${{ inputs.candidate_sha }}
-          SR_COMMUNITY_ARTIFACT_RECIPIENT: ${{ inputs.artifact_recipient }}
-        run: python3 scripts/tests/community_release_candidate.py build
-
-      - name: Encrypt Community candidate for operator acceptance
-        if: ${{ inputs.candidate_sha }}
-        env:
-          SR_COMMUNITY_RELEASE_SHA: ${{ inputs.candidate_sha }}
-          SR_COMMUNITY_ARTIFACT_RECIPIENT: ${{ inputs.artifact_recipient }}
-        run: python3 scripts/tests/community_release_candidate.py seal
-
-      - name: Retain sealed Community candidate
-        if: ${{ inputs.candidate_sha }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: SelectiveRemote-community-candidate-${{ github.run_id }}-arm64
-          path: |
-            dist/candidate.cms
-            dist/*.dmg.json
-          if-no-files-found: error
-          retention-days: 7
-
-      - name: Test packaged managed Jump Host transport
-        run: python3 Tests/SSHPasswordE2E/run_managed_transport.py "dist/Selective Remote.app/Contents/Helpers/SelectiveRemoteSSHProxy"
-
-      - name: Smoke-test clean launch and replacement of the Community candidate
-        if: ${{ inputs.candidate_sha }}
-        env:
-          SR_COMMUNITY_RELEASE_SHA: ${{ inputs.candidate_sha }}
-        run: |
-          python3 scripts/tests/community_install_smoke.py dist clean
-          if /usr/bin/defaults read local.selectiveremote >/dev/null 2>&1; then
-            /usr/bin/defaults delete local.selectiveremote
-          fi
-          python3 scripts/tests/community_install_smoke.py dist upgrade
-
-      - name: Upload test DMG
-        if: ${{ !inputs.candidate_sha }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: SelectiveRemote-test-${{ github.event.pull_request.number || github.run_number }}-arm64
-          path: |
-            dist/*.dmg
-            dist/*.dmg.sha256
-            dist/*.dmg.json
-          if-no-files-found: error
-          retention-days: 7
-
-  install:
-    name: Test DMG install (${{ matrix.scenario }})
-    if: ${{ !inputs.candidate_sha }}
-    needs: build
-    runs-on: macos-15
-    timeout-minutes: 12
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        scenario: [clean, upgrade]
+        include:
+          - build: 223
+            source: c7dd3387dc630f7676aa2f50adb77b6eefea4710
+          - build: 224
+            source: d6fd7d0a15c64df0e4f0d36519c4d96f634d8823
+    env:
+      QA_ORIGIN: ${{ inputs.qa_origin }}
+      EXPECTED_REF: ${{ matrix.source }}
+      DEVELOPER_DIR: /Applications/Xcode_16.2.app/Contents/Developer
+      SELECTIVEREMOTE_RELEASE_MODE: community
+      SELECTIVEREMOTE_TEST_DMG: '1'
+      SELECTIVEREMOTE_COMMUNITY_UPDATE_PUBLIC_KEY: ${{ inputs.qa_verifier }}
+      SELECTIVEREMOTE_COMMUNITY_UPDATE_FEED_URL: ${{ inputs.qa_origin }}/stable.json
+      SELECTIVEREMOTE_COMMUNITY_PRERELEASE_UPDATE_FEED_URL: ${{ inputs.qa_origin }}/prerelease.json
+      SELECTIVEREMOTE_COMMUNITY_UPDATE_STORAGE_EPOCH: '1'
     steps:
       - uses: actions/checkout@v6
         with:
+          ref: ${{ github.sha }}
+          path: driver
           persist-credentials: false
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v6
         with:
-          name: SelectiveRemote-test-${{ github.event.pull_request.number || github.run_number }}-arm64
-          path: downloaded-dmg
-      - name: Launch the verified DMG in an offline test session
-        run: python3 scripts/tests/community_install_smoke.py downloaded-dmg ${{ matrix.scenario }}
+          ref: ${{ matrix.source }}
+          path: source
+          persist-credentials: false
+      - name: Check isolated runner and certificate
+        working-directory: source
+        env:
+          RECIPIENT: ${{ inputs.artifact_recipient }}
+        run: |
+          set -euo pipefail
+          [[ "$RUNNER_ENVIRONMENT" == github-hosted && "$(uname -m)" == arm64 ]]
+          [[ "$(git rev-parse HEAD)" == "$EXPECTED_REF" && -z "$(git status --porcelain)" ]]
+          [[ "$(python3 scripts/tests/community_dmg_metadata.py settings)" == *" ${{ matrix.build }}" ]]
+          python3 -B ../driver/scripts/qa-pair/verify.py --preflight
+          swift --version | grep -E 'Swift version 6\.'
+          brew update
+          brew install freerdp sdl3
+          printf '%s\n' "$RECIPIENT" > "$RUNNER_TEMP/recipient.pem"
+          "$(brew --prefix openssl@3)/bin/openssl" x509 -in "$RUNNER_TEMP/recipient.pem" -noout -checkend 7200
+      - name: Test and build
+        working-directory: source
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover -s scripts/tests -p 'test_community_dmg_metadata.py'
+          ./scripts/build_app.sh
+          python3 Tests/SSHPasswordE2E/run_managed_transport.py "dist/Selective Remote.app/Contents/Helpers/SelectiveRemoteSSHProxy"
+          python3 -B ../driver/scripts/qa-pair/verify.py
+      - name: Encrypt verified Test DMG
+        working-directory: source/dist
+        run: |
+          set -euo pipefail
+          umask 077
+          files=(SelectiveRemote-*-"${{ matrix.build }}"-test-arm64.dmg)
+          [[ ${#files[@]} == 1 && -f "${files[0]}" ]]
+          f="${files[0]}"
+          mkdir "$GITHUB_WORKSPACE/sealed"
+          tar -cf "$RUNNER_TEMP/pair.tar" "$f" "$f.sha256" "$f.json"
+          "$(brew --prefix openssl@3)/bin/openssl" cms -encrypt -binary -aes-256-gcm \
+            -in "$RUNNER_TEMP/pair.tar" -outform DER -out "$GITHUB_WORKSPACE/sealed/candidate.cms" \
+            -recip "$RUNNER_TEMP/recipient.pem" -keyopt rsa_padding_mode:oaep -keyopt rsa_oaep_md:sha256
+          test -s "$GITHUB_WORKSPACE/sealed/candidate.cms"
+          cp "$f.json" "$GITHUB_WORKSPACE/sealed/receipt.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sealed-qa-${{ matrix.build }}-${{ github.run_id }}
+          path: |
+            sealed/candidate.cms
+            sealed/receipt.json
+          if-no-files-found: error
+          retention-days: 1
