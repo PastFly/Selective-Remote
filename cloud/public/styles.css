@@ -954,7 +954,8 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 .workspace-sync-details>summary { min-height:40px; cursor:pointer; list-style:none; }
 .workspace-sync-details>summary::-webkit-details-marker { display:none; }
 .workspace-sync-details>summary:focus-visible { outline:2px solid var(--accent); outline-offset:3px; }
-.workspace-sync-details[open]>summary[data-tooltip]::after { display:none; }
+.workspace-sync-details[open]>summary[data-tooltip]::after,
+.vault-utility-menu[open]>summary[data-tooltip]::after { display:none; }
 .workspace-sync-state[data-state="unknown"] i,.workspace-sync-state[data-state="signedOut"] i,.workspace-sync-state[data-state="locked"] i { background:#87928d; box-shadow:none; }
 .workspace-sync-state[data-state="attention"] i { background:#f1bb61; box-shadow:none; }
 .workspace-sync-state[data-state="syncing"] i { background:var(--accent); }
@@ -1130,14 +1131,29 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
   gap:7px;
   width:max-content;
   min-width:230px;
+  max-height:70vh;
+  overflow:auto;
   padding:10px;
   border:1px solid var(--line);
   border-radius:13px;
-  background:#08110ef5;
+  background:var(--surface-raised);
   box-shadow:0 22px 60px #000a;
   text-align:left;
 }
-.vault-utility-menu-panel button { width:100%; margin:0; text-align:left; }
+.vault-utility-menu-panel button {
+  width:100%;
+  min-height:42px;
+  margin:0;
+  padding:10px 14px;
+  border-radius:10px;
+  text-align:left;
+  font:inherit;
+  font-weight:750;
+  cursor:pointer;
+}
+.local-vault .vault-utility-menu-panel button { border:1px solid var(--line); background:transparent; color:var(--ink); }
+.local-vault .vault-utility-menu-panel button:enabled:hover { background:var(--hover); }
+.vault-utility-menu-panel button:disabled { background:var(--control-surface-disabled); color:var(--text-disabled); cursor:default; }
 .vault-toolbar-compact { align-items:center; min-height:58px; padding:10px 0; }
 .vault-toolbar-status { display:flex; align-items:center; gap:13px; min-width:0; }
 .vault-toolbar-status h3 { flex:0 1 auto; margin:0; white-space:nowrap; }
@@ -1151,7 +1167,6 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
   white-space:nowrap;
   font-size:12px;
 }
-:root[data-theme="light"] .vault-utility-menu-panel { background:#f8fcfaf5; }
 
 .device-vault-orbit>i {
   left:var(--device-x);

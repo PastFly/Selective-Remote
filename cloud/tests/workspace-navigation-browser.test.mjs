@@ -68,6 +68,14 @@ async function checkVaultMenu(page, scope, screenshot) {
   const openMenus = page.locator("#cloud-workspace details[open]");
   await summary.press("Enter");
   assert.equal(await menu.evaluate(node => node.open), true);
+  assert.equal(await summary.evaluate(node => getComputedStyle(node, "::after").display), "none",
+    "an open Vault menu should hide its tooltip");
+  const buttons = menu.locator("button:visible");
+  assert.ok(await buttons.count() > 0);
+  assert.ok(await buttons.evaluateAll(items => items.every(button => {
+    const rect = button.getBoundingClientRect();
+    return rect.height >= 42 && rect.left >= 0 && rect.right <= innerWidth;
+  })), "Vault actions fit the viewport and are at least as tall as the menu trigger");
   if (screenshot) await page.screenshot({ path: screenshot });
   if (await menu.locator("button:enabled:visible").count()) {
     await page.keyboard.press("Tab");
