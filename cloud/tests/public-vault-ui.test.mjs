@@ -1973,6 +1973,10 @@ test("Personal Vault state copy distinguishes authentication from encryption in 
     description: "Сессия аккаунта активна, но ключ Personal Vault недоступен. Попробуйте подтвердить пароль или открыть другую вкладку, где Vault уже открыт. После сброса пароля доступ к данным может не восстановиться.",
     action: "Восстановить доступ",
   });
+  const pending = personalVaultStatePresentation("enrollment_pending");
+  assert.match(pending.title, /Создание Personal Vault/u);
+  assert.match(pending.description, /вкладк/u);
+  assert.equal(pending.action, null);
   assert.equal(personalVaultStatePresentation("unlocked"), null);
   assert.match(i18n, /Personal Vault has not been created for this account yet/u);
   assert.match(i18n, /Confirm password and create Vault/u);
@@ -3362,17 +3366,36 @@ test("a stopped writer does not hide a Personal Vault already decrypted by norma
   const local = { status: async () => "unlocked" };
   const context = {
     vault: local,
-    client: {},
+    client: { sessionGeneration: () => 1 },
+    pendingEnrollment: null, teamWorkspace: null, tabs: {}, form: {}, registrationForm: {},
+    recoveryFormAccount: {}, registrationSuccess: {}, signedIn: {}, syncButton: {},
+    accountName: {}, usernameForm: null, setText() {},
+    onSessionChange: user => actions.push(user.id),
     capturePersonalVaultSession: () => ({ accountID: "test-account", requireCurrent() {} }),
     bootstrapPersonalVault: async () => { throw new Error("vault_write_temporarily_unavailable"); },
     vaultUI: { mode: (mode) => actions.push(mode), render: () => actions.push("render") },
     documentValue: {},
-    publishSyncObservation: (_document, observation) => actions.push(observation.code),
+    publishSyncObservation: (_document, observation) => {
+      assert.equal(observation.recipient, "test-account");
+      actions.push(observation.code ?? observation.result.status);
+    },
   };
   runInNewContext(source.slice(start, end), context);
+  const sessionStart = source.indexOf("  let sessionPresentationEpoch =");
+  const sessionEnd = source.indexOf("  function setSettingsMessage(", sessionStart);
+  assert.ok(sessionStart >= 0 && sessionEnd > sessionStart);
+  runInNewContext(source.slice(sessionStart, sessionEnd), context);
   const result = await context.unlockAndSyncPersonalVault("synthetic passphrase");
   assert.equal(result.status, "local_only");
-  assert.deepEqual(actions, ["unlocked", "render", "vault_write_temporarily_unavailable"]);
+  const user = { id: "test-account" };
+  context.showSession(user, result);
+  assert.deepEqual(actions, ["unlocked", "render", "test-account", "vault_write_temporarily_unavailable"]);
+  actions.length = 0;
+  context.showSession(user, { status: "conflict" });
+  assert.deepEqual(actions, ["test-account", "conflict"]);
+  actions.length = 0;
+  context.showSession(user, { status: "enrollment_pending" });
+  assert.deepEqual(actions, ["test-account"]);
 
   local.status = async () => "empty";
   actions.length = 0;

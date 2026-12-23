@@ -1285,14 +1285,11 @@ export async function initializeLocalVault({
   }
 
   function clearConflictUI() {
-    conflictMode = false;
-    if (createButton) createButton.disabled = false;
+    // Background refresh also calls this while a record draft is open.
+    if (conflictMode) setConflictMode(false);
     conflictPanel.hidden = true;
     conflictForm.reset();
     conflictList.replaceChildren();
-    for (const control of recordForm.querySelectorAll("input, select, textarea, button")) control.disabled = false;
-    for (const button of records.querySelectorAll("button")) button.disabled = false;
-    for (const button of snippetActions?.querySelectorAll("button") ?? []) button.disabled = false;
     conflictResetListener();
   }
 
@@ -1302,6 +1299,11 @@ export async function initializeLocalVault({
     for (const control of recordForm.querySelectorAll("input, select, textarea, button")) control.disabled = active;
     for (const button of records.querySelectorAll(".record-actions button, [data-snippet-create-child]")) button.disabled = active;
     for (const button of snippetActions?.querySelectorAll("button") ?? []) button.disabled = active;
+    if (!active) {
+      type.disabled = Boolean(editingRecordID) || ["host", "credential", "snippet", "forwarding"].includes(activeRecordFilter);
+      saveButton.disabled = savePending;
+      updateLabels();
+    }
   }
 
   function mode(value, { allowReauthentication = false } = {}) {
@@ -1311,6 +1313,7 @@ export async function initializeLocalVault({
       throw new Error("invalid_personal_vault_state");
     }
     section.dataset.vaultState = state;
+    if (state === "enrollment_pending") setText(message, "");
     workspace.hidden = state !== "unlocked";
     waiting.hidden = state === "unlocked";
     if (actions) actions.hidden = state !== "unlocked";
@@ -5061,8 +5064,8 @@ export function personalVaultStatePresentation(state) {
       action: null,
     },
     enrollment_pending: {
-      title: "Personal Vault ожидает настройки",
-      description: "Настройка продолжится автоматически, когда Cloud разрешит запись.",
+      title: "Создание Personal Vault отложено",
+      description: "Cloud пока не разрешает запись. Оставьте вкладку открытой, и мы повторим попытку автоматически.",
       action: null,
     },
     ownership_unverified: {
@@ -5461,8 +5464,6 @@ export async function initializeCloudAccount({
     vaultUI.mode("unlocked");
     vaultUI.render();
     if (result.status === "conflict") renderConflicts(result);
-    if (result.status === "local_only") publishSyncObservation(documentValue,
-      { scope: "personal", type: "error", code: result.issue, recipient: session.accountID });
     return result;
   }
 
@@ -5726,7 +5727,7 @@ export async function initializeCloudAccount({
   }
 
   let sessionPresentationEpoch = 0, presentedSessionGeneration = null, presentedAccountID = null;
-  function showSession(user) {
+  function showSession(user, personalResult = null) {
     const generation = client.sessionGeneration(), accountID = user?.id ?? null;
     if (pendingEnrollment && pendingEnrollment.session.accountID !== accountID) cancelPendingEnrollment();
     if (presentedSessionGeneration !== generation || presentedAccountID !== accountID) teamWorkspace?.deactivate();
@@ -5743,6 +5744,17 @@ export async function initializeCloudAccount({
     setText(accountName, user ? `@${user.username}` : "");
     if (user && usernameForm) usernameForm.elements.username.value = user.username;
     onSessionChange(user);
+    // Navigation resets the previous account's indicators in onSessionChange.
+    // Publish only after that reset, including when the next sync is waiting for a conflict.
+    if (!user || !personalResult || personalResult.status === "enrollment_pending") return;
+    const observation = { scope: "personal", recipient: user.id };
+    if (personalResult.status === "local_only") {
+      publishSyncObservation(documentValue, { ...observation, type: "error", code: personalResult.issue });
+    } else {
+      const result = personalResult.status === "cloud_recovered"
+        ? { status: "downloaded", revision: personalResult.revision } : personalResult;
+      publishSyncObservation(documentValue, { ...observation, type: "result", result });
+    }
   }
 
   function setSettingsMessage(element, value, tone = null) {
@@ -5921,7 +5933,7 @@ export async function initializeCloudAccount({
       }
       if (!isCurrent()) return;
       if (loginInputRevision === inputRevision) form.elements.password.value = "";
-      showSession(user);
+      showSession(user, personalVaultOutcome);
       if (!identity) {
         setText(message, "Вход выполнен. Team-ключ недоступен в этом браузере; личный Vault продолжает работать.");
       } else {
@@ -6020,7 +6032,7 @@ export async function initializeCloudAccount({
         rememberSession: (accountID, targetVault) => (targetVault ?? vault).rememberSession(accountID),
       });
       if (client.sessionGeneration() !== operationGeneration) return;
-      showSession(user);
+      showSession(user, outcome.result);
       if (client.sessionGeneration() !== operationGeneration) return;
       if (identity) {
         try { await teamWorkspace?.activate(identity); } catch {}
@@ -6029,10 +6041,6 @@ export async function initializeCloudAccount({
       if (outcome.result?.status === "cloud_recovered") {
         vaultUI.mode("unlocked");
         vaultUI.render();
-        publishSyncObservation(documentValue, {
-          scope: "personal", type: "result", recipient: user.id,
-          result: { status: "downloaded", revision: outcome.result.revision },
-        });
         setText(vaultMessage, outcome.remembered
           ? "Облачная копия Personal Vault открыта. Прежняя локальная копия сохранена."
           : "Облачная копия Personal Vault открыта для этой страницы. Прежняя локальная копия сохранена.");

@@ -142,7 +142,11 @@ test("Personal conflicts keep the warning, draft actions and Cancel visible on s
         const { initializeLocalVault, initializePortalNavigation } = await import("/app.js");
         const { initializeModernSelects } = await import("/modern-select.js");
         const vaultUI = await initializeLocalVault();
-        const host = { id: "one", type: "host", data: { title: "Office", address: "office.invalid" } };
+        const host = { id: "one", type: "host", data: { title: "Office", address: "office.invalid:3392", connectionType: "rdp", port: 3392 } };
+        window.clearSyncConflict = (conflicted) => {
+          if (conflicted) vaultUI.setConflictMode(true);
+          vaultUI.clearConflictUI();
+        };
         const records = [host];
         window.changeRemoteTitle = () => { records[0] = { ...host, data: { ...host.data, title: "Remote" } }; };
         window.writes = 0;
@@ -161,6 +165,13 @@ test("Personal conflicts keep the warning, draft actions and Cancel visible on s
       const editor = page.locator("#local-record-editor-dialog");
       await editor.locator("#local-record-title").fill("Draft");
       await page.evaluate(() => window.changeRemoteTitle());
+      for (const conflicted of [false, true]) {
+        await page.evaluate(value => window.clearSyncConflict(value), conflicted);
+        assert.equal(await editor.locator("#local-record-type").isDisabled(), true, "sync must not enable record type during an edit");
+        assert.equal(await editor.locator("#local-host-port").isDisabled(), true, "the address controls the RDP port");
+        assert.equal(await editor.locator("#local-host-port").inputValue(), "3392");
+        assert.equal(await editor.locator("#local-record-title").inputValue(), "Draft");
+      }
       const save = editor.locator("#local-record-save");
       await save.evaluate(node => node.scrollIntoView({ block: "nearest" }));
       const initial = await save.boundingBox();
@@ -437,6 +448,7 @@ test("workspace navigation keeps the selected scope and record creation visible"
         assert.equal(await create.isVisible(), true);
         await create.click();
         assert.equal(await type.inputValue(), "host");
+        await page.evaluate(() => window.syntheticVault.clearConflictUI());
         assert.equal(await type.isDisabled(), true);
         assert.equal(await title.evaluate(node => node === document.activeElement), true);
         await editor.locator("#local-record-title").fill("TEST-ONLY-CODEX-UX");
@@ -474,6 +486,9 @@ test("workspace navigation keeps the selected scope and record creation visible"
         assert.equal(await address.evaluate(node => node === document.activeElement), true);
         if (screenshotDir) await page.screenshot({ path: join(screenshotDir, `rdp-${width}-${locale}-${theme}.png`) });
         await address.fill("[2001:db8::1]:3392");
+        await page.evaluate(() => window.syntheticVault.clearConflictUI());
+        assert.equal(await port.isDisabled(), true);
+        assert.equal(await type.isEnabled(), true);
         assert.equal(await port.inputValue(), "3392");
         assert.equal(await feedback.isHidden(), true);
         assert.equal(await address.getAttribute("aria-invalid"), null);
@@ -481,6 +496,8 @@ test("workspace navigation keeps the selected scope and record creation visible"
         await editor.locator("#local-record-save").click();
         assert.equal(await address.getAttribute("aria-invalid"), "true");
         await protocol.selectOption("ssh");
+        await page.evaluate(() => window.syntheticVault.clearConflictUI());
+        assert.equal(await port.isEnabled(), true);
         await port.fill("65536");
         assert.equal(await port.evaluate(node => node.validity.rangeOverflow), true);
         await type.selectOption("snippet");
@@ -614,6 +631,24 @@ test("workspace navigation keeps the selected scope and record creation visible"
         }
         assert.equal(await commandDialog.isHidden(), true);
         assert.equal(new URL(page.url()).pathname, "/app/teams");
+        await personalNav.click();
+        await page.evaluate(async () => {
+          const { publishSyncObservation } = await import("/app.js");
+          window.syntheticVault.mode("enrollment_pending");
+          publishSyncObservation(document, {
+            scope: "team", type: "result", recipient: "11111111-1111-4111-8111-111111111111",
+            result: { status: "downloaded", revision: 3 },
+          });
+        });
+        assert.match(await personal.locator("#local-vault-state-title").innerText(),
+          locale === "ru" ? /Создание Personal Vault/u : /creation is on hold/u);
+        assert.equal(await personal.locator("#local-vault-message").textContent(), "");
+        assert.match(await personal.locator("#local-vault-state-description").innerText(),
+          locale === "ru" ? /вкладку/u : /tab open/u);
+        assert.equal(await personal.locator("#local-vault-reauthenticate-form").isHidden(), true);
+        assert.equal(await page.locator("#workspace-sync-state span").innerText(),
+          locale === "ru" ? "Командный Vault синхронизирован" : "Team Vault synced");
+        if (screenshotDir) await page.screenshot({ path: join(screenshotDir, `pending-${width}-${locale}-${theme}.png`) });
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), true);
         assert.deepEqual(errors, []);
       } finally { await page.close(); }
@@ -913,6 +948,20 @@ test("Personal Vault opens a Cloud copy only after explicit recovery in the sign
         assert.match(await page.locator("#workspace-sync-personal").textContent(), /· r4\b/u);
         assert.doesNotMatch(await page.locator("#workspace-sync-team").textContent(), /· r/u);
         if (screenshotDir) await page.screenshot({ path: join(screenshotDir, `sync-restored-${width}-${locale}-${theme}.png`) });
+
+        // Reopen an existing, locked Vault through the ordinary password form.
+        await personal.locator("#local-vault-actions .vault-utility-menu summary").click();
+        await personal.locator("#local-vault-lock").click();
+        await page.waitForFunction(() => document.querySelector("#local-vault").dataset.vaultState === "locked"
+          && !document.querySelector("#local-vault-lock").disabled);
+        await page.reload();
+        await passwordInput.waitFor({ state: "visible", timeout: 5000 });
+        await passwordInput.fill(password);
+        await passwordInput.press("Enter");
+        await personal.getByText(recordTitle, { exact: true }).first().waitFor({ timeout: 5000 });
+        await page.locator('#workspace-sync-state[data-state="current"]').waitFor({ state: "attached", timeout: 2500 });
+        assert.match(await page.locator("#workspace-sync-personal").textContent(), /· r4\b/u);
+        assert.equal(requests.some(request => request.startsWith("PUT ")), false);
 
         // A cached record alone must not be presented as a confirmed revision.
         vaultUnavailable = true;
