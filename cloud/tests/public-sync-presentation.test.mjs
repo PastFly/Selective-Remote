@@ -15,6 +15,22 @@ test("sync presentation starts unknown and never infers success from silence", (
   assert.equal(state.team.status, "unknown");
 });
 
+test("a manual Personal lock identifies its scope without hiding Team issues or offline status", () => {
+  const locked = reduceSyncPresentationState(createSyncPresentationState(), { scope: "personal", type: "locked" });
+  const labels = (state, locale = "en", online = true) =>
+    syncPresentationLabels(summarizeSyncPresentationState(state, { online }), locale);
+  assert.equal(labels(locked).summary, "Personal Vault locked");
+  assert.equal(labels(locked, "ru").summary, "Личный Vault заблокирован");
+  assert.equal(labels(locked).team, "Status unknown");
+  assert.equal(labels(locked, "en", false).summary, "Offline");
+  const team = reduceSyncPresentationState(locked, {
+    scope: "team", type: "result", result: { status: "up_to_date", revision: 3 },
+  });
+  assert.equal(labels(team).summary, "Personal Vault locked");
+  assert.match(labels(team).team, /· r3\b/u);
+  assert.equal(labels(reduceSyncPresentationState(team, { scope: "team", type: "error" })).summary, "Sync failed");
+});
+
 test("a confirmed Personal Vault gets a scoped summary when Team status is unknown", () => {
   const state = reduceSyncPresentationState(createSyncPresentationState(), {
     scope: "personal", type: "result", result: { status: "up_to_date", revision: 4 },

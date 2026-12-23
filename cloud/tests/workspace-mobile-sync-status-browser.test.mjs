@@ -44,6 +44,7 @@ test("mobile workspace keeps the sync status readable and its panel usable", {
         await page.evaluate(value => { document.documentElement.dataset.theme = value; }, theme);
         for (const text of [
           "Статус неизвестен", "Status unknown",
+          "Личный Vault заблокирован", "Personal Vault locked",
           "Личный Vault синхронизирован", "Personal Vault synced",
           "Командный Vault синхронизирован", "Team Vault synced",
           "Наблюдаемые Vaults подтверждены", "Observed Vaults confirmed",

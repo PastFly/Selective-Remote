@@ -632,9 +632,26 @@ test("workspace navigation keeps the selected scope and record creation visible"
         assert.equal(await commandDialog.isHidden(), true);
         assert.equal(new URL(page.url()).pathname, "/app/teams");
         await personalNav.click();
+        await page.evaluate(() => {
+          const vault = window.syntheticVault;
+          vault.useController({ status: async () => "unlocked", lock() {} });
+          vault.setLockListener(async () => false);
+        });
+        await personal.locator("#local-vault-actions summary").click();
+        await personal.locator("#local-vault-lock").click();
+        await page.waitForFunction(() => document.querySelector("#local-vault").dataset.vaultState === "locked"
+          && !document.querySelector("#local-vault-lock").disabled);
+        assert.equal(await personal.locator("#local-vault-reauthenticate-form").isHidden(), true);
+        assert.match(await personal.locator("#local-vault-message").innerText(),
+          locale === "ru" ? /Не удалось подтвердить удаление/u : /could not be confirmed/u);
+        assert.doesNotMatch(await personal.locator("#local-vault-state-description").innerText(),
+          /Подтвердите пароль|Confirm your account password/u);
         await page.evaluate(async () => {
           const { publishSyncObservation } = await import("/app.js");
           window.syntheticVault.mode("enrollment_pending");
+          publishSyncObservation(document, {
+            scope: "personal", type: "selection", recipient: "11111111-1111-4111-8111-111111111111",
+          });
           publishSyncObservation(document, {
             scope: "team", type: "result", recipient: "11111111-1111-4111-8111-111111111111",
             result: { status: "downloaded", revision: 3 },
@@ -949,19 +966,39 @@ test("Personal Vault opens a Cloud copy only after explicit recovery in the sign
         assert.doesNotMatch(await page.locator("#workspace-sync-team").textContent(), /· r/u);
         if (screenshotDir) await page.screenshot({ path: join(screenshotDir, `sync-restored-${width}-${locale}-${theme}.png`) });
 
-        // Reopen an existing, locked Vault through the ordinary password form.
-        await personal.locator("#local-vault-actions .vault-utility-menu summary").click();
-        await personal.locator("#local-vault-lock").click();
-        await page.waitForFunction(() => document.querySelector("#local-vault").dataset.vaultState === "locked"
-          && !document.querySelector("#local-vault-lock").disabled);
-        await page.reload();
-        await passwordInput.waitFor({ state: "visible", timeout: 5000 });
-        await passwordInput.fill(password);
-        await passwordInput.press("Enter");
-        await personal.getByText(recordTitle, { exact: true }).first().waitFor({ timeout: 5000 });
-        await page.locator('#workspace-sync-state[data-state="current"]').waitFor({ state: "attached", timeout: 2500 });
-        assert.match(await page.locator("#workspace-sync-personal").textContent(), /· r4\b/u);
-        assert.equal(requests.some(request => request.startsWith("PUT ")), false);
+        // A manual lock must offer the normal password form without requiring a reload.
+        for (const reload of [false, true]) {
+          requests.length = 0;
+          await personal.locator("#local-vault-actions .vault-utility-menu summary").click();
+          await personal.locator("#local-vault-lock").click();
+          await page.waitForFunction(() => document.querySelector("#local-vault").dataset.vaultState === "locked"
+            && !document.querySelector("#local-vault-lock").disabled);
+          if (reload) await page.reload();
+          else {
+            assert.equal(await passwordInput.isVisible(), true, "Locked Vault must offer password confirmation");
+            assert.equal(await recovery.getByRole("button").innerText(), locale === "ru"
+              ? "Подтвердить пароль и открыть Vault" : "Confirm password and open Vault");
+            assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), true);
+            if (screenshotDir) await page.screenshot({ path: join(screenshotDir, `locked-${width}-${locale}-${theme}.png`) });
+          }
+          await passwordInput.waitFor({ state: "visible", timeout: 5000 });
+          assert.match(await page.locator("#workspace-sync-state").innerText(), /Личный Vault заблокирован|Personal Vault locked/u);
+          await page.locator("#workspace-sync-state").click();
+          assert.equal(await page.locator('[data-sync-retry="personal"]').isDisabled(), true);
+          assert.equal(await page.locator('[data-sync-route="personal"]').isEnabled(), true);
+          await page.locator('[data-sync-route="personal"]').click();
+          assert.equal(await personal.locator("#local-vault-workspace").isHidden(), true);
+          assert.equal(await personal.getByText(recordTitle, { exact: true }).count(), 0);
+          assert.equal((await passwordInput.inputValue()).length, 0);
+          assert.equal(requests.includes("POST /v1/auth/browser/login"), false);
+          await passwordInput.fill(password);
+          await passwordInput.press("Enter");
+          await personal.getByText(recordTitle, { exact: true }).first().waitFor({ timeout: 5000 });
+          await page.locator('#workspace-sync-state[data-state="current"]').waitFor({ state: "attached", timeout: 2500 });
+          assert.match(await page.locator("#workspace-sync-personal").textContent(), /· r4\b/u);
+          assert.equal(requests.filter(request => request === "POST /v1/auth/browser/login").length, 1);
+          assert.equal(requests.some(request => request.startsWith("PUT ")), false);
+        }
 
         // A cached record alone must not be presented as a confirmed revision.
         vaultUnavailable = true;

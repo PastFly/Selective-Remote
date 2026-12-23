@@ -200,6 +200,7 @@ export function syncPresentationLabels(summary, locale = "ru") {
   const aggregateCurrent = english ? "Observed Vaults confirmed" : "Наблюдаемые Vaults подтверждены";
   const personalOnlyCurrent = summary.status === "current" && summary.team.status === "unknown";
   const personalCurrent = english ? "Personal Vault synced" : "Личный Vault синхронизирован";
+  const personalLocked = summary.status === "unknown" && summary.personal.status === "locked";
   const teamOnlyCurrent = summary.status === "unknown" && summary.personal.status === "unknown"
     && summary.team.status === "current";
   const teamCurrent = english ? "Team Vault synced" : "Командный Vault синхронизирован";
@@ -211,6 +212,9 @@ export function syncPresentationLabels(summary, locale = "ru") {
   } else if (teamOnlyCurrent) {
     note = english ? "Personal Vault and other Team Vaults are unconfirmed in this tab."
       : "Статус личного и других командных Vault в этой вкладке не подтверждён.";
+  } else if (personalLocked) {
+    note = english ? "Personal records are hidden in this tab. Team Vault status is shown separately."
+      : "Личные записи скрыты в этой вкладке. Статус командного Vault показан отдельно.";
   } else if (summary.status === "unknown") {
     note = english ? "The current sync state is not confirmed in this tab. Open the Vault to check sign-in and access, or retry. Other Team Vaults are not checked here."
       : "Текущее состояние синхронизации не подтверждено в этой вкладке. Откройте Vault, чтобы проверить вход и доступ, или повторите синхронизацию. Другие Team Vaults здесь не проверены.";
@@ -228,6 +232,7 @@ export function syncPresentationLabels(summary, locale = "ru") {
     return `${labels.current} · r${item.revision}${at}`;
   };
   const summaryLabel = personalOnlyCurrent ? personalCurrent
+    : personalLocked ? (english ? "Personal Vault locked" : "Личный Vault заблокирован")
     : teamOnlyCurrent ? teamCurrent
     : summary.status === "current" ? aggregateCurrent : labels[summary.status];
   return { summary: summaryLabel, personal: detail("personal"), team: detail("team"), note };
@@ -1773,16 +1778,28 @@ export async function initializeLocalVault({
     const lockedController = controller;
     let lockedGeneration;
     const cleanupConfirmed = await lockPersonalVault({ controller: lockedController, cleanup: lockListener, onLocked() {
-      publishSyncObservation(documentValue, { scope: "personal", type: "locked" });
       resetEditor();
       clearConflictUI();
       mode("waiting");
       lockedGeneration = scopeGeneration;
       records.replaceChildren();
-      setText(message, "Vault заблокирован. Войдите в аккаунт снова, чтобы открыть его.");
+      setText(stateDescription, "");
+      setText(message, "Проверяем локальное хранилище…");
+      publishSyncObservation(documentValue, { scope: "personal", type: "locked" });
     } });
-    if (controller === lockedController && lockedGeneration === scopeGeneration && workspace.hidden && !cleanupConfirmed) {
-      setText(message, "Vault заблокирован. Не удалось подтвердить удаление сохранённого ключа доверенного браузера.");
+    if (controller === lockedController && lockedGeneration === scopeGeneration && workspace.hidden) {
+      if (!cleanupConfirmed) {
+        setText(message, "Vault заблокирован. Не удалось подтвердить удаление сохранённого ключа доверенного браузера.");
+      } else if (reauthenticateForm) {
+        // Only offer the existing sign-in flow once the previous remembered session is gone.
+        reauthenticateForm.reset();
+        reauthenticateForm.hidden = false;
+        setText(stateDescription, personalVaultStatePresentation("locked").description);
+        setText(message, "");
+        if (!section.hidden && documentValue.activeElement === documentValue.body) stateTitle?.focus?.();
+      } else {
+        setText(message, "Vault заблокирован. Войдите в аккаунт снова, чтобы открыть его.");
+      }
     }
     lockButton.disabled = false;
   });
@@ -6420,7 +6437,10 @@ export async function initializeCloudAccount({
       setText(vaultMessage, state === "uninitialized"
         ? "Сессия активна. Подтвердите пароль, чтобы создать первый зашифрованный Personal Vault."
         : "Сессия активна, но ключ Personal Vault недоступен. Попробуйте подтвердить пароль или открыть другую вкладку, где Vault уже открыт. Сброс пароля не восстанавливает ключи.");
-      if (state === "reauthentication_required") await requestUnlockedVaultFromOtherTab();
+      if (state === "reauthentication_required") {
+        publishSyncObservation(documentValue, { scope: "personal", type: "locked", recipient: restoredUser.id });
+        await requestUnlockedVaultFromOtherTab();
+      }
       startupSession.requireCurrent();
     }
     let identity = null;
@@ -6897,6 +6917,11 @@ export function initializePortalNavigation({
   documentValue.querySelector("#workspace-mobile-logout")?.addEventListener("click", () => {
     mobileAccount?.close?.(); documentValue.querySelector("#cloud-logout")?.click();
   });
+  function syncRetrySource(scope) {
+    if (scope === "personal" && vaultUI?.state !== "unlocked") return null;
+    const source = documentValue.querySelector(scope === "personal" ? "#cloud-vault-sync" : "#team-vault-sync");
+    return source && !source.disabled && !source.hidden ? source : null;
+  }
   function updateSyncState() {
     if (!syncState) return;
     const summary = summarizeSyncPresentationState(syncPresentation, {
@@ -6910,8 +6935,7 @@ export function initializePortalNavigation({
     setText(documentValue.querySelector("#workspace-sync-note"), labels.note);
     for (const scope of ["personal", "team"]) {
       const retry = documentValue.querySelector(`[data-sync-retry="${scope}"]`);
-      const source = documentValue.querySelector(scope === "personal" ? "#cloud-vault-sync" : "#team-vault-sync");
-      if (retry) retry.disabled = summary[scope].status === "syncing" || !source || source.disabled || source.hidden;
+      if (retry) retry.disabled = summary[scope].status === "syncing" || !syncRetrySource(scope);
     }
   }
   documentValue.addEventListener(syncObservationEvent, (event) => {
@@ -6955,9 +6979,9 @@ export function initializePortalNavigation({
   }
   for (const button of syncDetails?.querySelectorAll("[data-sync-retry]") ?? []) {
     button.addEventListener("click", () => {
-      const source = documentValue.querySelector(button.dataset.syncRetry === "personal" ? "#cloud-vault-sync" : "#team-vault-sync");
+      const source = syncRetrySource(button.dataset.syncRetry);
       dismissMenu(syncDetails);
-      if (source && !source.disabled && !source.hidden) source.click();
+      source?.click();
     });
   }
   documentValue.defaultView?.addEventListener("online", updateSyncState);
