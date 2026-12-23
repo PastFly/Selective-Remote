@@ -1442,6 +1442,28 @@ func matchesPreviouslyUnknownMonitorModels() throws {
     #expect(result.first(where: { $0.displayID == portrait.id })?.monitor.id == 23)
 }
 
+@Test("Одинаковые мониторы друг над другом сохраняют выбор экрана и основного дисплея")
+func matchesStackedIdenticalMonitors() throws {
+    let main = display("built-in", x: 0, width: 1920, height: 1080)
+    let upper = namedDisplay(id: "upper", name: "Panel", x: 1920, y: 0, width: 1920, height: 1080)
+    let lower = namedDisplay(id: "lower", name: "Panel", x: 1920, y: -1080, width: 1920, height: 1080)
+    let displays = [lower, main, upper]
+    let service = FreeRDPService()
+    let monitors = service.parseMonitorList("""
+        [7] [Panel] 1920x1080 +1920+1080
+      * [1] [Built-in] 1920x1080 +0+0
+        [13] [Panel] 1920x1080 +1920+0
+    """)
+
+    let single = try service.matchDisplays([upper], to: monitors, allDisplays: displays)
+    #expect(single.map(\.monitor.id) == [13])
+
+    let pair = try service.matchDisplays([lower, upper], to: monitors.reversed(), allDisplays: displays)
+    let layout = SDLTopologyMapper.compact(mappings: pair, primaryDisplayID: lower.id)
+    #expect(layout.first(where: \.isPrimary)?.monitorID == 7)
+    #expect(Set(layout.map(\.monitorID)) == [7, 13])
+}
+
 @Test("Проверка обновлений сравнивает версию и build")
 func comparesUpdateVersions() {
     #expect(UpdateService.isNewer(
@@ -1563,6 +1585,7 @@ private func namedDisplay(
     id: String,
     name: String,
     x: CGFloat,
+    y: CGFloat = 0,
     width: Int,
     height: Int
 ) -> DisplayDescriptor {
@@ -1570,7 +1593,7 @@ private func namedDisplay(
         id: id,
         systemID: 0,
         name: name,
-        frame: CGRect(x: x, y: 0, width: CGFloat(width), height: CGFloat(height)),
+        frame: CGRect(x: x, y: y, width: CGFloat(width), height: CGFloat(height)),
         pixelWidth: width,
         pixelHeight: height,
         refreshRate: 60,
