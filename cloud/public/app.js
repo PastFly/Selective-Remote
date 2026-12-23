@@ -1190,7 +1190,12 @@ export async function initializeLocalVault({
   }
 
   function editorValues(record) {
-    if (record.type === "host") return personalHostEditorValues(record);
+    if (record.type === "host") {
+      const values = personalHostEditorValues(record);
+      // Serial uses a device path. Ignore any inactive port from other clients.
+      if (values.protocol === "serial") values.port = 1;
+      return values;
+    }
     if (record.type === "snippet") return personalSnippetEditorValues(record);
     return localVaultRecordFormValues(record);
   }
@@ -1218,8 +1223,8 @@ export async function initializeLocalVault({
       && matches(fields, current, editorConflict.current) && matches(fields, draft, editorConflict.draft);
     const result = { ...current };
     for (const keys of groups) {
-      if (matches(keys, draft, editingBase)) continue;
-      if (!confirmed && !matches(keys, current, editingBase) && !matches(keys, draft, current)) {
+      if (matches(keys, draft, editingBase.form)) continue;
+      if (!confirmed && !matches(keys, current, editingBase.record) && !matches(keys, draft, current)) {
         editorConflict = { current, draft };
         if (keepDraftButton) keepDraftButton.hidden = false;
         setText(editorFeedback, "Одни и те же поля изменены на другом устройстве. Черновик остался в форме. Примените свои правки, чтобы заменить спорные поля, или отмените изменение, чтобы оставить новую версию.");
@@ -1252,7 +1257,6 @@ export async function initializeLocalVault({
       hostTags.value = values.tags;
       hostDescription.value = values.description;
     }
-    editingBase = draftValues();
     saveButton.textContent = "Сохранить изменения";
     cancelButton.textContent = "Отменить изменение";
     cancelButton.hidden = false;
@@ -1261,6 +1265,9 @@ export async function initializeLocalVault({
       ? "Основные поля и организация Host синхронизируются с приложением. Расширенные SSH/RDP-параметры сохраняются без изменений."
       : "Измените нужные поля и сохраните новую зашифрованную версию записи.");
     updateLabels();
+    // Controls normalize values (e.g. textarea line endings and an empty port).
+    // Compare each side with its own initial representation.
+    editingBase = { record: values, form: draftValues() };
     editorDialog?.showModal?.();
     title.focus?.();
     setText(message, `Редактирование: ${String(record.data?.title ?? "Без названия")}.`);
