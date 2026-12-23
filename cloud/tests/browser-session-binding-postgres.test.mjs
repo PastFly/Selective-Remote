@@ -125,6 +125,26 @@ test("real Cloud HTTP rejects an old tab binding before another cookie session c
     const afterDenied = await isolated.pool.query("SELECT count(*)::int AS count FROM sessions");
     assert.equal(afterDenied.rows[0].count, beforeDenied.rows[0].count);
 
+    // A cached 213 tab sends the original session in both places until its first reload.
+    const legacy = { Authorization: `Bearer ${b.token}`, Origin: origin, "Sec-Fetch-Site": "same-origin" };
+    const oldTab = headers => request("/v1/auth/logout", b, { method: "POST", headers });
+    for (const denied of [
+      await oldTab({ ...legacy, Origin: "https://unrelated.example.test" }),
+      await oldTab({ ...legacy, "Sec-Fetch-Site": "same-site" }),
+      await oldTab({ ...legacy, "X-Selective-Session-Binding": a.session }),
+      await fetchValue("/v1/auth/logout", { method: "POST", headers: legacy }),
+      await request("/v1/vault", b, { headers: legacy }),
+      await request("/v1/vault", b, { method: "PUT", headers: legacy }),
+    ]) {
+      assert.equal(denied.status, 426);
+      assert.equal(denied.headers.has("set-cookie"), false);
+    }
+    assert.equal((await request("/v1/me", b)).status, 200);
+    const closed = await oldTab(legacy);
+    assert.equal(closed.status, 204);
+    assert.equal(closed.headers.has("set-cookie"), false);
+    assert.equal((await request("/v1/me", b)).status, 401);
+
     const native = await loginHTTP("/v1/auth/login", { "Sec-Fetch-Mode": "cors" }, {
       ...loginInput, device: { id: randomUUID(), name: "Test Mac", platform: "macos" },
     });

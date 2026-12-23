@@ -6,7 +6,7 @@ import { loadConfig } from "./config.mjs";
 import { createVerificationMailer } from "./mailer.mjs";
 import { PostgresStore } from "./postgres-store.mjs";
 import { AuthRateLimiter } from "./rate-limiter.mjs";
-import { clientIPAddress } from "./request-security.mjs";
+import { clientIPAddress, secretsMatch } from "./request-security.mjs";
 import { isUUID, normalizeEmail } from "./security.mjs";
 import { CloudService, publicDisplayName } from "./service.mjs";
 import { DeviceTrustStore } from "./device-trust-store.mjs";
@@ -157,7 +157,19 @@ async function route(request, response) {
   if (url.pathname.startsWith("/v1/")) {
     const bearer = bearerToken(request);
     if (bearer !== null && isBrowserRequest(request)) {
-      return sendError(response, 426, "cloud_upgrade_required");
+      // Before its first reload, web 213 sends the session in both headers
+      // instead of a binding ID. Allow only revocation of the same cookie.
+      const cookie = cookieToken(request);
+      const site = request.headers["sec-fetch-site"];
+      if (method !== "POST" || url.pathname !== "/v1/auth/logout" || !hasTrustedOrigin(request)
+        || (site !== undefined && site !== "same-origin")
+        || request.headers["x-selective-session-binding"] !== undefined
+        || !cookie || !secretsMatch(bearer, cookie)) {
+        return sendError(response, 426, "cloud_upgrade_required");
+      }
+      const session = await service.authenticate(cookie);
+      if (!session) return sendError(response, 401, "unauthorized");
+      return logout(response, session);
     }
     const cookie = bearer ? null : cookieToken(request);
     if (cookie && !["GET", "HEAD"].includes(method) && !hasTrustedOrigin(request)) {
@@ -208,8 +220,7 @@ async function route(request, response) {
       return service.getPublication(session,publicationRoute[1],publicationRoute[2],operation,input);
     });
     if (method === "POST" && url.pathname === "/v1/auth/logout") {
-      await store.revokeSession(session.session_id);
-      return empty(response, 204);
+      return logout(response, session);
     }
     if (method === "GET" && url.pathname === "/v1/me") {
       return sendJSON(response, 200, {
@@ -896,6 +907,12 @@ function handleOperationError(response, error) {
   if(publicError.code==='publication_limit')return sendJSON(response,413,{error:publicError.code,
     counts:Object.fromEntries(Object.entries(error.counts??{}).filter(([k,n])=>['vaults','resources','parts','wrappers','memberships','grants','evaluationCells'].includes(k)&&Number.isSafeInteger(n)&&n>=0))});
   return sendError(response, publicError.status, publicError.code);
+}
+
+async function logout(response, session) {
+  // Never clear a cookie that might already belong to a newer login.
+  await store.revokeSession(session.session_id);
+  return empty(response, 204);
 }
 
 function bearerToken(request) {
