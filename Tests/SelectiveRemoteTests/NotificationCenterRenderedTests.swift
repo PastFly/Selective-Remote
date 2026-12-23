@@ -7,6 +7,33 @@ import Vision
 @Suite("Notification Center rendered matrix")
 @MainActor
 struct NotificationCenterRenderedTests {
+    // A newly ordered window can have an ID before WindowServer supplies its first frame.
+    private func firstFrame<Frame>(_ capture: (TimeInterval) -> Frame?) -> Frame? {
+        for delay in [0.03, 0.05, 0.10, 0.20] {
+            if let frame = capture(delay) { return frame }
+        }
+        return nil
+    }
+
+    @Test("Frame acquisition stops on the first image and reports persistent unavailability")
+    func frameAvailability() {
+        var attempts = 0
+        let frame = firstFrame { _ -> Int? in
+            attempts += 1
+            return attempts >= 2 ? attempts : nil
+        }
+        #expect(frame == 2)
+        #expect(attempts == 2)
+
+        attempts = 0
+        let missing = firstFrame { _ -> Int? in
+            attempts += 1
+            return nil
+        }
+        #expect(missing == nil)
+        #expect(attempts == 4)
+    }
+
     @Test("RU and EN, Light and Graphite, narrow and regular popovers render every v1 state")
     // WindowServer captures the composited SwiftUI layers; view cache/PDF omit text.
     @available(macOS, deprecated: 14)
@@ -76,15 +103,20 @@ struct NotificationCenterRenderedTests {
                         window.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
                         window.contentView = hosting
                         window.makeKeyAndOrderFront(nil)
-                        RunLoop.main.run(until: Date().addingTimeInterval(0.03))
-                        window.layoutIfNeeded()
-                        hosting.layoutSubtreeIfNeeded()
-                        let captured = try #require(CGWindowListCreateImage(
-                            .null, .optionIncludingWindow, CGWindowID(window.windowNumber),
-                            [.boundsIgnoreFraming, .bestResolution]
-                        ))
+                        defer { window.orderOut(nil) }
+                        let name = "\(state)-\(locale.rawValue)-\(scheme == .dark ? "graphite" : "light")-\(width).png"
+                        let frame = firstFrame { delay -> CGImage? in
+                            RunLoop.main.run(until: Date().addingTimeInterval(delay))
+                            window.layoutIfNeeded()
+                            hosting.layoutSubtreeIfNeeded()
+                            window.displayIfNeeded()
+                            guard let id = CGWindowID(exactly: window.windowNumber), id > 0 else { return nil }
+                            return CGWindowListCreateImage(
+                                .null, .optionIncludingWindow, id, [.boundsIgnoreFraming, .bestResolution]
+                            )
+                        }
+                        let captured = try #require(frame, "WindowServer did not supply a frame for \(name)")
                         let bitmap = NSBitmapImageRep(cgImage: captured)
-                        window.orderOut(nil)
                         #expect(bitmap.colorAt(x: width / 2, y: 35) != nil)
                         if ["grouped", "cleared"].contains(state) {
                             let english = locale.usesEnglish
@@ -105,7 +137,6 @@ struct NotificationCenterRenderedTests {
                             }
                         }
                         if let output {
-                            let name = "\(state)-\(locale.rawValue)-\(scheme == .dark ? "graphite" : "light")-\(width).png"
                             let url = URL(fileURLWithPath: output).appending(path: name)
                             try bitmap.representation(using: .png, properties: [:])?.write(to: url)
                         }
