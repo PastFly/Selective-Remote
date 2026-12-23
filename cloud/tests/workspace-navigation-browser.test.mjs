@@ -77,13 +77,25 @@ async function checkVaultMenu(page, scope, screenshot) {
     return rect.height >= 42 && rect.left >= 0 && rect.right <= innerWidth;
   })), "Vault actions fit the viewport and are at least as tall as the menu trigger");
   if (screenshot) await page.screenshot({ path: screenshot });
-  if (await menu.locator("button:enabled:visible").count()) {
+  const hasAction = await menu.locator("button:enabled:visible").count() > 0;
+  if (hasAction) {
     await page.keyboard.press("Tab");
     assert.equal(await menu.locator("button:focus").count(), 1);
   }
   await page.keyboard.press("Escape");
   assert.equal(await openMenus.count(), 0, "Escape dismisses Vault actions");
   assert.equal(await summary.evaluate(node => node === document.activeElement), true);
+
+  if (hasAction) {
+    await summary.press("Enter");
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Control+k");
+    assert.equal(await page.locator("#workspace-command-dialog").isVisible(), true);
+    await page.keyboard.press("Escape");
+    assert.equal(await openMenus.count(), 0);
+    assert.equal(await summary.evaluate(node => node === document.activeElement), true,
+      "closing search returns to the visible trigger of the dismissed menu");
+  }
 
   await summary.press("Space");
   assert.equal(await menu.evaluate(node => node.open), true);

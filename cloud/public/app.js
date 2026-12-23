@@ -6706,7 +6706,14 @@ export function initializePortalNavigation({
       const empty = documentValue.createElement("p"); empty.textContent = locale === "en" ? "Nothing found." : "Ничего не найдено."; commandResults.append(empty);
     }
   }
+  function dismissMenu(menu) {
+    menu.open = false;
+    menu.querySelector("summary")?.focus();
+  }
   function openCommandPalette({ fromKeyboard = false } = {}) {
+    // Let the dialog remember a visible return target before it moves focus.
+    const menu = documentValue.activeElement?.closest?.("#cloud-workspace details[open]");
+    if (menu) dismissMenu(menu);
     renderCommands();
     commandDialog?.showModal?.();
     const windowValue = documentValue.defaultView;
@@ -6801,9 +6808,7 @@ export function initializePortalNavigation({
   const disclosures = [syncDetails, ...vaultMenus].filter(Boolean);
   for (const menu of disclosures) {
     menu.addEventListener("keydown", (event) => {
-      if (event.key !== "Escape" || !menu.open) return;
-      menu.open = false;
-      menu.querySelector("summary")?.focus();
+      if (event.key === "Escape" && menu.open) dismissMenu(menu);
     });
   }
   function closeOutsideMenus(event) {
