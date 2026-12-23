@@ -115,6 +115,84 @@ async function checkVaultMenu(page, scope, screenshot) {
   assert.equal(await openMenus.count(), 0, "an outside click closes Vault actions");
 }
 
+test("Personal conflicts keep the warning, draft actions and Cancel visible on short screens", {
+  skip: !process.env.PLAYWRIGHT_MODULE || !process.env.CHROMIUM_PATH,
+  timeout: 30000,
+}, async () => {
+  const { chromium } = await import(pathToFileURL(process.env.PLAYWRIGHT_MODULE));
+  const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_PATH, chromiumSandbox: true });
+  const screenshots = process.env.SR_UX_SCREENSHOTS_DIR;
+  const failures = [];
+  try {
+    if (screenshots) await mkdir(screenshots, { recursive: true });
+    for (const [width, height, locale, theme] of [
+      [1200, 700, "en", "graphite"], [844, 390, "ru", "light"],
+      [390, 700, "en", "light"], [320, 568, "ru", "graphite"],
+    ]) {
+      const page = await browser.newPage({ viewport: { width, height }, offline: true });
+      await page.route("**/*", route => {
+        const url = new URL(route.request().url());
+        return url.origin === origin ? fulfillWorkspaceAsset(route, url) : route.abort();
+      });
+      await page.goto(origin);
+      await page.evaluate(async ({ locale, theme }) => {
+        document.documentElement.classList.remove("app-booting");
+        document.documentElement.dataset.theme = theme;
+        window.SelectiveRemoteI18n.setLocale(locale);
+        const { initializeLocalVault, initializePortalNavigation } = await import("/app.js");
+        const { initializeModernSelects } = await import("/modern-select.js");
+        const vaultUI = await initializeLocalVault();
+        const host = { id: "one", type: "host", data: { title: "Office", address: "office.invalid" } };
+        const records = [host];
+        window.changeRemoteTitle = () => { records[0] = { ...host, data: { ...host.data, title: "Remote" } }; };
+        window.writes = 0;
+        vaultUI.useController({
+          status: async () => "unlocked", document: () => ({ records }), upsert: async () => { window.writes += 1; },
+        });
+        initializePortalNavigation({ vaultUI }).sessionChanged({ id: "11111111-1111-4111-8111-111111111111", username: "synthetic" });
+        await vaultUI.restoreModeFromLocalStatus();
+        vaultUI.render();
+        initializeModernSelects();
+      }, { locale, theme });
+      const menu = width > 880 ? ".workspace-sidebar" : ".workspace-mobile-nav";
+      await page.locator(`${menu} [data-workspace-target="local-vault"]`).click();
+      await page.locator("#local-vault-records h4").click();
+      await page.locator("#host-detail-edit").click();
+      const editor = page.locator("#local-record-editor-dialog");
+      await editor.locator("#local-record-title").fill("Draft");
+      await page.evaluate(() => window.changeRemoteTitle());
+      if (width === 320) await page.keyboard.press("Enter");
+      else await editor.locator("#local-record-save").click();
+      await editor.getByRole("alert").waitFor({ state: "visible" });
+      assert.match(await editor.getByRole("alert").innerText(), locale === "ru" ? /Черновик/u : /draft/u);
+      assert.equal(await editor.locator("#local-record-title").inputValue(), "Draft");
+      if (screenshots) await page.screenshot({ path: join(screenshots, `editor-conflict-${width}-${locale}-${theme}.png`) });
+      // Playwright actions scroll into view automatically. Measure before touching the dialog again.
+      const clipped = await editor.evaluate(dialog => {
+        const box = dialog.getBoundingClientRect();
+        return [...dialog.querySelectorAll(".record-form-actions > *")].filter(node => {
+          const r = node.getBoundingClientRect();
+          return !r.width || !r.height || r.top < box.top || r.bottom > box.bottom || r.left < box.left || r.right > box.right
+            || !node.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+        }).map(node => node.id);
+      });
+      if (clipped.length) failures.push({ width, height, locale, theme, clipped });
+      assert.equal(await page.evaluate(() => document.activeElement.id), "local-record-save");
+      await page.keyboard.press("Enter");
+      assert.equal(await page.evaluate(() => window.writes), 0, "a repeated Enter must not overwrite the remote edit");
+      await page.keyboard.press("Tab");
+      assert.equal(await page.evaluate(() => document.activeElement.id), "local-record-keep-draft");
+      await page.keyboard.press("Tab");
+      assert.equal(await page.evaluate(() => document.activeElement.id), "local-record-cancel");
+      await page.keyboard.press("Enter");
+      await editor.waitFor({ state: "hidden" });
+      assert.equal(await page.evaluate(() => window.writes), 0);
+      await page.close();
+    }
+    assert.deepEqual(failures, []);
+  } finally { await browser.close(); }
+});
+
 test("a Team retry stays above mobile navigation and returns focus to sync status", {
   skip: !process.env.PLAYWRIGHT_MODULE || !process.env.CHROMIUM_PATH,
   timeout: 30000,

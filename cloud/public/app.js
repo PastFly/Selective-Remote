@@ -1644,6 +1644,11 @@ export async function initializeLocalVault({
     } finally {
       savePending = false;
       saveButton.disabled = conflictMode;
+      if (editorConflict && keepDraftButton && !keepDraftButton.hidden) {
+        // The warning and extra action can push Cancel below the dialog edge.
+        saveButton.focus({ preventScroll: true });
+        saveButton.parentElement?.scrollIntoView({ block: "nearest" });
+      }
     }
   });
 
