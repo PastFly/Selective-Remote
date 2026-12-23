@@ -60,6 +60,41 @@ async function checkButtonContrast(buttons, failures, width) {
   }
 }
 
+async function checkVaultMenu(page, scope, screenshot) {
+  const menu = scope.locator(".vault-utility-menu");
+  const summary = menu.locator("summary");
+  const status = page.locator("#workspace-sync-state");
+  const notifications = page.locator("#workspace-notification-summary");
+  const openMenus = page.locator("#cloud-workspace details[open]");
+  await summary.press("Enter");
+  assert.equal(await menu.evaluate(node => node.open), true);
+  if (screenshot) await page.screenshot({ path: screenshot });
+  if (await menu.locator("button:enabled:visible").count()) {
+    await page.keyboard.press("Tab");
+    assert.equal(await menu.locator("button:focus").count(), 1);
+  }
+  await page.keyboard.press("Escape");
+  assert.equal(await openMenus.count(), 0, "Escape dismisses Vault actions");
+  assert.equal(await summary.evaluate(node => node === document.activeElement), true);
+
+  await summary.press("Space");
+  assert.equal(await menu.evaluate(node => node.open), true);
+  await page.keyboard.press("Shift+Tab");
+  assert.equal(await openMenus.count(), 0, "leaving the menu by keyboard dismisses it");
+  await summary.press("Enter");
+  await status.click();
+  assert.equal(await openMenus.count(), 1, "Vault actions must not cover sync status");
+  assert.equal(await page.locator(".workspace-sync-panel").isVisible(), true);
+  await notifications.evaluate(node => node.click()); // Activation without a preceding focus change.
+  assert.equal(await openMenus.count(), 1, "notifications replace sync status");
+  assert.equal(await page.locator(".workspace-notification-panel").isVisible(), true);
+  await summary.press("Enter");
+  assert.equal(await openMenus.count(), 1);
+  assert.equal(await menu.evaluate(node => node.open), true);
+  await page.locator("#workspace-title").click();
+  assert.equal(await openMenus.count(), 0, "an outside click closes Vault actions");
+}
+
 test("workspace navigation keeps the selected scope and record creation visible", {
   skip: !process.env.PLAYWRIGHT_MODULE || !process.env.CHROMIUM_PATH,
   timeout: 60000,
@@ -227,6 +262,7 @@ test("workspace navigation keeps the selected scope and record creation visible"
         assert.equal(await editor.isHidden(), true);
         assert.equal(await create.evaluate(node => node === document.activeElement), true);
         assert.equal(await create.isVisible(), true, "the add action must be visible with the utility menu closed");
+        await checkVaultMenu(page, personal, screenshotDir && join(screenshotDir, `personal-menu-${width}-${locale}-${theme}.png`));
         assert.equal(await overviewCreate.isHidden(), true, "one primary create action per workspace");
         assert.equal(await personalNav.getAttribute("aria-current"), "page");
         assert.equal(await personalScope.getAttribute("aria-current"), "page");
@@ -307,6 +343,7 @@ test("workspace navigation keeps the selected scope and record creation visible"
         assert.equal(new URL(page.url()).pathname, "/app/team-credentials");
         assert.equal(await personalNav.getAttribute("aria-current"), null);
         assert.equal(await page.locator("#team-record-create").isVisible(), true);
+        await checkVaultMenu(page, team, screenshotDir && join(screenshotDir, `team-menu-${width}-${locale}-${theme}.png`));
         assert.equal(await team.locator('label[for="team-select"]').innerText(), locale === "ru" ? "Команда" : "Team");
 
         if (theme === "light") {

@@ -6442,6 +6442,7 @@ export function initializePortalNavigation({
   const workspace = documentValue.querySelector("#cloud-workspace");
   const workspaceTitle = documentValue.querySelector("#workspace-title");
   const workspacePanels = [...documentValue.querySelectorAll(".workspace-panel")];
+  const vaultMenus = [...documentValue.querySelectorAll(".vault-utility-menu")];
   const workspaceButtons = [...documentValue.querySelectorAll("[data-workspace-target]")];
   const sidebarButtons = [...documentValue.querySelectorAll(".workspace-sidebar [data-workspace-target]")];
   const titles = {
@@ -6520,6 +6521,7 @@ export function initializePortalNavigation({
   }
 
   function selectWorkspacePanel(target, recordFilter = null, teamView = null, teamRecordFilter = null) {
+    for (const menu of vaultMenus) menu.open = false;
     const panelID = Object.hasOwn(titles, target) ? target : "workspace-overview";
     if (panelID === "local-vault" && recordFilter) activePersonalRecordFilter = recordFilter;
     if (panelID === "team-vault" && teamView === "hosts") activeTeamRecordFilter = teamRecordFilter || "all";
@@ -6796,12 +6798,22 @@ export function initializePortalNavigation({
   });
   documentValue.addEventListener(notificationSourceEvent, (event) => notificationCenter.observe(event.detail));
   syncDetails?.addEventListener("toggle", updateSyncState);
-  syncDetails?.addEventListener("keydown", (event) => {
-    if (event.key === "Escape") { syncDetails.open = false; syncState?.focus(); }
-  });
-  documentValue.addEventListener("click", (event) => {
-    if (syncDetails?.open && !syncDetails.contains(event.target)) syncDetails.open = false;
-  });
+  const disclosures = [syncDetails, ...vaultMenus].filter(Boolean);
+  for (const menu of disclosures) {
+    menu.addEventListener("keydown", (event) => {
+      if (event.key !== "Escape" || !menu.open) return;
+      menu.open = false;
+      menu.querySelector("summary")?.focus();
+    });
+  }
+  function closeOutsideMenus(event) {
+    for (const menu of disclosures) {
+      if (menu.open && !menu.contains(event.target)) menu.open = false;
+    }
+  }
+  // Notifications stop click propagation, so dismiss other menus during capture.
+  documentValue.addEventListener("click", closeOutsideMenus, true);
+  documentValue.addEventListener("focusin", closeOutsideMenus);
   for (const button of syncDetails?.querySelectorAll("[data-sync-route]") ?? []) {
     button.addEventListener("click", () => {
       const personal = button.dataset.syncRoute === "personal";
