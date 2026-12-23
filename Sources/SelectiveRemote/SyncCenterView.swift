@@ -57,6 +57,11 @@ struct SyncCenterView: View {
         let setupRequired = [.setupRequired, .initialDownloadRequired].contains(snapshot.lifecycle)
         let differenceCount = snapshot.scope == .personal && snapshot.lifecycle == .conflict
             ? sync.personalImportDifferences.count : 0
+        let personalConflictHint: String? = snapshot.scope == .personal && snapshot.lifecycle == .conflict && differenceCount == 0
+            ? (english
+               ? "Keep a secure copy of your edits. Match the conflicting fields on Mac and the web, then retry sync."
+               : "Сохраните правки в защищённом месте. Укажите одинаковые значения спорных полей на Mac и в браузере и повторите синхронизацию.")
+            : nil
         return VStack(alignment: .leading, spacing: 11) {
             HStack {
                 Image(systemName: symbol(for: snapshot.lifecycle))
@@ -68,7 +73,7 @@ struct SyncCenterView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
-            if let message = snapshot.issue?.message(english: english) {
+            if let message = snapshot.issue?.message(english: english) ?? personalConflictHint {
                 Text(message)
                     .font(.caption)
                     .foregroundStyle(.secondary)
