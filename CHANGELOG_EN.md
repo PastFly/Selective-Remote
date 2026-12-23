@@ -1,3 +1,11 @@
+## 0.32.18
+
+- Once the Windows desktop is open, disconnecting from RDP or signing out of Windows no longer triggers a false connection error.
+- Fixed RDP display selection for two identical monitors stacked vertically. The upper and lower displays now follow the same order as the display picker.
+- For signed updates that support in-app installation, the Install button now appears at the top of Settings → Updates.
+- If an update takes time to open or fails to launch, the helper shows its startup status. You can locate the verified copy in Applications and restore the previous version when it is safe to do so.
+- This Community build is not notarized by Apple. macOS may block launch. The 0.32.17 helper handles the first update from that version. The new recovery actions apply to subsequent updates from 0.32.18.
+
 ## 0.32.17
 
 - Team Management opens in a separate, resizable window. Its Hosts tab shows folders and connections for the selected team. Search for a host and open it in the main window.
