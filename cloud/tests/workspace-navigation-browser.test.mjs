@@ -115,6 +115,63 @@ async function checkVaultMenu(page, scope, screenshot) {
   assert.equal(await openMenus.count(), 0, "an outside click closes Vault actions");
 }
 
+test("a Team retry stays above mobile navigation and returns focus to sync status", {
+  skip: !process.env.PLAYWRIGHT_MODULE || !process.env.CHROMIUM_PATH,
+  timeout: 30000,
+}, async () => {
+  const { chromium } = await import(pathToFileURL(process.env.PLAYWRIGHT_MODULE));
+  const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_PATH });
+  try {
+    const page = await browser.newPage();
+    await page.route("**/*", route => {
+      const url = new URL(route.request().url());
+      return url.origin === origin ? fulfillWorkspaceAsset(route, url) : route.abort();
+    });
+    await page.goto(origin);
+    await page.evaluate(async () => {
+      document.documentElement.classList.remove("app-booting");
+      const { initializePortalNavigation } = await import("/app.js");
+      // Only model the available command. No Team controller or backend is attached.
+      const source = document.querySelector("#team-vault-sync");
+      source.hidden = false;
+      source.disabled = false;
+      window.retryCount = 0;
+      source.addEventListener("click", () => { window.retryCount += 1; });
+      initializePortalNavigation({}).sessionChanged({ id: "11111111-1111-4111-8111-111111111111", username: "synthetic" });
+    });
+    const status = page.locator("#workspace-sync-state");
+    const retry = page.locator('[data-sync-retry="team"]');
+    for (const [width, height, locale] of [[844, 390, "en"], [320, 568, "ru"], [768, 1024, "ru"], [881, 832, "ru"], [1440, 900, "ru"]]) {
+      await page.setViewportSize({ width, height });
+      await page.evaluate(value => window.SelectiveRemoteI18n.setLocale(value), locale);
+      await page.locator("#workspace-notification-summary").press("Enter");
+      const bell = await page.locator(".workspace-notification-panel").boundingBox();
+      const nav = await page.locator(".workspace-mobile-nav").boundingBox();
+      assert.ok(bell && bell.x >= 0 && bell.x + bell.width <= width && bell.y + bell.height <= (nav?.y ?? height),
+        `notification panel must fit above navigation at ${width}×${height}`);
+      await status.focus();
+      assert.equal(await page.locator(".workspace-notification-panel").isHidden(), true);
+      await page.keyboard.press("Enter");
+      await page.locator('[data-sync-route="team"]').focus();
+      await page.keyboard.press("Tab");
+      assert.equal(await retry.evaluate(node => node === document.activeElement), true);
+      await retry.scrollIntoViewIfNeeded();
+      assert.ok(await retry.evaluate(button => {
+        const rect = button.getBoundingClientRect();
+        return [rect.left + 6, rect.left + rect.width / 2, rect.right - 6].every(x =>
+          button.contains(document.elementFromPoint(x, rect.top + rect.height / 2)));
+      }), `Team retry must be reachable at ${width}×${height}`);
+      const previous = await page.evaluate(() => window.retryCount);
+      if (width === 320) await retry.click();
+      else await page.keyboard.press("Enter");
+      assert.equal(await page.evaluate(() => window.retryCount), previous + 1);
+      assert.equal(await retry.isHidden(), true);
+      assert.equal(await status.evaluate(node => node === document.activeElement), true,
+        "a dismissed retry returns focus to the visible status trigger");
+    }
+  } finally { await browser.close(); }
+});
+
 test("workspace navigation keeps the selected scope and record creation visible", {
   skip: !process.env.PLAYWRIGHT_MODULE || !process.env.CHROMIUM_PATH,
   timeout: 60000,

@@ -978,7 +978,12 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 .notification-filters { display:flex; gap:5px; overflow-x:auto; padding:13px 0 11px; }.workspace-global-actions .notification-filters button { flex:none; min-height:34px; padding:6px 9px; border:1px solid var(--line); background:transparent; color:var(--muted); font-size:11px; white-space:nowrap; }.workspace-global-actions .notification-filters button[aria-pressed="true"] { color:var(--accent); border-color:var(--accent); background:#75e0b413; }
 .notification-list { display:grid; gap:8px; }.notification-empty { margin:8px 0; color:var(--muted); font-size:13px; line-height:1.5; }
 .notification-card { padding:12px; border:1px solid var(--line); border-radius:11px; background:#75e0b408; }.notification-card[data-read="false"] { border-left:3px solid var(--accent); }.notification-card[data-resolved="true"] { opacity:.7; }.notification-card strong { display:block; font-size:13px; }.notification-card p { margin:5px 0 10px; color:var(--muted); font-size:12px; line-height:1.4; }.notification-card>div { display:flex; gap:7px; flex-wrap:wrap; }.workspace-global-actions .notification-card button { min-height:32px; padding:6px 9px; font-size:11px; }.workspace-global-actions .notification-card button.secondary { border:1px solid var(--line); background:transparent; color:var(--ink); }
-@media (max-width:560px) { .workspace-notification-details { position:static; }.workspace-notification-panel { position:fixed; top:auto; bottom:calc(70px + env(safe-area-inset-bottom)); left:8px; right:8px; width:auto; max-height:min(70vh,620px); }.workspace-notification-details>summary { min-width:42px; } }
+@media (560px < width <= 1100px) {
+  .workspace-global-actions { position:relative; }
+  .workspace-notification-details { position:static; }
+  .workspace-notification-panel { left:0; right:auto; width:min(390px,100%); }
+}
+@media (max-width:560px) { .workspace-notification-details { position:static; }.workspace-notification-panel { position:fixed; top:auto; bottom:calc(84px + env(safe-area-inset-bottom)); left:8px; right:8px; width:auto; max-height:min(70vh,620px); }.workspace-notification-details>summary { min-width:42px; } }
 @media (max-width:560px) {
   .workspace-sync-details { width:100%; }
   .workspace-sync-state { max-width:100%; }
@@ -1229,6 +1234,22 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
   .device-vault-orbit>span small { margin-top:-18px; font-size:8px; }
   .device-vault-orbit>i { width:45px; height:45px; font-size:9px; }
   .vault-utility-menu-panel { position:fixed; left:12px; right:12px; bottom:calc(84px + env(safe-area-inset-bottom)); top:auto; width:auto; }
+}
+
+@media (560px < width <= 880px) {
+  .workspace-notification-panel { max-height:min(55vh,560px); }
+}
+/* In a short mobile viewport the bottom bar can cover actions below the header. */
+@media (max-width:880px) and (max-height:640px) {
+  .workspace-sync-panel,.workspace-notification-panel {
+    position:fixed;
+    top:auto;
+    left:auto;
+    right:12px;
+    bottom:calc(84px + env(safe-area-inset-bottom));
+    width:min(360px,calc(100vw - 24px));
+    max-height:min(70vh,calc(100dvh - 100px - env(safe-area-inset-bottom)));
+  }
 }
 
 @media (prefers-reduced-motion:reduce) {

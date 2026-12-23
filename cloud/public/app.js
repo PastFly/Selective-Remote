@@ -6811,8 +6811,9 @@ export function initializePortalNavigation({
       if (event.key === "Escape" && menu.open) dismissMenu(menu);
     });
   }
+  const workspaceMenus = [...disclosures, documentValue.querySelector("#workspace-notification-details")].filter(Boolean);
   function closeOutsideMenus(event) {
-    for (const menu of disclosures) {
+    for (const menu of workspaceMenus) {
       if (menu.open && !menu.contains(event.target)) menu.open = false;
     }
   }
@@ -6825,14 +6826,14 @@ export function initializePortalNavigation({
       selectWorkspacePanel(personal ? "local-vault" : "team-vault", personal ? "all" : null, personal ? null : "hosts");
       requestedWorkspaceRoute = personal ? "/app/personal-vault" : "/app/team-vault";
       setPath(requestedWorkspaceRoute);
-      syncDetails.open = false;
+      dismissMenu(syncDetails);
     });
   }
   for (const button of syncDetails?.querySelectorAll("[data-sync-retry]") ?? []) {
     button.addEventListener("click", () => {
       const source = documentValue.querySelector(button.dataset.syncRetry === "personal" ? "#cloud-vault-sync" : "#team-vault-sync");
+      dismissMenu(syncDetails);
       if (source && !source.disabled && !source.hidden) source.click();
-      syncDetails.open = false;
     });
   }
   documentValue.defaultView?.addEventListener("online", updateSyncState);
