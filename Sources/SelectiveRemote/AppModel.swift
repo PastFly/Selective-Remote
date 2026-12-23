@@ -68,9 +68,11 @@ enum SessionTerminationClassifier {
 
     private static func endedByWindows(status: Int32, log: String) -> Bool {
         // FreeRDP logs either the wire ERRINFO or its error-class-qualified value.
+        // SDL returns exit 2 for user sign-out (wire 0x0C). Do not swallow
+        // an administrator-initiated RPC logoff (wire 0x02).
         let (name, code) = status == 11
             ? ("ERRINFO_RPC_INITIATED_DISCONNECT_BY_USER", "000B")
-            : ("ERRINFO_RPC_INITIATED_LOGOFF", "0002")
+            : ("ERRINFO_LOGOFF_BY_USER", "000C")
         let wire = "[rdp_print_errinfo]: \(name) (0x0000\(code)):"
         let client = " \(name) [0x0001\(code)]"
         var desktopReady = false

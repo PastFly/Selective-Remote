@@ -5,7 +5,7 @@ import Testing
 struct RemoteSessionEndTests {
     private let desktop = "[INFO][com.freerdp.gdi] - [gdi_init_ex]: Local framebuffer format PIXEL_FORMAT_BGRA32"
     private let disconnect = "[INFO][com.freerdp.core] - [rdp_print_errinfo]: ERRINFO_RPC_INITIATED_DISCONNECT_BY_USER (0x0000000B):"
-    private let signOut = "[INFO][com.freerdp.core] - [rdp_print_errinfo]: ERRINFO_RPC_INITIATED_LOGOFF (0x00000002):"
+    private let signOut = "[INFO][com.freerdp.core] - [rdp_print_errinfo]: ERRINFO_LOGOFF_BY_USER (0x0000000C):"
 
     private func expected(_ status: Int32, _ lines: String...) -> Bool {
         SessionTerminationClassifier.isExpected(
@@ -26,8 +26,8 @@ struct RemoteSessionEndTests {
     func acceptsClassQualifiedReason() {
         let core = "[INFO][com.freerdp.core] - [freerdp_set_last_error_ex]:"
         #expect(expected(11, desktop, "\(core) ERRINFO_RPC_INITIATED_DISCONNECT_BY_USER [0x0001000B]"))
-        #expect(expected(2, desktop, "\(core) ERRINFO_RPC_INITIATED_LOGOFF [0x00010002]"))
-        #expect(!expected(2, desktop, "\(core) ERRINFO_RPC_INITIATED_LOGOFF [0x00020002]"))
+        #expect(expected(2, desktop, "\(core) ERRINFO_LOGOFF_BY_USER [0x0001000C]"))
+        #expect(!expected(2, desktop, "\(core) ERRINFO_LOGOFF_BY_USER [0x0002000C]"))
         #expect(!expected(11, desktop, "\(core) ERRINFO_RPC_INITIATED_DISCONNECT [0x00010001]"))
     }
 
@@ -47,6 +47,8 @@ struct RemoteSessionEndTests {
     func requiresCorroboration() {
         #expect(!expected(11, desktop))
         #expect(!expected(2, signOut))
+        #expect(!expected(2, desktop, "[INFO][com.freerdp.core] - [rdp_print_errinfo]: ERRINFO_RPC_INITIATED_LOGOFF (0x00000002):"))
+        #expect(!expected(2, desktop, signOut.replacingOccurrences(of: "0000000C", with: "00000002")))
         #expect(!expected(11, disconnect, desktop))
         #expect(!expected(2, desktop, signOut, desktop))
         #expect(!expected(2, desktop, disconnect))
