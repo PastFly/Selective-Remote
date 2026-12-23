@@ -2326,7 +2326,7 @@ test("Personal RDP edits preserve a custom port and switching to RDP applies the
   const hostProtocol = { value: "rdp", addEventListener(_, listener) { onChange = listener; } };
   const fields = "targetLabel secretLabel titleRow title saveButton snippetFolderRow snippetFolder secret targetRow target hostFields secretRow";
   let onInput;
-  const target = { value: "lab.invalid", addEventListener(_, listener) { onInput = listener; } };
+  const target = { value: "lab.invalid", hasAttribute: () => false, addEventListener(_, listener) { onInput = listener; } };
   runInNewContext(parse + source.slice(start, end) + source.slice(change, stop) + "updateLabels();", {
     ...Object.fromEntries(fields.split(" ").map((name) => [name, {}])),
     hostProtocol, hostPort, target, URL, type: { value: "host" }, conflictMode: false,

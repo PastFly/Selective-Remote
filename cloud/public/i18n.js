@@ -17,6 +17,7 @@
   const en = new Map(Object.entries({
     "Команда и папка шифруются в Personal Vault и синхронизируются с приложением.": "The command and folder are encrypted in Personal Vault and synchronized with the app.",
     "Далее откроется первый сниппет. Группа появится после его сохранения в Personal Vault.": "Next, create the first snippet. The folder appears after it is saved in Personal Vault.",
+    "Проверьте адрес RDP. Укажите порт от 1 до 65535, например desktop:3391 или [::1]:3391.": "Check the RDP address. Enter a port from 1 to 65535, for example desktop:3391 or [::1]:3391.",
     "Не удалось сохранить запись. Введённые данные остались в форме.": "Could not save the record. Your changes remain in the form.",
     "Папка сниппета": "Snippet folder",
     "Выберите папку или задайте вложенный путь через /. Пустое поле — без папки.": "Choose a folder or enter a nested path separated by /. Leave blank for no folder.",

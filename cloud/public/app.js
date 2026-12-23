@@ -534,6 +534,7 @@ export function personalHostFolderName(record) {
 export function personalHostRecordData({ title, address, protocol, port, username, folder, tags, description, baseData = null }) {
   const normalizedProtocol = String(protocol ?? "ssh");
   const rdp = normalizedProtocol === "rdp" ? personalRDPEndpoint(address, port ?? 3389) : null;
+  if (rdp?.port === null) throw new Error("invalid_personal_host_rdp");
   const normalizedPort = rdp ? rdp.port : Number(port || (normalizedProtocol === "telnet" ? 23 : 22));
   const normalizedUsername = String(username ?? "").trim();
   const normalizedFolder = String(folder ?? "").trim();
@@ -1160,6 +1161,7 @@ export async function initializeLocalVault({
     saveButton.textContent = "Зашифровать и сохранить";
     cancelButton.textContent = "Отменить";
     cancelButton.hidden = hide;
+    target.removeAttribute("aria-invalid");
     setText(editorFeedback, "");
     setText(editorTitle, "Новая личная запись");
     setText(editorHint, "Запись шифруется в браузере перед сохранением.");
@@ -1567,8 +1569,15 @@ export async function initializeLocalVault({
       clearConflictUI();
       setText(message, wasEditing ? "Изменения зашифрованы и сохранены." : "Запись локально зашифрована и сохранена.");
       render();
-    } catch {
-      if (generation === scopeGeneration) setText(editorFeedback, "Не удалось сохранить запись. Введённые данные остались в форме.");
+    } catch (error) {
+      if (generation !== scopeGeneration) return;
+      if (error?.message === "invalid_personal_host_rdp") {
+        target.setAttribute("aria-invalid", "true");
+        setText(editorFeedback, "Проверьте адрес RDP. Укажите порт от 1 до 65535, например desktop:3391 или [::1]:3391.");
+        target.focus();
+      } else {
+        setText(editorFeedback, "Не удалось сохранить запись. Введённые данные остались в форме.");
+      }
     } finally {
       savePending = false;
       saveButton.disabled = conflictMode;
@@ -1613,11 +1622,21 @@ export async function initializeLocalVault({
     });
   }
   editorDialog?.addEventListener("cancel", () => resetEditor());
-  type.addEventListener("change", updateLabels);
+  type.addEventListener("change", () => {
+    updateRDPPort();
+    updateLabels();
+  });
   createButton?.addEventListener("click", beginCreate);
   function updateRDPPort() {
-    if (type.value === "host" && hostProtocol.value === "rdp") {
-      hostPort.value = String(personalRDPEndpoint(target.value).port ?? "");
+    const rdp = type.value === "host" && hostProtocol.value === "rdp";
+    if (rdp) {
+      const { port } = personalRDPEndpoint(target.value);
+      hostPort.value = String(port ?? "");
+      if (port === null) return;
+    }
+    if (target.hasAttribute("aria-invalid")) {
+      target.removeAttribute("aria-invalid");
+      setText(editorFeedback, "");
     }
   }
   target.addEventListener("input", updateRDPPort);
