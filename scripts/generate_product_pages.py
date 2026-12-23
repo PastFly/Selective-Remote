@@ -30,6 +30,7 @@ def shell(lang, title, description, content, path=''):
 
     other = t('ru', 'en')
     switch = t('Русский', 'English')
+    github_download = t('Download on GitHub', 'Скачать с GitHub')
     url = ORIGIN + home(lang) + path
     links = [
         ('displays', t('Displays', 'Мониторы')),
@@ -72,8 +73,8 @@ def shell(lang, title, description, content, path=''):
   <div class="wrap header-inner">
     <a class="brand" href="{home(lang)}">Selective Remote</a>
     <nav class="site-nav" aria-label="{t('Main navigation', 'Главное меню')}">{nav}</nav>
-    <a class="lang" href="{home(other)}{path}" hreflang="{other}" lang="{other}" aria-label="{switch}"><span>{switch}</span><b>{other.upper()}</b></a>
-    <a class="button primary download header-download" href="{DOWNLOAD}">{t('Download for Mac', 'Скачать для Mac')}</a>
+    <a class="lang" href="{home(other)}{path}" hreflang="{other}" lang="{other}" aria-label="{switch} ({other.upper()})"><span>{switch}</span><b>{other.upper()}</b></a>
+    <a class="button primary download header-download" href="{DOWNLOAD}">{github_download}</a>
     <button class="menu-button" type="button" aria-controls="site-menu" aria-expanded="false" aria-label="{t('Menu', 'Меню')}">☰</button>
   </div>
   <nav class="menu-panel" id="site-menu" data-open="false" aria-label="{t('Navigation', 'Навигация')}">{nav}<a href="{REPO}">GitHub</a></nav>
@@ -87,7 +88,7 @@ def shell(lang, title, description, content, path=''):
   <a href="{REPO}/blob/main/LICENSE">MIT</a>
   <a href="{REPO}/blob/main/SUPPORT.md">{t('Support the project', 'Поддержать проект')}</a>
   <a href="https://t.me/SelectiveRemoteApp">Telegram</a>
-  <a class="download" href="{DOWNLOAD}">{t('Download for Mac', 'Скачать для Mac')} ↗</a>
+  <a class="download" href="{DOWNLOAD}">{github_download} ↗</a>
 </footer>
 </body>
 </html>

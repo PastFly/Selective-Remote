@@ -18,9 +18,26 @@ RELEASE = 'https://github.com/PastFly/Selective-Remote/releases/latest'
 
 class Tags(HTMLParser):
     def __init__(self):
-        super().__init__(); self.tags=[]
+        super().__init__()
+        self.tags = []
+        self.links = []
+        self.link = None
+
     def handle_starttag(self, tag, attrs):
-        self.tags.append((tag, dict(attrs)))
+        attrs = dict(attrs)
+        self.tags.append((tag, attrs))
+        if tag == 'a':
+            self.link = attrs
+            self.text = []
+
+    def handle_data(self, data):
+        if self.link is not None:
+            self.text.append(data.strip())
+
+    def handle_endtag(self, tag):
+        if tag == 'a':
+            self.links.append((self.link, ' '.join(self.text)))
+            self.link = None
 
 class SiteTests(unittest.TestCase):
     def parsed(self, path):
@@ -52,6 +69,26 @@ class SiteTests(unittest.TestCase):
                     self.assertNotIn(stale, content.lower())
                 self.assertNotIn('releases/download/v0.32', content)
                 self.assertFalse(any(a.get('http-equiv','').lower()=='refresh' for t,a in tags))
+
+    def test_language_link_names_cover_both_visible_labels(self):
+        for page in ALL_PAGES:
+            with self.subTest(page=page):
+                links = [(a, text) for a, text in self.parsed(page).links if a.get('class') == 'lang']
+                self.assertEqual(len(links), 1)
+                attrs, text = links[0]
+                language = attrs['hreflang']
+                name = {'ru': 'Русский', 'en': 'English'}[language]
+                self.assertEqual(text, f'{name} {language.upper()}')
+                self.assertEqual(attrs['aria-label'], f'{name} ({language.upper()})')
+
+    def test_download_section_and_external_release_have_distinct_labels(self):
+        for page in PAGES:
+            with self.subTest(page=page):
+                links = self.parsed(page).links
+                local, = [text.rstrip(' ↓') for a, text in links if a['href'] == '#download']
+                external = [text.rstrip(' ↗') for a, text in links if a['href'] == RELEASE]
+                self.assertTrue(local)
+                self.assertNotIn(local, external)
 
     def test_local_links_images_and_alt_text(self):
         for page in ALL_PAGES:
