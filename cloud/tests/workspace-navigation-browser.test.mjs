@@ -127,7 +127,7 @@ test("Personal conflicts keep the warning, draft actions and Cancel visible on s
     if (screenshots) await mkdir(screenshots, { recursive: true });
     for (const [width, height, locale, theme] of [
       [1200, 700, "en", "graphite"], [844, 390, "ru", "light"],
-      [390, 700, "en", "light"], [320, 568, "ru", "graphite"],
+      [390, 700, "en", "light"], [320, 568, "ru", "graphite"], [740, 360, "ru", "graphite"],
     ]) {
       const page = await browser.newPage({ viewport: { width, height }, offline: true });
       await page.route("**/*", route => {
@@ -161,8 +161,11 @@ test("Personal conflicts keep the warning, draft actions and Cancel visible on s
       const editor = page.locator("#local-record-editor-dialog");
       await editor.locator("#local-record-title").fill("Draft");
       await page.evaluate(() => window.changeRemoteTitle());
-      if (width === 320) await page.keyboard.press("Enter");
-      else await editor.locator("#local-record-save").click();
+      const save = editor.locator("#local-record-save");
+      await save.evaluate(node => node.scrollIntoView({ block: "nearest" }));
+      const initial = await save.boundingBox();
+      const clickSave = () => page.mouse.click(initial.x + initial.width / 3, initial.y + initial.height / 2);
+      await clickSave();
       await editor.getByRole("alert").waitFor({ state: "visible" });
       assert.match(await editor.getByRole("alert").innerText(), locale === "ru" ? /Черновик/u : /draft/u);
       assert.equal(await editor.locator("#local-record-title").inputValue(), "Draft");
@@ -178,6 +181,11 @@ test("Personal conflicts keep the warning, draft actions and Cancel visible on s
       });
       if (clipped.length) failures.push({ width, height, locale, theme, clipped });
       assert.equal(await page.evaluate(() => document.activeElement.id), "local-record-save");
+      // A second click at Save's original position must never confirm or discard a draft.
+      await clickSave();
+      assert.equal(await page.evaluate(() => window.writes), 0);
+      assert.equal(await editor.isVisible(), true);
+      await save.focus();
       await page.keyboard.press("Enter");
       assert.equal(await page.evaluate(() => window.writes), 0, "a repeated Enter must not overwrite the remote edit");
       await page.keyboard.press("Tab");

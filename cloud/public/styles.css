@@ -819,18 +819,37 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 .record-editor-dialog>.record-form { margin:0; padding:22px 26px 26px; border:0; background:transparent; box-shadow:none; }
 .record-editor-dialog .record-editor-heading h3 { margin:3px 0 0; font-size:24px; }
 .record-editor-dialog .record-form-actions { padding-top:8px; }
-#local-vault-record-form .record-form-actions { grid-column:1/-1; align-items:stretch; scroll-margin-block:14px; }
-#local-vault-record-form .record-form-actions button { margin-top:0; min-height:44px; }
+/* Keep Save in its own column so a second click cannot reach Apply or Cancel. */
+#local-vault-record-form .record-form-actions {
+  grid-column:1/-1;
+  display:grid;
+  grid-template-columns:repeat(3,minmax(0,1fr));
+  align-items:stretch;
+  scroll-margin-block:14px;
+}
+#local-vault-record-form .record-form-actions button {
+  grid-column:auto;
+  justify-self:stretch;
+  min-width:0;
+  margin-top:0;
+  padding-inline:8px;
+  min-height:44px;
+  overflow-wrap:anywhere;
+}
 #local-record-feedback:not(:empty) {
+  grid-column:1/-1;
   padding:10px 12px;
   border-inline-start:3px solid currentColor;
   border-radius:8px;
   background:color-mix(in srgb,currentColor 8%,transparent);
   font-size:14px;
 }
-@media (max-width:680px) {
-  #local-vault-record-form .record-form-actions button { flex:1 1 0; min-width:0; padding-inline:8px; font-size:14px; overflow-wrap:anywhere; }
-  #local-vault-record-form #local-record-save { flex-basis:100%; }
+@media (max-width:720px) {
+  #local-vault-record-form .record-form-actions button { font-size:14px; }
+}
+@media (max-width:460px) {
+  #local-vault-record-form .record-form-actions { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  #local-vault-record-form .record-form-actions:has(#local-record-keep-draft:not([hidden])) #local-record-save { grid-row:span 2; }
 }
 #local-record-type { appearance:auto; min-height:44px; background-image:none; }
 .resource-detail-generic .resource-detail-content { grid-column:1/-1; }
