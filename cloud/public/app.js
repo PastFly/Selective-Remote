@@ -1028,6 +1028,7 @@ export async function initializeLocalVault({
   const folderFilter = documentValue.querySelector("#personal-vault-folder-filter");
   const createButton = documentValue.querySelector("#local-record-create");
   const saveButton = documentValue.querySelector("#local-record-save");
+  const keepDraftButton = documentValue.querySelector("#local-record-keep-draft");
   const cancelButton = documentValue.querySelector("#local-record-cancel");
   const editorTitle = documentValue.querySelector("#local-record-editor-title");
   const editorHint = documentValue.querySelector("#local-record-editor-hint");
@@ -1084,6 +1085,8 @@ export async function initializeLocalVault({
   const selectedRecordIDs = new Set();
   const recentRecordIDs = [];
   let editingRecordID = null;
+  let editingBase = null;
+  let editorConflict = null;
   let savePending = false;
   let conflictMode = false;
   let scopeGeneration = 0;
@@ -1155,6 +1158,9 @@ export async function initializeLocalVault({
 
   function resetEditor({ hide = true } = {}) {
     editingRecordID = null;
+    editingBase = null;
+    editorConflict = null;
+    if (keepDraftButton) keepDraftButton.hidden = true;
     recordForm.reset();
     if (hide) editorDialog?.close?.();
     type.disabled = false;
@@ -1183,32 +1189,70 @@ export async function initializeLocalVault({
     (type.value ? title : type).focus();
   }
 
+  function editorValues(record) {
+    if (record.type === "host") return personalHostEditorValues(record);
+    if (record.type === "snippet") return personalSnippetEditorValues(record);
+    return localVaultRecordFormValues(record);
+  }
+
+  function draftValues() {
+    if (type.value === "host") return {
+      title: title.value, address: target.value, protocol: hostProtocol.value,
+      port: Number(hostPort.value), username: hostUsername.value, folder: hostFolder.value,
+      tags: hostTags.value, description: hostDescription.value,
+    };
+    if (type.value === "snippet") return { title: title.value, body: secret.value, folder: snippetFolder.value };
+    return { title: title.value, target: target.value, secret: secret.value };
+  }
+
+  // A background pull can replace the document without replacing the open form.
+  // Keep the endpoint together: an RDP address may itself encode the port.
+  function mergeDraft(current, draft, confirm) {
+    const endpoint = ["address", "protocol", "port"];
+    const fields = Object.keys(draft);
+    const groups = type.value === "host"
+      ? [endpoint, ...fields.filter(key => !endpoint.includes(key)).map(key => [key])]
+      : fields.map(key => [key]);
+    const matches = (keys, a, b) => keys.every(key => a[key] === b[key]);
+    const confirmed = confirm && editorConflict
+      && matches(fields, current, editorConflict.current) && matches(fields, draft, editorConflict.draft);
+    const result = { ...current };
+    for (const keys of groups) {
+      if (matches(keys, draft, editingBase)) continue;
+      if (!confirmed && !matches(keys, current, editingBase) && !matches(keys, draft, current)) {
+        editorConflict = { current, draft };
+        if (keepDraftButton) keepDraftButton.hidden = false;
+        setText(editorFeedback, "Одни и те же поля изменены на другом устройстве. Черновик остался в форме. Примените свои правки, чтобы заменить спорные поля, или отмените изменение, чтобы оставить новую версию.");
+        return null;
+      }
+      for (const key of keys) result[key] = draft[key];
+    }
+    return result;
+  }
+
   function beginEdit(record) {
     if (workspace.hidden || conflictMode || savePending) return;
-    const values = localVaultRecordFormValues(record);
+    const values = editorValues(record);
     editingRecordID = record.id;
     type.value = record.type;
     type.disabled = true;
     title.value = values.title;
-    target.value = values.target;
-    secret.value = values.secret;
+    target.value = values.target ?? "";
+    secret.value = values.secret ?? "";
     if (record.type === "snippet") {
-      const snippet = personalSnippetEditorValues(record);
-      title.value = snippet.title;
-      secret.value = snippet.body;
-      snippetFolder.value = snippet.folder;
+      secret.value = values.body;
+      snippetFolder.value = values.folder;
     }
     if (record.type === "host") {
-      const host = personalHostEditorValues(record);
-      title.value = host.title;
-      target.value = host.address;
-      hostProtocol.value = host.protocol;
-      hostPort.value = String(host.port ?? "");
-      hostUsername.value = host.username;
-      hostFolder.value = host.folder;
-      hostTags.value = host.tags;
-      hostDescription.value = host.description;
+      target.value = values.address;
+      hostProtocol.value = values.protocol;
+      hostPort.value = String(values.port ?? "");
+      hostUsername.value = values.username;
+      hostFolder.value = values.folder;
+      hostTags.value = values.tags;
+      hostDescription.value = values.description;
     }
+    editingBase = draftValues();
     saveButton.textContent = "Сохранить изменения";
     cancelButton.textContent = "Отменить изменение";
     cancelButton.hidden = false;
@@ -1544,20 +1588,21 @@ export async function initializeLocalVault({
       const existing = editingRecordID
         ? controller.document().records.find((record) => record.id === editingRecordID)
         : null;
-      if (editingRecordID && (!existing || existing.type !== type.value)) throw new Error("record_changed");
+      if (keepDraftButton) keepDraftButton.hidden = true;
+      if (editingRecordID && (!existing || existing.type !== type.value)) {
+        editorConflict = null;
+        setText(editorFeedback, "Запись удалена или её тип изменился. Черновик остался в форме. Скопируйте нужные данные перед закрытием.");
+        return;
+      }
+      const draft = draftValues();
+      const values = existing ? mergeDraft(editorValues(existing), draft, keepDraftButton && event.submitter === keepDraftButton) : draft;
+      if (!values) return;
+      editorConflict = null;
       const data = type.value === "host"
-        ? personalHostRecordData({
-          title: title.value, address: target.value, protocol: hostProtocol.value,
-          port: hostPort.value, username: hostUsername.value, folder: hostFolder.value,
-          tags: hostTags.value, description: hostDescription.value, baseData: existing?.data,
-        })
+        ? personalHostRecordData({ ...values, baseData: existing?.data })
         : type.value === "snippet"
-          ? personalSnippetRecordData({ title: title.value, body: secret.value, folder: snippetFolder.value, recordID: existing?.id }, existing?.data)
-        : localVaultRecordData(
-          type.value,
-          { title: title.value, target: target.value, secret: secret.value },
-          existing?.data,
-        );
+          ? personalSnippetRecordData({ ...values, recordID: existing?.id }, existing?.data)
+          : localVaultRecordData(type.value, values, existing?.data);
       await controller.upsert({
         ...(editingRecordID ? { id: editingRecordID } : {}),
         type: type.value,
