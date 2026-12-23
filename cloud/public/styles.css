@@ -1059,6 +1059,8 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
   .workspace-global-actions .workspace-notification-details { grid-column:1; grid-row:1; }
   .workspace-global-actions .workspace-sync-details { grid-column:2 / -1; grid-row:1; }
   .workspace-global-actions #workspace-command-open { grid-column:1 / 3; grid-row:2; justify-self:end; margin:0; }
+  .workspace-global-actions:has(#workspace-create[hidden]) .workspace-sync-details { grid-column:2; }
+  .workspace-global-actions:has(#workspace-create[hidden]) #workspace-command-open { grid-column:3; grid-row:1; }
   #workspace-command-open .workspace-command-icon { display:block; }
   #workspace-command-open .workspace-command-shortcut,#workspace-command-open .workspace-command-label { display:none; }
   .workspace-global-actions #workspace-create { grid-column:3; grid-row:2; white-space:normal; overflow-wrap:anywhere; }

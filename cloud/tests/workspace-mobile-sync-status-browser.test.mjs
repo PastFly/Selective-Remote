@@ -45,6 +45,7 @@ test("mobile workspace keeps the sync status readable and its panel usable", {
         for (const text of [
           "Статус неизвестен", "Status unknown",
           "Личный Vault синхронизирован", "Personal Vault synced",
+          "Командный Vault синхронизирован", "Team Vault synced",
           "Наблюдаемые Vaults подтверждены", "Observed Vaults confirmed",
         ]) {
           await page.locator("#workspace-sync-state span").evaluate((element, value) => { element.textContent = value; }, text);
@@ -62,6 +63,22 @@ test("mobile workspace keeps the sync status readable and its panel usable", {
           await summary.click();
         }
         const create = page.locator("#workspace-create");
+        if (width <= 560) {
+          // Only Overview shows Create. Other panels have room for Search beside Sync.
+          await create.evaluate(element => { element.hidden = true; });
+          const actions = await page.locator(".workspace-global-actions").evaluate(header => {
+            const controls = ["#workspace-notification-summary", "#workspace-sync-state", "#workspace-command-open"];
+            return controls.map(id => {
+              const { top, height, left, right } = header.querySelector(id).getBoundingClientRect();
+              return { center: top + height / 2, left, right };
+            });
+          });
+          for (let i = 1; i < actions.length; i++) {
+            assert.ok(Math.abs(actions[i].center - actions[0].center) < 1, "actions share one row outside Overview");
+            assert.ok(actions[i - 1].right <= actions[i].left && actions[i].right <= width);
+          }
+          await create.evaluate(element => { element.hidden = false; });
+        }
         await create.hover();
         const tooltip = await create.evaluate(element => {
           const style = getComputedStyle(element, "::after");

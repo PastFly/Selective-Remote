@@ -732,6 +732,7 @@ test("Personal Vault opens a Cloud copy only after explicit recovery in the sign
       [1440, "graphite", "en", "Open Cloud copy"],
     ]) {
       const page = await browser.newPage({ viewport: { width, height: 900 } });
+      let startPortal = false, vaultUnavailable = false;
       const requests = [];
       const errors = [];
       page.on("pageerror", error => errors.push(error.message));
@@ -740,7 +741,7 @@ test("Personal Vault opens a Cloud copy only after explicit recovery in the sign
           const request = route.request();
           const url = new URL(request.url());
           if (url.origin !== origin) return route.abort();
-          if (!url.pathname.startsWith("/v1/")) return fulfillWorkspaceAsset(route, url);
+          if (!url.pathname.startsWith("/v1/")) return fulfillWorkspaceAsset(route, url, { startPortal });
           requests.push(`${request.method()} ${url.pathname}`);
           const headers = { "X-Selective-Session-Binding": binding };
           if (url.pathname === "/v1/meta") return route.fulfill({ headers: { "X-Selective-V1-Write-Fence": "1" }, json: {} });
@@ -756,6 +757,7 @@ test("Personal Vault opens a Cloud copy only after explicit recovery in the sign
             if (request.headers()["x-selective-session-binding"] !== binding) {
               return route.fulfill({ status: 401, json: { error: "unauthorized" } });
             }
+            if (vaultUnavailable) return route.fulfill({ status: 503, json: {} });
             return route.fulfill({ json: remote });
           }
           return route.fulfill({ status: 404, json: {} });
@@ -813,6 +815,28 @@ test("Personal Vault opens a Cloud copy only after explicit recovery in the sign
         assert.ok(requests.includes("POST /v1/auth/browser/login"));
         assert.ok(requests.includes("GET /v1/vault"));
         assert.equal(requests.includes("PUT /v1/vault"), false);
+        // Reload through the real portal bootstrap, using the remembered local Vault.
+        startPortal = true;
+        requests.length = 0;
+        await page.reload();
+        await page.waitForFunction(() => !document.documentElement.classList.contains("app-booting"));
+        await personal.getByText(recordTitle, { exact: true }).first().waitFor({ timeout: 5000 });
+        assert.ok(requests.includes("GET /v1/vault"));
+        assert.equal(requests.some(request => request.startsWith("PUT ")), false);
+        assert.equal(await page.locator("#workspace-sync-state").getAttribute("data-state"), "current");
+        assert.match(await page.locator("#workspace-sync-personal").textContent(), /· r4\b/u);
+        assert.doesNotMatch(await page.locator("#workspace-sync-team").textContent(), /· r/u);
+        if (screenshotDir) await page.screenshot({ path: join(screenshotDir, `sync-restored-${width}-${locale}-${theme}.png`) });
+
+        // A cached record alone must not be presented as a confirmed revision.
+        vaultUnavailable = true;
+        requests.length = 0;
+        await page.reload();
+        await page.waitForFunction(() => !document.documentElement.classList.contains("app-booting"));
+        await personal.getByText(recordTitle, { exact: true }).first().waitFor({ timeout: 5000 });
+        assert.ok(requests.includes("GET /v1/vault"));
+        assert.equal(await page.locator("#workspace-sync-state").getAttribute("data-state"), "error");
+        assert.doesNotMatch(await page.locator("#workspace-sync-personal").textContent(), /· r/u);
         assert.deepEqual(errors, []);
       } finally { await page.close(); }
     }

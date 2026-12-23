@@ -95,6 +95,10 @@ export function publishSyncObservation(documentValue, observation) {
   documentValue.dispatchEvent(new EventType(syncObservationEvent, { detail }));
 }
 
+function matchesSyncRecipient(detail, recipient) {
+  return detail?.recipient ? detail.recipient === recipient : detail?.type === "locked";
+}
+
 export function teamSyncTargetMatches(captured, current) {
   return !!captured?.controller && captured.controller === current?.controller
     && captured.teamID === current.teamID && captured.vaultID === current.vaultID;
@@ -196,11 +200,17 @@ export function syncPresentationLabels(summary, locale = "ru") {
   const aggregateCurrent = english ? "Observed Vaults confirmed" : "Наблюдаемые Vaults подтверждены";
   const personalOnlyCurrent = summary.status === "current" && summary.team.status === "unknown";
   const personalCurrent = english ? "Personal Vault synced" : "Личный Vault синхронизирован";
+  const teamOnlyCurrent = summary.status === "unknown" && summary.personal.status === "unknown"
+    && summary.team.status === "current";
+  const teamCurrent = english ? "Team Vault synced" : "Командный Vault синхронизирован";
   let note = english ? "Other Team Vaults: not checked in this tab."
     : "Другие Team Vaults: не проверены в этой вкладке.";
   if (summary.status === "offline") {
     note = english ? "Connection appears offline. Changes may be waiting to sync."
       : "Похоже, нет сети. Изменения могут ожидать синхронизации.";
+  } else if (teamOnlyCurrent) {
+    note = english ? "Personal Vault and other Team Vaults are unconfirmed in this tab."
+      : "Статус личного и других командных Vault в этой вкладке не подтверждён.";
   } else if (summary.status === "unknown") {
     note = english ? "The current sync state is not confirmed in this tab. Open the Vault to check sign-in and access, or retry. Other Team Vaults are not checked here."
       : "Текущее состояние синхронизации не подтверждено в этой вкладке. Откройте Vault, чтобы проверить вход и доступ, или повторите синхронизацию. Другие Team Vaults здесь не проверены.";
@@ -218,6 +228,7 @@ export function syncPresentationLabels(summary, locale = "ru") {
     return `${labels.current} · r${item.revision}${at}`;
   };
   const summaryLabel = personalOnlyCurrent ? personalCurrent
+    : teamOnlyCurrent ? teamCurrent
     : summary.status === "current" ? aggregateCurrent : labels[summary.status];
   return { summary: summaryLabel, personal: detail("personal"), team: detail("team"), note };
 }
@@ -6891,8 +6902,7 @@ export function initializePortalNavigation({
     }
   }
   documentValue.addEventListener(syncObservationEvent, (event) => {
-    if (event.detail?.recipient && event.detail.recipient !== notificationRecipient) return;
-    if (!event.detail?.recipient && event.detail?.type !== "locked") return;
+    if (!matchesSyncRecipient(event.detail, notificationRecipient)) return;
     syncPresentation = reduceSyncPresentationState(syncPresentation, event.detail);
     updateSyncState();
     if (notificationRecipient) {
@@ -6950,12 +6960,12 @@ export function initializePortalNavigation({
   updateSyncState();
 
   const view = {
-    sessionChanged(user) {
+    sessionChanged(user, initialSync = createSyncPresentationState()) {
       if (user) {
         sessionActive = true;
         notificationRecipient = user.id;
         notificationCenter.sessionChanged(user);
-        syncPresentation = createSyncPresentationState();
+        syncPresentation = initialSync;
         updateSyncState();
         showWorkspace();
       } else if (sessionActive) {
@@ -7186,6 +7196,15 @@ export async function initializePortal({
     ...(storageError ? { repository: unavailableVaultRepository(storageError) } : {}) });
   if (!vaultUI) return;
   let navigation = null;
+  // Restoring a trusted Vault can finish before the workspace subscribes.
+  // Retain only the display state for this session, never the Vault payload.
+  let startupRecipient = null;
+  let startupSync = createSyncPresentationState();
+  const observeStartup = ({ detail }) => {
+    if (!startupRecipient || !matchesSyncRecipient(detail, startupRecipient)) return;
+    startupSync = reduceSyncPresentationState(startupSync, detail);
+  };
+  documentValue.addEventListener(syncObservationEvent, observeStartup);
   const account = await initializeCloudAccount({
     documentValue,
     vaultUI,
@@ -7193,8 +7212,12 @@ export async function initializePortal({
     metadata,
     initialTeamInvitationToken: teamInvitation.token,
     storageUnavailableCode: storageError,
-    onSessionChange: (user) => navigation?.sessionChanged(user),
-  });
+    onSessionChange(user) {
+      if (navigation) return navigation.sessionChanged(user);
+      startupRecipient = user?.id ?? null;
+      startupSync = createSyncPresentationState();
+    },
+  }).finally(() => documentValue.removeEventListener(syncObservationEvent, observeStartup));
   const restoredSession = account?.client.session();
   navigation = initializePortalNavigation({
     documentValue,
@@ -7207,7 +7230,9 @@ export async function initializePortal({
     refreshVaultSynchronizationLocale: account?.refreshVaultSynchronizationLocale,
     showAuthMode: account?.showAuth,
   });
-  navigation?.sessionChanged(restoredSession);
+  navigation?.sessionChanged(restoredSession, startupRecipient === restoredSession?.id ? startupSync : undefined);
+  startupRecipient = null;
+  startupSync = null;
   if (restoredSession) {
     await account.teamWorkspace?.refreshNotificationSources?.();
   }
