@@ -1,53 +1,274 @@
+"""Generate both public Pages locales offline, including the two setup guides."""
+
+import json
+from html import escape
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1] / 'docs'
-RELEASE = 'https://github.com/PastFly/Selective-Remote/releases/tag/v0.31.0'
+BASE = '/Selective-Remote/'
+ORIGIN = 'https://pastfly.github.io'
 REPO = 'https://github.com/PastFly/Selective-Remote'
+DOWNLOAD = f'{REPO}/releases/latest'
 CLOUD = 'https://cloud.pastfly.ru/'
-
-COPY = {
- 'en': dict(lang='en', prefix='', other='/Selective-Remote/ru/', otherlabel='Русский', title='Selective Remote — one workspace for remote infrastructure', description='A native Mac workspace for SSH, SFTP, RDP and tunnels. Download v0.31.0; Cloud integration is coming in 0.32.', menu='Menu', nav='Main navigation', product='Product', cloudnav='Cloud', teamsnav='Teams', guidesnav='Guides', securitynav='Security', aboutnav='About', download='Download v0.31.0', opencloud='Open Cloud', github='GitHub', current='Current download · v0.31.0', upcoming='Coming in 0.32', eyebrow='NATIVE MAC APP · OPEN SOURCE', hero='Your infrastructure.<br>One workspace.', herolead='SSH, SFTP, RDP and tunnels in a native Mac app. Connect, organize and work without losing context.', distribution='Planned 0.32 download: manual installation, without Developer ID or Apple notarization. In-app installation of this build is unavailable.', heronote='The screenshots show the unreleased 0.32 workspace. The available Mac download is v0.31.0.', screenshot='Actual Selective Remote 0.32.0 (163) interface with synthetic demo hosts', capture='Actual app capture · synthetic demo data · v0.32.0 (163) preview', connect='Connect. Organize. Work.', connectlead='A clear path from a saved host to the work that needs doing.', steps=[('Connect','Keep RDP and SSH connections within reach.'),('Organize','Group hosts and find the right system quickly.'),('Work','Move into terminal sessions, files or remote desktop.')], workspace='The Mac workspace, in focus.', workspacelead='The upcoming 0.32 interface brings Personal and Team hosts into one native workspace. Your current v0.31.0 download keeps local SSH, SFTP, RDP and tunnels available.', tools='Tools in one flow.', toolslead='Real application views: the terminal and file workspace stay close to your connections.', tool1='Terminal, close to the host', tool1body='Work in SSH sessions with tabs and flexible panes.', tool2='Files, without switching apps', tool2body='The dual-pane SFTP workspace supports Mac ↔ Server and Server ↔ Server transfers.', cloudtitle='Connect here.<br>Continue anywhere.', cloudbody='Coming in 0.32: Personal Vault will synchronize client-encrypted Hosts, Credentials and Snippets across trusted Mac and browser devices. Local work remains available without an account.', mac='Mac workspace', browser='Trusted browser', diagram='Illustration of the planned synchronization path, not an application screenshot.', teams='Shared work, deliberate access.', teamsbody='Coming in 0.32: Team Vaults bring shared Hosts, Credentials and Snippets together with roles, invitations and trusted devices.', teamdetail='Personal Vault stays yours. Team Vault scopes shared work explicitly, with access controlled per role and device.', security='Inspect the code.<br>Understand the trust model.', securitybody='Selective Remote is open source. The current Mac app uses macOS Keychain and SSH host verification. Client-encrypted Cloud Vaults belong to the upcoming 0.32 release.', proof=[('NOW','Local mode without an account'),('NOW','Keychain and SSH host verification'),('0.32','Client-encrypted Personal and Team Vaults')], source='Explore the source', architecture='Read the Cloud architecture', guides='Guides for the work.', guidetext='Practical notes for the Mac workflows already available.', guide1='Multi-monitor RDP on macOS', guide2='Server-to-Server SFTP on Mac', about='Open source.<br>Built for the work.', aboutbody='Free to use. Voluntary support helps continued development. Follow the project or ask a question through its public channels.', support='Support the project', footer='Selective Remote · MIT License · Current download v0.31.0', skip='Skip to content', workspaceeyebrow='MAC WORKSPACE', toolseyebrow='SELECTIVE REMOTE / TOOLS', guideseyebrow='GUIDES', abouteyebrow='ABOUT / SUPPORT', teamseyebrow='PERSONAL / TEAM', securityeyebrow='OPEN SOURCE / SECURITY'),
- 'ru': dict(lang='ru', prefix='../', other='/Selective-Remote/', otherlabel='English', title='Selective Remote — рабочее пространство для удалённой инфраструктуры', description='Нативное приложение для Mac с SSH, SFTP, RDP и туннелями. Доступна v0.31.0; интеграция Cloud появится в 0.32.', menu='Меню', nav='Основная навигация', product='Продукт', cloudnav='Cloud', teamsnav='Команды', guidesnav='Руководства', securitynav='Безопасность', aboutnav='О проекте', download='Скачать v0.31.0', opencloud='Открыть Cloud', github='GitHub', current='Доступна для скачивания · v0.31.0', upcoming='Скоро в 0.32', eyebrow='ПРИЛОЖЕНИЕ ДЛЯ MAC · ОТКРЫТЫЙ КОД', hero='Ваша инфраструктура.<br>Одно пространство.', herolead='SSH, SFTP, RDP и туннели в нативном приложении для Mac. Подключайтесь, находите нужное и работайте без потери контекста.', distribution='Планируемая загрузка 0.32: ручная установка без Developer ID и нотариализации Apple. Установка этой сборки через встроенное обновление недоступна.', heronote='На снимках — интерфейс ещё не выпущенной 0.32. Сейчас для Mac доступна v0.31.0.', screenshot='Реальный интерфейс Selective Remote 0.32.0 (163) с обезличенными демонстрационными хостами', capture='Реальный снимок приложения · демоданные · предварительный вид v0.32.0 (163)', connect='Подключайтесь. Организуйте. Работайте.', connectlead='От сохранённого подключения до нужного сеанса — без лишних переходов.', steps=[('Подключайтесь','RDP и SSH-подключения всегда под рукой.'),('Наводите порядок','Собирайте хосты в группы и быстро находите нужный.'),('Работайте','Открывайте терминал, файлы или удалённый рабочий стол.')], workspace='Рабочее пространство Mac.', workspacelead='В 0.32 личные и командные хосты встретятся в одном нативном интерфейсе. Доступная сегодня v0.31.0 уже поддерживает локальную работу с SSH, SFTP, RDP и туннелями.', tools='Инструменты в одном потоке.', toolslead='Настоящие экраны приложения: терминал и файловое пространство рядом с подключениями.', tool1='Терминал рядом с хостом', tool1body='SSH-сеансы с вкладками и гибкой компоновкой панелей.', tool2='Файлы без смены приложения', tool2body='Двухпанельный SFTP для передачи Mac ↔ Server и Server ↔ Server.', cloudtitle='Подключайтесь здесь.<br>Продолжайте где угодно.', cloudbody='В 0.32 Personal Vault добавит клиентское шифрование и синхронизацию Hosts, Credentials и Snippets между доверенными Mac и браузерными устройствами. Локальная работа останется доступной без аккаунта.', mac='Приложение Mac', browser='Доверенный браузер', diagram='Схема будущей синхронизации, а не снимок интерфейса приложения.', teams='Общая работа с управляемым доступом.', teamsbody='В 0.32 Team Vaults объединят общие Hosts, Credentials и Snippets с ролями, приглашениями и доверенными устройствами.', teamdetail='Personal Vault остаётся личным. Team Vault отделяет общие данные и управляет доступом по ролям и устройствам.', security='Открытый код.<br>Понятная модель доверия.', securitybody='Исходный код Selective Remote открыт. Доступное приложение для Mac использует Связку ключей macOS и проверку SSH-хоста. Vaults с клиентским шифрованием относятся к будущей 0.32.', proof=[('СЕЙЧАС','Локальная работа без аккаунта'),('СЕЙЧАС','Keychain и проверка SSH-хоста'),('0.32','Клиентское шифрование Personal и Team Vaults')], source='Смотреть исходный код', architecture='Архитектура Cloud', guides='Руководства для работы.', guidetext='Практические материалы о возможностях, которые уже доступны на Mac.', guide1='RDP на нескольких экранах macOS', guide2='SFTP между серверами на Mac', about='Открытый код.<br>Для работы.', aboutbody='Приложение бесплатное. Добровольная поддержка помогает продолжать разработку. За новостями и ответами можно обратиться в публичные каналы проекта.', support='Поддержать проект', footer='Selective Remote · лицензия MIT · доступна v0.31.0', skip='Перейти к содержимому', workspaceeyebrow='ПРИЛОЖЕНИЕ MAC', toolseyebrow='SELECTIVE REMOTE / ИНСТРУМЕНТЫ', guideseyebrow='РУКОВОДСТВА', abouteyebrow='О ПРОЕКТЕ / ПОДДЕРЖКА', teamseyebrow='ЛИЧНОЕ / КОМАНДНОЕ', securityeyebrow='ОТКРЫТЫЙ КОД / БЕЗОПАСНОСТЬ')
+# A dated release reference, independent of the moving /latest download.
+VERSION = '0.32.17'
+BUILD = '213'
+PUBLISHED = '2026-12-21'
+GUIDES = {
+    'rdp': 'guides/multi-monitor-rdp-macos.html',
+    'sftp': 'guides/server-to-server-sftp-macos.html',
 }
 
-COPY['en'].update(tool1body='Tabs, panes and snippets stay close to the host. The demo shell shown here is intentionally stopped.', tool2body='A two-pane SFTP workspace for Mac ↔ Server and Server ↔ Server transfers. The demo shows local files with no server connected.', tool3='Reusable commands, ready when you need them', tool3body='Keep demo commands in the Snippets library, with clear targets for SSH and local terminal workflows.', terminalalt='Selective Remote 0.32 Terminal workspace with the demo shell stopped and Snippets inspector open', sftpalt='Selective Remote 0.32 SFTP workspace with local demo files and no server connected', snippetsalt='Selective Remote 0.32 Snippets library with three synthetic demo commands')
-COPY['ru'].update(tool1body='Вкладки, панели и сниппеты рядом с хостом. На демоснимке локальный shell намеренно остановлен.', tool2body='Две панели для передачи Mac ↔ Server и Server ↔ Server. На демоснимке показаны локальные файлы без подключения к серверу.', tool3='Команды под рукой', tool3body='Сохраняйте команды в библиотеке сниппетов и выбирайте, где их использовать: в SSH-сеансе или локальном терминале.', terminalalt='Рабочее пространство терминала Selective Remote 0.32: демонстрационный shell остановлен, открыта панель сниппетов', sftpalt='Рабочее пространство SFTP Selective Remote 0.32: локальные демофайлы и панель без подключения к серверу', snippetsalt='Библиотека сниппетов Selective Remote 0.32 с тремя демонстрационными командами')
 
-# Keep candidate claims aligned with the published RU/EN Pages copy.
-COPY['en'].update(
-    cloudbody='The upcoming 0.32 candidate connects Personal Vault and Team Vaults to the Mac workspace. Vault content is encrypted on the device. Sync Center and notifications help you review synchronization, invitations, and device access. Release and production Cloud acceptance are still pending. Local work remains available without an account.',
-    teamsbody='The 0.32 candidate includes Team Vaults, roles, invitations, and an encrypted copy from Personal Host to Team Vault that keeps the original. Access changes can be reviewed before confirmation; access policy and a usable key on a selected device remain separate.',
-    teamdetail='The candidate includes resource mapping and encrypted generation publication for Mac and browser readers. V2 migration and access remain limited to isolated test Vaults and are not enabled for ordinary Vaults. Real migration, second-device decryption, and old-client acceptance are still pending. Trust-root recovery is planned after 0.32.',
-)
-COPY['ru'].update(
-    cloudbody='Кандидат будущей 0.32 объединяет Personal Vault и Team Vaults с рабочим пространством Mac. Содержимое Vault шифруется на устройстве. Центр синхронизации и уведомления помогают проверить синхронизацию, приглашения и доступ устройств. Приёмка выпуска и production-развёртывания Cloud ещё не завершена. Локальная работа доступна без аккаунта.',
-    teamsbody='В кандидате 0.32 есть Team Vaults, роли, приглашения и зашифрованное копирование личного Host в Team Vault с сохранением оригинала. Влияние изменения доступа можно проверить до подтверждения; политика доступа и наличие ключа на выбранном устройстве показаны отдельно.',
-    teamdetail='В кандидате реализованы сопоставление ресурсов и публикация зашифрованного поколения для Mac и браузера. Миграция и доступ V2 ограничены изолированными тестовыми Vaults и не включены для обычных Vaults. Реальная приёмка миграции, расшифрования на втором устройстве и старых клиентов ещё не завершена. Восстановление корня доверия запланировано после 0.32.',
-)
+def home(lang):
+    return BASE + ('ru/' if lang == 'ru' else '')
 
-def page(d):
- p=d['prefix']; shot=lambda n: p+f"images/demo-032-{d['lang']}-{n}.webp"
- return f'''<!doctype html>
-<html lang="{d['lang']}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>{d['title']}</title><meta name="description" content="{d['description']}">
-<link rel="canonical" href="https://pastfly.github.io/Selective-Remote/{'ru/' if d['lang']=='ru' else ''}"><link rel="alternate" hreflang="en" href="https://pastfly.github.io/Selective-Remote/"><link rel="alternate" hreflang="ru" href="https://pastfly.github.io/Selective-Remote/ru/">
-<meta property="og:type" content="website"><meta property="og:title" content="{d['title']}"><meta property="og:description" content="{d['description']}"><meta property="og:image" content="https://pastfly.github.io/Selective-Remote/images/demo-032-{d['lang']}-hosts.webp"><meta name="theme-color" content="#101915">
-<script type="application/ld+json">{{"@context":"https://schema.org","@type":"SoftwareApplication","name":"Selective Remote","applicationCategory":"UtilitiesApplication","operatingSystem":"macOS 14+","softwareVersion":"0.31.0","downloadUrl":"{RELEASE}","codeRepository":"{REPO}","license":"{REPO}/blob/main/LICENSE","isAccessibleForFree":true,"offers":{{"@type":"Offer","price":"0","priceCurrency":"USD"}}}}</script>
-<link rel="icon" href="{p}favicon.svg" type="image/svg+xml"><link rel="stylesheet" href="{p}site.css"><script src="{p}site.js" defer></script></head><body>
-<a class="skip" href="#main">{d['skip']}</a>
-<header class="site-header"><div class="wrap header-inner"><a class="brand" href="/Selective-Remote/{'ru/' if d['lang']=='ru' else ''}"><span class="brand-mark" aria-hidden="true"></span>Selective Remote</a><nav class="site-nav" aria-label="{d['nav']}"><a href="#product">{d['product']}</a><a href="#cloud">{d['cloudnav']}</a><a href="#teams">{d['teamsnav']}</a><a href="#guides">{d['guidesnav']}</a></nav><div class="header-actions"><a class="github" href="{REPO}">GitHub</a><a class="lang" href="{d['other']}" hreflang="{'ru' if d['lang']=='en' else 'en'}" lang="{'ru' if d['lang']=='en' else 'en'}">{d['otherlabel']}</a><a class="button primary header-download download" href="{RELEASE}">{d['download']}</a></div><button class="menu-button" type="button" aria-controls="site-menu" aria-expanded="false" aria-label="{d['menu']}">☰</button></div><nav class="menu-panel" id="site-menu" data-open="false" aria-label="{d['menu']}"><a href="#product">{d['product']}</a><a href="#cloud">{d['cloudnav']}</a><a href="#teams">{d['teamsnav']}</a><a href="#guides">{d['guidesnav']}</a><a href="#security">{d['securitynav']}</a><a href="#about">{d['aboutnav']}</a><a href="{REPO}">GitHub</a><a href="{d['other']}" hreflang="{'ru' if d['lang']=='en' else 'en'}">{d['otherlabel']}</a></nav></header>
-<main id="main"><section class="hero" id="product"><div class="wrap hero-grid"><div class="hero-copy"><p class="eyebrow">{d['eyebrow']}</p><span class="status">{d['current']}</span><h1>{d['hero']}</h1><p class="hero-lead">{d['herolead']}</p><div class="hero-actions"><a class="button primary download" href="{RELEASE}">{d['download']} ↗</a><a class="button secondary" href="{CLOUD}">{d['opencloud']} ↗</a></div><p class="hero-note">{d['heronote']}</p><p class="hero-note">{d['distribution']}</p></div><div class="hero-media"><figure class="shot-frame"><img src="{shot('hosts-hero')}" width="1600" height="951" fetchpriority="high" alt="{d['screenshot']}"></figure><p class="shot-caption"><strong>{d['upcoming']}</strong> · {d['capture']}</p></div></div></section>
-<section class="section" aria-labelledby="flow-title"><div class="wrap"><div class="section-intro"><p class="eyebrow">01 / 03</p><h2 id="flow-title">{d['connect']}</h2><p>{d['connectlead']}</p></div><div class="flow">{''.join(f'<article><span class="num">0{i}</span><h3>{a}</h3><p>{b}</p></article>' for i,(a,b) in enumerate(d['steps'],1))}</div></div></section>
-<section class="section workspace" id="workspace"><div class="wrap"><div class="workspace-head"><div><p class="eyebrow">{d['workspaceeyebrow']}</p><h2>{d['workspace']}</h2><p class="muted">{d['workspacelead']}</p></div><span class="status upcoming">{d['upcoming']}</span></div><figure class="shot-frame workspace-image"><img src="{shot('hosts')}" width="3492" height="2076" loading="lazy" alt="{d['screenshot']}"></figure><p class="shot-caption">{d['capture']}</p></div></section>
-<section class="tools" id="tools"><div class="wrap"><div class="section-intro"><p class="eyebrow">{d['toolseyebrow']}</p><h2>{d['tools']}</h2><p>{d['toolslead']}</p></div><div class="tools-grid"><article><h3>{d['tool1']}</h3><p>{d['tool1body']}</p><figure class="shot-frame"><img src="{shot('terminal')}" width="3492" height="2076" loading="lazy" alt="{d['terminalalt']}"></figure><p class="shot-caption">{d['capture']}</p></article><article><h3>{d['tool2']}</h3><p>{d['tool2body']}</p><figure class="shot-frame"><img src="{shot('sftp')}" width="3492" height="2076" loading="lazy" alt="{d['sftpalt']}"></figure><p class="shot-caption">{d['capture']}</p></article><article class="tools-snippets"><div><h3>{d['tool3']}</h3><p>{d['tool3body']}</p><p class="shot-caption">{d['capture']}</p></div><figure class="shot-frame"><img src="{shot('snippets')}" width="3492" height="2076" loading="lazy" alt="{d['snippetsalt']}"></figure></article></div></div></section>
-<section class="section cloud" id="cloud"><div class="wrap cloud-grid"><div><span class="status upcoming">{d['upcoming']}</span><p class="eyebrow">MAC ↔ CLOUD</p><h2>{d['cloudtitle']}</h2><p>{d['cloudbody']}</p><a class="text-link" href="{CLOUD}">{d['opencloud']} ↗</a></div><div class="cloud-visual" role="img" aria-label="{d['diagram']}"><div class="nodes"><div class="node"><small>01</small><b>{d['mac']}</b><small>Personal Vault</small></div><span class="connector" aria-hidden="true">↔</span><div class="node"><small>02</small><b>{d['browser']}</b><small>Personal Vault</small></div></div><p>{d['diagram']}</p></div></div></section>
-<section class="section teams" id="teams"><div class="wrap teams-grid"><div><span class="status upcoming">{d['upcoming']}</span><h2>{d['teams']}</h2><p class="muted">{d['teamsbody']}</p></div><div class="teams-line"><p class="eyebrow">{d['teamseyebrow']}</p><p>{d['teamdetail']}</p></div></div></section>
-<section class="section security" id="security"><div class="wrap security-layout"><div><p class="eyebrow">{d['securityeyebrow']}</p><h2>{d['security']}</h2><p>{d['securitybody']}</p><a class="text-link" href="{REPO}">{d['source']} ↗</a><br><a class="text-link" href="{REPO}/blob/main/docs/cloud-v0.32-architecture.md">{d['architecture']} ↗</a></div><ul class="proof">{''.join(f'<li><b>{a}</b><span>{b}</span></li>' for a,b in d['proof'])}</ul></div></section>
-<section class="section guides" id="guides"><div class="wrap"><p class="eyebrow">{d['guideseyebrow']}</p><h2>{d['guides']}</h2><p class="muted">{d['guidetext']}</p><div class="guides-list"><a class="guide" href="/Selective-Remote/guides/multi-monitor-rdp-macos.html"><h3>{d['guide1']}</h3><span aria-hidden="true">↗</span></a><a class="guide" href="/Selective-Remote/guides/server-to-server-sftp-macos.html"><h3>{d['guide2']}</h3><span aria-hidden="true">↗</span></a></div></div></section>
-<section class="section about" id="about"><div class="wrap about-grid"><div><p class="eyebrow">{d['abouteyebrow']}</p><h2>{d['about']}</h2><p>{d['aboutbody']}</p></div><div class="about-links"><a href="{REPO}">GitHub ↗</a><a href="https://t.me/SelectiveRemoteApp">Telegram ↗</a><a href="{REPO}/blob/main/SUPPORT.md">{d['support']} ↗</a></div></div></section></main>
-<footer class="site-footer"><div class="wrap footer-inner"><div>{d['footer']}<p>© 2026 Selective Remote</p></div><div class="footer-links"><a class="download" href="{RELEASE}">{d['download']}</a><a href="{CLOUD}">{d['opencloud']}</a><a href="{REPO}">GitHub</a><a href="#guides">{d['guidesnav']}</a><a href="#security">{d['securitynav']}</a><a href="{d['other']}" hreflang="{'ru' if d['lang']=='en' else 'en'}">{d['otherlabel']}</a></div></div></footer></body></html>'''
 
-for locale,d in COPY.items():
- out=ROOT/('ru/index.html' if locale=='ru' else 'index.html')
- out.parent.mkdir(exist_ok=True)
- out.write_text(page(d), encoding='utf-8')
+def shell(lang, title, description, content, path=''):
+    def t(en, ru):
+        return ru if lang == 'ru' else en
+
+    other = t('ru', 'en')
+    switch = t('Русский', 'English')
+    url = ORIGIN + home(lang) + path
+    links = [
+        ('displays', t('Displays', 'Мониторы')),
+        ('tools', 'SSH &amp; SFTP'),
+        ('cloud', 'Cloud'),
+        ('guides', t('Guides', 'Руководства')),
+    ]
+    nav = ''.join(f'<a href="{home(lang) if path else ""}#{key}">{text}</a>' for key, text in links)
+    structured = {
+        '@context': 'https://schema.org',
+        '@type': 'TechArticle' if path else 'SoftwareApplication',
+        'name': title if path else 'Selective Remote',
+        'inLanguage': lang, 'url': url, 'description': description,
+    }
+    if not path:
+        structured.update(applicationCategory='UtilitiesApplication', operatingSystem='macOS 15+ (Apple silicon)',
+                          downloadUrl=DOWNLOAD, license=f'{REPO}/blob/main/LICENSE')
+    return f"""<!doctype html>
+<html lang="{lang}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{escape(title)}</title>
+<meta name="description" content="{escape(description)}">
+<link rel="canonical" href="{url}">
+<link rel="alternate" hreflang="en" href="{ORIGIN}{home('en')}{path}">
+<link rel="alternate" hreflang="ru" href="{ORIGIN}{home('ru')}{path}">
+<meta property="og:type" content="{'article' if path else 'website'}">
+<meta property="og:url" content="{url}">
+<meta property="og:title" content="{escape(title)}">
+<meta property="og:description" content="{escape(description)}">
+<script type="application/ld+json">{json.dumps(structured, ensure_ascii=False)}</script>
+<link rel="icon" href="{BASE}favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="{BASE}site.css">
+<script src="{BASE}site.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">{t('Skip to content', 'К содержанию')}</a>
+<header class="site-header">
+  <div class="wrap header-inner">
+    <a class="brand" href="{home(lang)}">Selective Remote</a>
+    <nav class="site-nav" aria-label="{t('Main navigation', 'Главное меню')}">{nav}</nav>
+    <a class="lang" href="{home(other)}{path}" hreflang="{other}" lang="{other}" aria-label="{switch}"><span>{switch}</span><b>{other.upper()}</b></a>
+    <a class="button primary download header-download" href="{DOWNLOAD}">{t('Download for Mac', 'Скачать для Mac')}</a>
+    <button class="menu-button" type="button" aria-controls="site-menu" aria-expanded="false" aria-label="{t('Menu', 'Меню')}">☰</button>
+  </div>
+  <nav class="menu-panel" id="site-menu" data-open="false" aria-label="{t('Navigation', 'Навигация')}">{nav}<a href="{REPO}">GitHub</a></nav>
+</header>
+<main id="main" tabindex="-1">
+{content}
+</main>
+<footer class="wrap site-footer">
+  <a class="brand" href="{home(lang)}">Selective Remote</a>
+  <a href="{REPO}">GitHub</a>
+  <a href="{REPO}/blob/main/LICENSE">MIT</a>
+  <a href="{REPO}/blob/main/SUPPORT.md">{t('Support the project', 'Поддержать проект')}</a>
+  <a href="https://t.me/SelectiveRemoteApp">Telegram</a>
+  <a class="download" href="{DOWNLOAD}">{t('Download for Mac', 'Скачать для Mac')} ↗</a>
+</footer>
+</body>
+</html>
+"""
+
+
+def page(lang):
+    def t(en, ru):
+        return ru if lang == 'ru' else en
+
+    title = t('Selective Remote — multi-monitor RDP, SSH and SFTP for Mac',
+              'Selective Remote — RDP на нескольких мониторах, SSH и SFTP для Mac')
+    description = t('Use two external displays for one Windows session over RDP. Keep SSH, SFTP and your Mac apps on the MacBook screen.',
+                    'Выберите два внешних монитора для одного сеанса Windows по RDP. Оставьте SSH, SFTP и приложения Mac на экране MacBook.')
+    features = f'{REPO}/blob/main/docs/FEATURES-{lang.upper()}.md'
+    changes = f'{REPO}/blob/main/CHANGELOG{t("_EN", "")}.md'
+    release = f'{REPO}/releases/tag/v{VERSION}'
+    body = f"""<section id="product" class="hero" aria-labelledby="product-title">
+  <div class="wrap">
+    <p class="eyebrow">Selective Remote Community · macOS</p>
+    <h1 id="product-title">{t('Windows on two displays.', 'Windows на двух мониторах.')} <span>{t('macOS on your MacBook.', 'macOS на экране MacBook.')}</span></h1>
+    <p class="lead">{t('Choose two of three physical displays for one RDP session. Keep SSH, SFTP and your calls on the MacBook screen.', 'Выберите два из трёх физических экранов для одного сеанса RDP. На MacBook оставьте SSH, SFTP и видеозвонки.')}</p>
+    <div class="actions">
+      <a class="button primary" href="#download">{t('Download for Mac', 'Скачать для Mac')} <span aria-hidden="true">↓</span></a>
+      <a class="button secondary" href="#displays">{t('Choose displays', 'Как выбрать мониторы')}</a>
+    </div>
+    <p class="compat">Apple silicon · macOS 15+<span>{t('No account needed for local use', 'Для локальной работы аккаунт не нужен')}</span></p>
+    <figure class="topology">
+      <div class="devices" aria-hidden="true">
+        <div class="monitor"><div class="screen"><span>01</span><b>Windows</b><small>RDP</small></div></div>
+        <div class="monitor"><div class="screen"><span>02</span><b>Windows</b><small>RDP</small></div></div>
+        <div class="laptop"><div class="screen"><span>03</span><b>macOS</b><small>MacBook</small></div></div>
+      </div>
+      <figcaption>{t('Example layout · Two external displays for RDP, built-in display for the Mac', 'Пример конфигурации · Два внешних монитора для RDP, встроенный экран для Mac')}</figcaption>
+    </figure>
+  </div>
+</section>
+<section id="displays" class="wrap split">
+  <div>
+    <p class="eyebrow">{t('Physical displays', 'Физические мониторы')}</p>
+    <h2>{t('Choose which displays Windows uses.', 'Выберите экраны для Windows.')}</h2>
+    <a class="link" href="{home(lang)}{GUIDES['rdp']}">{t('Multi-monitor RDP guide', 'Настройка RDP на нескольких мониторах')} →</a>
+  </div>
+  <ol class="steps">
+    <li>{t('Connect both monitors. Check that macOS sees three separate displays in extended desktop mode.', 'Подключите оба монитора. Убедитесь, что macOS видит три отдельных экрана в режиме расширенного рабочего стола.')}</li>
+    <li>{t('In your RDP profile, open Displays and quality. Use Show Numbers to identify the monitors and select only the two external ones.', 'В профиле RDP откройте «Мониторы и качество». Нажмите «Показать номера» и отметьте только два внешних монитора.')}</li>
+    <li>{t('Choose the primary display, check the Windows layout and connect in full screen.', 'Назначьте основной монитор, проверьте расположение экранов в Windows и подключитесь в полноэкранном режиме.')}</li>
+  </ol>
+</section>
+<section class="paper" id="workspace">
+  <div class="wrap band">
+    <p class="eyebrow">{t('Local workspace', 'Локальное рабочее пространство')}</p>
+    <h2>{t('Work on your Mac while Windows stays in view.', 'Работайте на Mac, пока Windows остаётся перед глазами.')}</h2>
+    <div class="tools" id="tools">
+      <article><h3>SSH</h3>
+        <p>{t('Watch logs in one pane and run a command in another. Save commands you use often as snippets.', 'Смотрите журнал в одной панели терминала и выполняйте команды в другой. Частые команды сохраните как сниппеты.')}</p>
+        <a class="link" href="{features}">{t('Explore the Mac app', 'Возможности приложения')} →</a>
+      </article>
+      <article><h3>SFTP</h3>
+        <p>{t('Open a server in each pane and drag a folder between them. Files pass through a temporary copy on your Mac.', 'Откройте два сервера в соседних панелях и перетащите папку из одной в другую. Файлы передаются через временную копию на Mac.')}</p>
+        <a class="link" href="{home(lang)}{GUIDES['sftp']}">{t('Transfer files between servers', 'Передача файлов между серверами')} →</a>
+      </article>
+      <article><h3>{t('SSH tunnels', 'SSH-туннели')}</h3>
+        <p>{t('Open an internal web dashboard in your Mac browser through a local port forward. Check active sessions in Connection Center.', 'Откройте внутреннюю панель управления в браузере Mac через проброс локального порта. Активные сеансы видны в Центре подключений.')}</p>
+        <a class="link" href="{features}#forwarding-manager">{t('Port forwarding', 'Проброс портов')} →</a>
+      </article>
+    </div>
+  </div>
+</section>
+<section class="wrap split" id="download">
+  <div>
+    <p class="eyebrow">Selective Remote Community</p>
+    <h2>{t('Download for Mac', 'Скачать для Mac')}</h2>
+    <p class="version"><a href="{release}">{VERSION} ({BUILD})</a> · <time datetime="{PUBLISHED}">{t('December 21, 2026', '21 декабря 2026')}</time></p>
+    <p>Apple silicon · {t('macOS 15 or later', 'macOS 15 или новее')}</p>
+    <div class="actions">
+      <a class="button primary download" href="{DOWNLOAD}">{t('Get the latest release', 'Открыть последний релиз')} ↗</a>
+      <a class="link" href="{changes}">{t('Changelog', 'История изменений')} →</a>
+    </div>
+  </div>
+  <div class="install">
+    <h3>{t('Install the ARM64 DMG', 'Установка из ARM64 DMG')}</h3>
+    <p>{t('Download the DMG and its SHA-256 file from the same release. Verify the checksum, quit Selective Remote, then drag the app into Applications in Finder.', 'Скачайте DMG и файл SHA-256 из одного релиза. Сверьте контрольную сумму, закройте Selective Remote и перетащите приложение из образа в «Программы» через Finder.')}</p>
+    <p>{t('This Community build uses an ad hoc signature and has no Apple notarization. macOS may block the first launch.', 'У этой сборки Community подпись ad hoc без нотарификации Apple. macOS может заблокировать первый запуск.')}</p>
+    <a class="link" href="{release}">{t('DMG, SHA-256 and release notes for', 'DMG, SHA-256 и описание версии')} {VERSION} ↗</a>
+  </div>
+</section>
+<section class="optional" id="cloud"><div class="wrap split">
+  <div>
+    <p class="eyebrow">{t('Optional service', 'По желанию')}</p>
+    <h2>Selective Remote Cloud</h2>
+    <p>{t('Use the app locally without a Cloud account. Sign in when you need sync between trusted devices.', 'Для работы на Mac аккаунт Cloud не нужен. Войдите, если хотите синхронизировать данные между доверенными устройствами.')}</p>
+    <a class="button secondary" href="{CLOUD}">{t('Open Cloud', 'Открыть Cloud')} ↗</a>
+  </div>
+  <div class="vaults">
+    <h3>Personal Vault</h3>
+    <p>{t('Keep your hosts, credentials and snippets in sync. Opening your personal records may require a separate confirmation after sign-in.', 'Синхронизируйте хосты, учётные данные и сниппеты. После входа для открытия личных записей может потребоваться отдельное подтверждение.')}</p>
+    <h3 id="teams">Team Vault</h3>
+    <p>{t('Share connections with invited teammates. Each member’s role determines what they can change.', 'Делитесь подключениями с приглашёнными участниками команды. Права на изменения зависят от роли.')}</p>
+    <p id="security">{t('Vault contents are encrypted on your device.', 'Содержимое Vault шифруется на устройстве.')} <a href="{REPO}/blob/main/SECURITY.md">{t('Security policy', 'Политика безопасности')}</a></p>
+  </div>
+</div></section>
+<section class="wrap split" id="guides">
+  <div><p class="eyebrow">{t('Documentation', 'Документация')}</p><h2>{t('Step-by-step guides', 'Руководства')}</h2></div>
+  <div class="guide-links">
+    <a href="{home(lang)}{GUIDES['rdp']}">{t('Set up multi-monitor RDP', 'Настроить RDP на нескольких мониторах')} →</a>
+    <a href="{home(lang)}{GUIDES['sftp']}">{t('Copy files between SFTP servers', 'Передать файлы между серверами по SFTP')} →</a>
+    <a href="{features}">{t('All features and quick start', 'Все возможности и быстрый старт')} ↗</a>
+    <a id="about" href="{REPO}">{t('Source code on GitHub', 'Исходный код на GitHub')} ↗</a>
+  </div>
+</section>"""
+    return shell(lang, title, description, body)
+
+
+def guide_page(lang, topic):
+    def t(en, ru):
+        return ru if lang == 'ru' else en
+
+    if topic == 'rdp':
+        title = t('Multi-monitor RDP on macOS', 'RDP на нескольких мониторах Mac')
+        description = t('Use two external displays for Windows and keep the MacBook display local.',
+                        'Подключите два внешних монитора к сеансу Windows и оставьте экран MacBook для macOS.')
+        steps = [
+            t('Connect two external monitors. Your Mac and its adapters must support both while the built-in display is active. Set up an extended desktop in macOS so each screen can be selected separately.',
+              'Подключите два внешних монитора. Mac и адаптеры должны поддерживать оба монитора при включённом экране ноутбука. Настройте расширенный рабочий стол в macOS, чтобы выбирать каждый экран отдельно.'),
+            t('Open or create an RDP profile. In Displays and quality, find Physical Displays and click Show Numbers. Match each number to the screen on your desk.',
+              'Откройте или создайте профиль RDP. В разделе «Мониторы и качество» найдите «Физические мониторы» и нажмите «Показать номера». Сопоставьте номера с экранами на столе.'),
+            t('Select the two external displays and leave the MacBook screen unselected. Open the context menu on the display where you want the Windows taskbar and choose Make Primary.',
+              'Отметьте только два внешних монитора. Откройте контекстное меню монитора, на котором нужна панель задач Windows, и нажмите «Сделать основным».'),
+            t('Check Virtual Windows Layout. If you arrange displays manually, keep their edges touching without overlapping. In Scale and Window, choose Full Screen. Save the profile and connect.',
+              'Проверьте раздел «Виртуальная схема для Windows». При ручной расстановке совместите края мониторов без перекрытия. В разделе «Масштаб и окно» выберите полноэкранный режим. Сохраните профиль и подключитесь.'),
+        ]
+        tip = t('Move a window between the two external screens. The built-in display should still show your Mac desktop. If a monitor is missing, check macOS Displays, refresh the list in the profile and reconnect. The Windows host must also allow multiple monitors.',
+                'Переместите окно между внешними мониторами. На встроенном экране должен остаться рабочий стол Mac. Если монитор отсутствует, проверьте дисплеи в macOS, обновите список в профиле и подключитесь заново. На стороне Windows также должна быть разрешена работа с несколькими мониторами.')
+    else:
+        title = t('Server-to-server SFTP on Mac', 'Передача файлов между серверами по SFTP')
+        description = t('Copy files between two servers using a temporary copy on your Mac.',
+                        'Перенесите файлы между серверами через временную копию на Mac.')
+        steps = [
+            t('Make sure your Mac has enough space for the temporary copy. Use a source account with read access and a destination account with write access.',
+              'Убедитесь, что на Mac достаточно места для временной копии. На исходном сервере нужны права на чтение, на целевом — на запись.'),
+            t('Open SFTP. In the first pane, choose a saved SSH profile or connect to a temporary server. Open the source folder.',
+              'Откройте SFTP. В первой панели выберите сохранённый профиль SSH или подключитесь к временному серверу. Откройте папку с исходными файлами.'),
+            t('Connect the other pane to the destination server. Check the server and folder names on both sides, then drag the selected files to the destination pane.',
+              'Во второй панели подключитесь к целевому серверу. Проверьте названия серверов и пути к папкам с обеих сторон, затем перетащите выбранные файлы в целевую панель.'),
+            t('Keep the Mac connected while the transfer queue downloads from the source and uploads to the destination. The servers do not need each other’s credentials.',
+              'Оставьте Mac подключённым к сети. В очереди передач дождитесь загрузки с первого сервера на Mac, а затем отправки со своего Mac на второй сервер. Серверам не нужны учётные данные друг друга.'),
+        ]
+        tip = t('Check the transfer queue for errors and compare the file names and sizes in the destination folder before removing any originals.',
+                'Убедитесь, что в очереди передач нет ошибок. Сверьте имена и размеры файлов в целевой папке, прежде чем удалять исходные файлы.')
+    items = '\n'.join(f'    <li>{step}</li>' for step in steps)
+    body = f"""<article class="wrap guide">
+  <a class="back" href="{home(lang)}#guides">← {t('All guides', 'Все руководства')}</a>
+  <h1>{title}</h1>
+  <p class="lead">{description}</p>
+  <ol class="steps">
+{items}
+  </ol>
+  <h2>{t('Check your setup', 'Проверка результата')}</h2>
+  <p>{tip}</p>
+  <a class="link" href="{home(lang)}#download">{t('Install Selective Remote', 'Установить Selective Remote')} →</a>
+</article>"""
+    return shell(lang, f'{title} — Selective Remote', description, body, GUIDES[topic])
+
+
+def generate(root=ROOT):
+    urls = []
+    for lang in ('en', 'ru'):
+        target = root / ('ru' if lang == 'ru' else '')
+        (target / 'guides').mkdir(parents=True, exist_ok=True)
+        (target / 'index.html').write_text(page(lang), encoding='utf-8')
+        urls.append(ORIGIN + home(lang))
+        for topic, path in GUIDES.items():
+            (target / path).write_text(guide_page(lang, topic), encoding='utf-8')
+            urls.append(ORIGIN + home(lang) + path)
+    entries = ''.join(f'  <url><loc>{url}</loc></url>\n' for url in urls)
+    (root / 'sitemap.xml').write_text(
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+        + entries + '</urlset>\n', encoding='utf-8')
+
+
+if __name__ == '__main__':
+    generate()

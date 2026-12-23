@@ -1,1 +1,57 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Multi-monitor RDP on macOS with Retina support — Selective Remote</title><meta name="description" content="Use multi-monitor RDP on macOS with Retina and external displays using Selective Remote."><style>body{max-width:820px;margin:50px auto;padding:0 20px;background:#0b1020;color:#eef2ff;font:17px/1.7 -apple-system,BlinkMacSystemFont,sans-serif}a{color:#67e8f9}h1,h2{line-height:1.15}h1{font-size:44px}</style></head><body><p><a href="../">← Selective Remote</a></p><h1>Multi-monitor RDP on macOS with Retina support</h1><p>Selective Remote is an open-source RDP client for macOS built around SDL-FreeRDP. It supports true macOS fullscreen, Retina-aware rendering, selected multi-monitor sessions, external displays, manual monitor layout, RDP Gateway and Smart Reconnect.</p><h2>Typical workflow</h2><ol><li>Create or open an RDP profile.</li><li>Select fullscreen or windowed mode.</li><li>Choose the displays that should participate.</li><li>Adjust monitor layout when needed.</li><li>Connect and use the macOS fullscreen/menu behavior normally.</li></ol><p><a href="https://github.com/PastFly/Selective-Remote/releases/latest">Download the latest Selective Remote DMG</a> · <a href="https://github.com/PastFly/Selective-Remote">GitHub</a></p></body></html>
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Multi-monitor RDP on macOS — Selective Remote</title>
+<meta name="description" content="Use two external displays for Windows and keep the MacBook display local.">
+<link rel="canonical" href="https://pastfly.github.io/Selective-Remote/guides/multi-monitor-rdp-macos.html">
+<link rel="alternate" hreflang="en" href="https://pastfly.github.io/Selective-Remote/guides/multi-monitor-rdp-macos.html">
+<link rel="alternate" hreflang="ru" href="https://pastfly.github.io/Selective-Remote/ru/guides/multi-monitor-rdp-macos.html">
+<meta property="og:type" content="article">
+<meta property="og:url" content="https://pastfly.github.io/Selective-Remote/guides/multi-monitor-rdp-macos.html">
+<meta property="og:title" content="Multi-monitor RDP on macOS — Selective Remote">
+<meta property="og:description" content="Use two external displays for Windows and keep the MacBook display local.">
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "name": "Multi-monitor RDP on macOS — Selective Remote", "inLanguage": "en", "url": "https://pastfly.github.io/Selective-Remote/guides/multi-monitor-rdp-macos.html", "description": "Use two external displays for Windows and keep the MacBook display local."}</script>
+<link rel="icon" href="/Selective-Remote/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/Selective-Remote/site.css">
+<script src="/Selective-Remote/site.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="site-header">
+  <div class="wrap header-inner">
+    <a class="brand" href="/Selective-Remote/">Selective Remote</a>
+    <nav class="site-nav" aria-label="Main navigation"><a href="/Selective-Remote/#displays">Displays</a><a href="/Selective-Remote/#tools">SSH &amp; SFTP</a><a href="/Selective-Remote/#cloud">Cloud</a><a href="/Selective-Remote/#guides">Guides</a></nav>
+    <a class="lang" href="/Selective-Remote/ru/guides/multi-monitor-rdp-macos.html" hreflang="ru" lang="ru" aria-label="Русский"><span>Русский</span><b>RU</b></a>
+    <a class="button primary download header-download" href="https://github.com/PastFly/Selective-Remote/releases/latest">Download for Mac</a>
+    <button class="menu-button" type="button" aria-controls="site-menu" aria-expanded="false" aria-label="Menu">☰</button>
+  </div>
+  <nav class="menu-panel" id="site-menu" data-open="false" aria-label="Navigation"><a href="/Selective-Remote/#displays">Displays</a><a href="/Selective-Remote/#tools">SSH &amp; SFTP</a><a href="/Selective-Remote/#cloud">Cloud</a><a href="/Selective-Remote/#guides">Guides</a><a href="https://github.com/PastFly/Selective-Remote">GitHub</a></nav>
+</header>
+<main id="main" tabindex="-1">
+<article class="wrap guide">
+  <a class="back" href="/Selective-Remote/#guides">← All guides</a>
+  <h1>Multi-monitor RDP on macOS</h1>
+  <p class="lead">Use two external displays for Windows and keep the MacBook display local.</p>
+  <ol class="steps">
+    <li>Connect two external monitors. Your Mac and its adapters must support both while the built-in display is active. Set up an extended desktop in macOS so each screen can be selected separately.</li>
+    <li>Open or create an RDP profile. In Displays and quality, find Physical Displays and click Show Numbers. Match each number to the screen on your desk.</li>
+    <li>Select the two external displays and leave the MacBook screen unselected. Open the context menu on the display where you want the Windows taskbar and choose Make Primary.</li>
+    <li>Check Virtual Windows Layout. If you arrange displays manually, keep their edges touching without overlapping. In Scale and Window, choose Full Screen. Save the profile and connect.</li>
+  </ol>
+  <h2>Check your setup</h2>
+  <p>Move a window between the two external screens. The built-in display should still show your Mac desktop. If a monitor is missing, check macOS Displays, refresh the list in the profile and reconnect. The Windows host must also allow multiple monitors.</p>
+  <a class="link" href="/Selective-Remote/#download">Install Selective Remote →</a>
+</article>
+</main>
+<footer class="wrap site-footer">
+  <a class="brand" href="/Selective-Remote/">Selective Remote</a>
+  <a href="https://github.com/PastFly/Selective-Remote">GitHub</a>
+  <a href="https://github.com/PastFly/Selective-Remote/blob/main/LICENSE">MIT</a>
+  <a href="https://github.com/PastFly/Selective-Remote/blob/main/SUPPORT.md">Support the project</a>
+  <a href="https://t.me/SelectiveRemoteApp">Telegram</a>
+  <a class="download" href="https://github.com/PastFly/Selective-Remote/releases/latest">Download for Mac ↗</a>
+</footer>
+</body>
+</html>

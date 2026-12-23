@@ -1,51 +1,137 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Selective Remote — one workspace for remote infrastructure</title><meta name="description" content="SSH, SFTP, multi-monitor RDP and tunnels in a native Mac app, with optional Selective Remote Cloud sync.">
-<link rel="canonical" href="https://pastfly.github.io/Selective-Remote/"><link rel="alternate" hreflang="en" href="https://pastfly.github.io/Selective-Remote/"><link rel="alternate" hreflang="ru" href="https://pastfly.github.io/Selective-Remote/ru/">
-<meta property="og:type" content="website"><meta property="og:title" content="Selective Remote — one workspace for remote infrastructure"><meta property="og:description" content="SSH, SFTP, multi-monitor RDP and tunnels in a native Mac app, with optional Selective Remote Cloud sync."><meta property="og:image" content="https://pastfly.github.io/Selective-Remote/images/demo-03213-en-hosts.webp"><meta name="theme-color" content="#101915">
-<script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareApplication","name":"Selective Remote","applicationCategory":"UtilitiesApplication","operatingSystem":"macOS 15+ (Apple silicon)","downloadUrl":"https://github.com/PastFly/Selective-Remote/releases/latest","codeRepository":"https://github.com/PastFly/Selective-Remote","license":"https://github.com/PastFly/Selective-Remote/blob/main/LICENSE","isAccessibleForFree":true,"offers":{"@type":"Offer","price":"0","priceCurrency":"USD"}}</script>
-<link rel="icon" href="favicon.svg" type="image/svg+xml"><link rel="stylesheet" href="site.css"><script src="site.js" defer></script></head><body>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Selective Remote — multi-monitor RDP, SSH and SFTP for Mac</title>
+<meta name="description" content="Use two external displays for one Windows session over RDP. Keep SSH, SFTP and your Mac apps on the MacBook screen.">
+<link rel="canonical" href="https://pastfly.github.io/Selective-Remote/">
+<link rel="alternate" hreflang="en" href="https://pastfly.github.io/Selective-Remote/">
+<link rel="alternate" hreflang="ru" href="https://pastfly.github.io/Selective-Remote/ru/">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://pastfly.github.io/Selective-Remote/">
+<meta property="og:title" content="Selective Remote — multi-monitor RDP, SSH and SFTP for Mac">
+<meta property="og:description" content="Use two external displays for one Windows session over RDP. Keep SSH, SFTP and your Mac apps on the MacBook screen.">
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "SoftwareApplication", "name": "Selective Remote", "inLanguage": "en", "url": "https://pastfly.github.io/Selective-Remote/", "description": "Use two external displays for one Windows session over RDP. Keep SSH, SFTP and your Mac apps on the MacBook screen.", "applicationCategory": "UtilitiesApplication", "operatingSystem": "macOS 15+ (Apple silicon)", "downloadUrl": "https://github.com/PastFly/Selective-Remote/releases/latest", "license": "https://github.com/PastFly/Selective-Remote/blob/main/LICENSE"}</script>
+<link rel="icon" href="/Selective-Remote/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/Selective-Remote/site.css">
+<script src="/Selective-Remote/site.js" defer></script>
+</head>
+<body>
 <a class="skip" href="#main">Skip to content</a>
-<header class="site-header"><div class="wrap header-inner"><a class="brand" href="/Selective-Remote/"><span class="brand-mark" aria-hidden="true"></span>Selective Remote</a><nav class="site-nav" aria-label="Main navigation"><a href="#displays">Displays</a><a href="#cloud">Cloud</a><a href="#teams">Teams</a><a href="#guides">Guides</a></nav><div class="header-actions"><a class="github" href="https://github.com/PastFly/Selective-Remote">GitHub</a><a class="lang" href="/Selective-Remote/ru/" hreflang="ru" lang="ru" aria-label="Русский (RU)"><span class="lang-full" aria-hidden="true">Русский</span><span class="lang-short" aria-hidden="true">RU</span></a><a class="button primary header-download download" href="https://github.com/PastFly/Selective-Remote/releases/latest">Download for Mac</a></div><button class="menu-button" type="button" aria-controls="site-menu" aria-expanded="false" aria-label="Menu">☰</button></div><nav class="menu-panel" id="site-menu" data-open="false" aria-label="Menu"><a href="#displays">Displays</a><a href="#cloud">Cloud</a><a href="#teams">Teams</a><a href="#guides">Guides</a><a href="#security">Security</a><a href="#about">About</a><a href="https://github.com/PastFly/Selective-Remote">GitHub</a></nav></header>
-<main id="main">
-<section class="hero" id="product" aria-labelledby="product-title">
-  <div class="wrap hero-grid">
-    <div class="hero-copy">
-      <p class="eyebrow">OPEN-SOURCE MAC APP</p>
-      <h1 id="product-title">SSH, SFTP and RDP <span>in one workspace.</span></h1>
-      <p class="hero-lead">Open terminals, transfer files, manage tunnels and use remote desktops across multiple displays.</p>
-      <div class="hero-actions">
-        <a class="button primary download" href="https://github.com/PastFly/Selective-Remote/releases/latest">Download for Mac <span aria-hidden="true">↗</span></a>
-        <a class="button secondary" href="https://cloud.pastfly.ru/">Open Cloud <span aria-hidden="true">↗</span></a>
+<header class="site-header">
+  <div class="wrap header-inner">
+    <a class="brand" href="/Selective-Remote/">Selective Remote</a>
+    <nav class="site-nav" aria-label="Main navigation"><a href="#displays">Displays</a><a href="#tools">SSH &amp; SFTP</a><a href="#cloud">Cloud</a><a href="#guides">Guides</a></nav>
+    <a class="lang" href="/Selective-Remote/ru/" hreflang="ru" lang="ru" aria-label="Русский"><span>Русский</span><b>RU</b></a>
+    <a class="button primary download header-download" href="https://github.com/PastFly/Selective-Remote/releases/latest">Download for Mac</a>
+    <button class="menu-button" type="button" aria-controls="site-menu" aria-expanded="false" aria-label="Menu">☰</button>
+  </div>
+  <nav class="menu-panel" id="site-menu" data-open="false" aria-label="Navigation"><a href="#displays">Displays</a><a href="#tools">SSH &amp; SFTP</a><a href="#cloud">Cloud</a><a href="#guides">Guides</a><a href="https://github.com/PastFly/Selective-Remote">GitHub</a></nav>
+</header>
+<main id="main" tabindex="-1">
+<section id="product" class="hero" aria-labelledby="product-title">
+  <div class="wrap">
+    <p class="eyebrow">Selective Remote Community · macOS</p>
+    <h1 id="product-title">Windows on two displays. <span>macOS on your MacBook.</span></h1>
+    <p class="lead">Choose two of three physical displays for one RDP session. Keep SSH, SFTP and your calls on the MacBook screen.</p>
+    <div class="actions">
+      <a class="button primary" href="#download">Download for Mac <span aria-hidden="true">↓</span></a>
+      <a class="button secondary" href="#displays">Choose displays</a>
+    </div>
+    <p class="compat">Apple silicon · macOS 15+<span>No account needed for local use</span></p>
+    <figure class="topology">
+      <div class="devices" aria-hidden="true">
+        <div class="monitor"><div class="screen"><span>01</span><b>Windows</b><small>RDP</small></div></div>
+        <div class="monitor"><div class="screen"><span>02</span><b>Windows</b><small>RDP</small></div></div>
+        <div class="laptop"><div class="screen"><span>03</span><b>macOS</b><small>MacBook</small></div></div>
       </div>
-      <p class="hero-compatibility">Apple silicon · macOS 15 or later</p>
-      <p class="hero-note"><a href="https://github.com/PastFly/Selective-Remote/releases/latest">Community release</a> · install the DMG in Finder.</p>
-    </div>
-    <figure class="hero-demo">
-      <div class="shot-frame"><img src="images/demo-03213-en-hosts-hero.webp" width="1600" height="1080" fetchpriority="high" alt="Selective Remote 0.32.13 with the Atlas, Boreal, Cedar, and Delta demo hosts"></div>
-      <figcaption class="shot-caption">Selective Remote 0.32.13 · demo workspace</figcaption>
+      <figcaption>Example layout · Two external displays for RDP, built-in display for the Mac</figcaption>
     </figure>
   </div>
 </section>
-<section class="section" aria-labelledby="flow-title"><div class="wrap"><div class="section-intro"><h2 id="flow-title">Connect. Organize. Work.</h2><p>A clear path from a saved host to the work that needs doing.</p></div><div class="flow"><article><h3>Connect</h3><p>Keep RDP and SSH connections within reach.</p></article><article><h3>Organize</h3><p>Group hosts and find the right system quickly.</p></article><article><h3>Work</h3><p>Move into terminal sessions, files or remote desktop.</p></article></div></div></section>
-<section class="section display-feature" id="displays" aria-labelledby="displays-title">
-  <div class="wrap display-grid">
-    <div class="display-copy">
-      <h2 id="displays-title">RDP across two or more displays.</h2>
-      <p class="muted">Choose which Mac displays to use for a full-screen RDP session and save their layout with the connection profile. Use your built-in Retina display, external monitors, or both.</p>
-      <a class="text-link" href="/Selective-Remote/guides/multi-monitor-rdp-macos.html">Set up multi-monitor RDP <span aria-hidden="true">↗</span></a>
+<section id="displays" class="wrap split">
+  <div>
+    <p class="eyebrow">Physical displays</p>
+    <h2>Choose which displays Windows uses.</h2>
+    <a class="link" href="/Selective-Remote/guides/multi-monitor-rdp-macos.html">Multi-monitor RDP guide →</a>
+  </div>
+  <ol class="steps">
+    <li>Connect both monitors. Check that macOS sees three separate displays in extended desktop mode.</li>
+    <li>In your RDP profile, open Displays and quality. Use Show Numbers to identify the monitors and select only the two external ones.</li>
+    <li>Choose the primary display, check the Windows layout and connect in full screen.</li>
+  </ol>
+</section>
+<section class="paper" id="workspace">
+  <div class="wrap band">
+    <p class="eyebrow">Local workspace</p>
+    <h2>Work on your Mac while Windows stays in view.</h2>
+    <div class="tools" id="tools">
+      <article><h3>SSH</h3>
+        <p>Watch logs in one pane and run a command in another. Save commands you use often as snippets.</p>
+        <a class="link" href="https://github.com/PastFly/Selective-Remote/blob/main/docs/FEATURES-EN.md">Explore the Mac app →</a>
+      </article>
+      <article><h3>SFTP</h3>
+        <p>Open a server in each pane and drag a folder between them. Files pass through a temporary copy on your Mac.</p>
+        <a class="link" href="/Selective-Remote/guides/server-to-server-sftp-macos.html">Transfer files between servers →</a>
+      </article>
+      <article><h3>SSH tunnels</h3>
+        <p>Open an internal web dashboard in your Mac browser through a local port forward. Check active sessions in Connection Center.</p>
+        <a class="link" href="https://github.com/PastFly/Selective-Remote/blob/main/docs/FEATURES-EN.md#forwarding-manager">Port forwarding →</a>
+      </article>
     </div>
-    <figure class="display-shot">
-      <div class="shot-frame"><a class="capture-link" href="images/demo-03213-en-rdp-displays.webp"><img src="images/demo-03213-en-rdp-displays.webp" width="1276" height="1781" loading="lazy" alt="Atlas RDP settings with two selected displays and their Windows layout"></a></div>
-      <figcaption class="shot-caption">Two virtual displays selected in the Atlas RDP profile · Selective Remote 0.32.13</figcaption>
-    </figure>
   </div>
 </section>
-<section class="section workspace" id="workspace"><div class="wrap"><div class="workspace-head"><div><p class="eyebrow">MAC WORKSPACE</p><h2>The Mac workspace, in focus.</h2><p class="muted">The Mac workspace brings Personal and Team hosts together. Local SSH, SFTP, RDP and tunnels work without a Cloud account.</p></div></div><figure class="shot-frame workspace-image"><a class="capture-link" href="images/demo-03213-en-hosts.webp"><img src="images/demo-03213-en-hosts.webp" width="2599" height="1754" loading="lazy" alt="Selective Remote 0.32.13 with the Atlas, Boreal, Cedar, and Delta demo hosts"></a></figure><p class="shot-caption">Actual app capture · demo data · 0.32.13</p></div></section>
-<section class="tools" id="tools"><div class="wrap"><div class="section-intro"><p class="eyebrow">SELECTIVE REMOTE / TOOLS</p><h2>Tools in one flow.</h2><p>Open a terminal, browse files and reuse commands from the same workspace.</p></div><div class="tools-grid"><article><h3>Terminal, close to the host</h3><p>Tabs, panes and saved commands stay close to the host. The local terminal shows output from a demo release check.</p><figure class="shot-frame"><a class="capture-link" href="images/demo-03213-en-terminal.webp"><img src="images/demo-03213-en-terminal.webp" width="2600" height="1801" loading="lazy" alt="Selective Remote 0.32.13 terminal showing a local demo release check"></a></figure><p class="shot-caption">Selective Remote 0.32.13 · demo data</p></article><article><h3>Files, without switching apps</h3><p>A two-pane workspace for Mac-to-server and server-to-server transfers. Both panes show local demo release files.</p><figure class="shot-frame"><a class="capture-link" href="images/demo-03213-en-sftp.webp"><img src="images/demo-03213-en-sftp.webp" width="2600" height="1801" loading="lazy" alt="Selective Remote 0.32.13 SFTP with two local Release Kit demo folders"></a></figure><p class="shot-caption">Selective Remote 0.32.13 · demo data</p></article><article class="tools-snippets"><div><h3>Reusable commands, ready when you need them</h3><p>Save repeatable commands in the Snippets library and choose an SSH session or a local terminal as the target.</p><p class="shot-caption">Selective Remote 0.32.13 · demo data</p></div><figure class="shot-frame"><a class="capture-link" href="images/demo-03213-en-snippets.webp"><img src="images/demo-03213-en-snippets.webp" width="2600" height="1801" loading="lazy" alt="Selective Remote 0.32.13 Snippets library with three demo commands"></a></figure></article></div></div></section>
-<section class="section cloud" id="cloud"><div class="wrap cloud-grid"><div><p class="eyebrow">MAC ↔ CLOUD</p><h2>Connect here.<br>Continue anywhere.</h2><p>Selective Remote Cloud is available now. Sync your Personal Vault across trusted Macs and browsers. Vault data is encrypted on the device.</p><a class="text-link" href="https://cloud.pastfly.ru/">Open Cloud ↗</a></div><div class="cloud-visual" role="img" aria-label="Personal Vault sync between the Mac app and a trusted browser."><div class="nodes"><div class="node"><b>Mac workspace</b><small>Personal Vault</small></div><span class="connector" aria-hidden="true">↔</span><div class="node"><b>Trusted browser</b><small>Personal Vault</small></div></div><p>Personal Vault sync between the Mac app and a trusted browser.</p></div></div></section>
-<section class="section teams" id="teams"><div class="wrap teams-grid"><div><h2>Shared work, deliberate access.</h2><p class="muted">Team Vaults use roles and invitations. The app can send an encrypted copy of a Personal Host to a Team Vault and retain the original.</p></div><div class="teams-line"><p class="eyebrow">PERSONAL / TEAM</p><p>Approved team members share access to a V1 Team Vault. Access to a specific Team Vault depends on the account’s invitation and permissions.</p></div></div></section>
-<section class="section security" id="security"><div class="wrap security-layout"><div><p class="eyebrow">OPEN SOURCE / SECURITY</p><h2>Inspect the code.<br>Understand the trust model.</h2><p>Selective Remote is open source. The current Mac app uses macOS Keychain and SSH host verification. Cloud Vault content is encrypted on the client.</p><a class="text-link" href="https://github.com/PastFly/Selective-Remote">Explore the source ↗</a><br><a class="text-link" href="https://github.com/PastFly/Selective-Remote/blob/main/docs/cloud-v0.32-architecture.md">Read the Cloud architecture ↗</a></div><ul class="proof"><li><b>NOW</b><span>Local mode without an account</span></li><li><b>NOW</b><span>Keychain and SSH host verification</span></li><li><b>0.32</b><span>Client-encrypted Personal and Team Vaults</span></li></ul></div></section>
-<section class="section guides" id="guides"><div class="wrap"><p class="eyebrow">GUIDES</p><h2>Guides for the work.</h2><p class="muted">Practical notes for the Mac workflows already available.</p><div class="guides-list"><a class="guide" href="/Selective-Remote/guides/multi-monitor-rdp-macos.html"><h3>Multi-monitor RDP on macOS</h3><span aria-hidden="true">↗</span></a><a class="guide" href="/Selective-Remote/guides/server-to-server-sftp-macos.html"><h3>Server-to-Server SFTP on Mac</h3><span aria-hidden="true">↗</span></a></div></div></section>
-<section class="section about" id="about"><div class="wrap about-grid"><div><p class="eyebrow">ABOUT / SUPPORT</p><h2>Open source.<br>Built for the work.</h2><p>Free to use. Voluntary support helps continued development. Follow the project or ask a question through its public channels.</p></div><div class="about-links"><a href="https://github.com/PastFly/Selective-Remote">GitHub ↗</a><a href="https://t.me/SelectiveRemoteApp">Telegram ↗</a><a href="https://github.com/PastFly/Selective-Remote/blob/main/SUPPORT.md">Support the project ↗</a></div></div></section></main>
-<footer class="site-footer"><div class="wrap footer-inner"><div>Selective Remote · MIT License<p>© 2026 Selective Remote</p></div><div class="footer-links"><a class="download" href="https://github.com/PastFly/Selective-Remote/releases/latest">Download for Mac</a><a href="https://cloud.pastfly.ru/">Open Cloud</a><a href="https://github.com/PastFly/Selective-Remote">GitHub</a><a href="#guides">Guides</a><a href="#security">Security</a><a href="/Selective-Remote/ru/" hreflang="ru">Русский</a></div></div></footer></body></html>
+<section class="wrap split" id="download">
+  <div>
+    <p class="eyebrow">Selective Remote Community</p>
+    <h2>Download for Mac</h2>
+    <p class="version"><a href="https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.17">0.32.17 (213)</a> · <time datetime="2026-12-21">December 21, 2026</time></p>
+    <p>Apple silicon · macOS 15 or later</p>
+    <div class="actions">
+      <a class="button primary download" href="https://github.com/PastFly/Selective-Remote/releases/latest">Get the latest release ↗</a>
+      <a class="link" href="https://github.com/PastFly/Selective-Remote/blob/main/CHANGELOG_EN.md">Changelog →</a>
+    </div>
+  </div>
+  <div class="install">
+    <h3>Install the ARM64 DMG</h3>
+    <p>Download the DMG and its SHA-256 file from the same release. Verify the checksum, quit Selective Remote, then drag the app into Applications in Finder.</p>
+    <p>This Community build uses an ad hoc signature and has no Apple notarization. macOS may block the first launch.</p>
+    <a class="link" href="https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.17">DMG, SHA-256 and release notes for 0.32.17 ↗</a>
+  </div>
+</section>
+<section class="optional" id="cloud"><div class="wrap split">
+  <div>
+    <p class="eyebrow">Optional service</p>
+    <h2>Selective Remote Cloud</h2>
+    <p>Use the app locally without a Cloud account. Sign in when you need sync between trusted devices.</p>
+    <a class="button secondary" href="https://cloud.pastfly.ru/">Open Cloud ↗</a>
+  </div>
+  <div class="vaults">
+    <h3>Personal Vault</h3>
+    <p>Keep your hosts, credentials and snippets in sync. Opening your personal records may require a separate confirmation after sign-in.</p>
+    <h3 id="teams">Team Vault</h3>
+    <p>Share connections with invited teammates. Each member’s role determines what they can change.</p>
+    <p id="security">Vault contents are encrypted on your device. <a href="https://github.com/PastFly/Selective-Remote/blob/main/SECURITY.md">Security policy</a></p>
+  </div>
+</div></section>
+<section class="wrap split" id="guides">
+  <div><p class="eyebrow">Documentation</p><h2>Step-by-step guides</h2></div>
+  <div class="guide-links">
+    <a href="/Selective-Remote/guides/multi-monitor-rdp-macos.html">Set up multi-monitor RDP →</a>
+    <a href="/Selective-Remote/guides/server-to-server-sftp-macos.html">Copy files between SFTP servers →</a>
+    <a href="https://github.com/PastFly/Selective-Remote/blob/main/docs/FEATURES-EN.md">All features and quick start ↗</a>
+    <a id="about" href="https://github.com/PastFly/Selective-Remote">Source code on GitHub ↗</a>
+  </div>
+</section>
+</main>
+<footer class="wrap site-footer">
+  <a class="brand" href="/Selective-Remote/">Selective Remote</a>
+  <a href="https://github.com/PastFly/Selective-Remote">GitHub</a>
+  <a href="https://github.com/PastFly/Selective-Remote/blob/main/LICENSE">MIT</a>
+  <a href="https://github.com/PastFly/Selective-Remote/blob/main/SUPPORT.md">Support the project</a>
+  <a href="https://t.me/SelectiveRemoteApp">Telegram</a>
+  <a class="download" href="https://github.com/PastFly/Selective-Remote/releases/latest">Download for Mac ↗</a>
+</footer>
+</body>
+</html>

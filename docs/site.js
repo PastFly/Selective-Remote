@@ -1,5 +1,5 @@
 (() => {
-  const sections = new Set(['product', 'workspace', 'displays', 'tools', 'cloud', 'teams', 'security', 'guides', 'about']);
+  const sections = new Set(['product', 'workspace', 'displays', 'tools', 'download', 'cloud', 'teams', 'security', 'guides', 'about']);
   document.querySelectorAll('a[hreflang]').forEach(link => {
     const base = link.getAttribute('href');
     link.addEventListener('click', () => {
@@ -33,6 +33,9 @@
   });
   document.addEventListener('click', event => {
     if (isOpen() && !button.contains(event.target) && !menu.contains(event.target)) setOpen(false);
+  });
+  document.addEventListener('focusin', event => {
+    if (isOpen() && event.target !== button && !menu.contains(event.target)) setOpen(false);
   });
   document.addEventListener('keydown', event => {
     if (event.key === 'Escape' && isOpen()) {
