@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Передача файлов между серверами по SFTP — Selective Remote</title>
+<meta name="description" content="Перенесите файлы между серверами через временную копию на Mac.">
+<link rel="canonical" href="https://pastfly.github.io/Selective-Remote/ru/guides/server-to-server-sftp-macos.html">
+<link rel="alternate" hreflang="en" href="https://pastfly.github.io/Selective-Remote/guides/server-to-server-sftp-macos.html">
+<link rel="alternate" hreflang="ru" href="https://pastfly.github.io/Selective-Remote/ru/guides/server-to-server-sftp-macos.html">
+<meta property="og:type" content="article">
+<meta property="og:url" content="https://pastfly.github.io/Selective-Remote/ru/guides/server-to-server-sftp-macos.html">
+<meta property="og:title" content="Передача файлов между серверами по SFTP — Selective Remote">
+<meta property="og:description" content="Перенесите файлы между серверами через временную копию на Mac.">
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "name": "Передача файлов между серверами по SFTP — Selective Remote", "inLanguage": "ru", "url": "https://pastfly.github.io/Selective-Remote/ru/guides/server-to-server-sftp-macos.html", "description": "Перенесите файлы между серверами через временную копию на Mac."}</script>
+<link rel="icon" href="/Selective-Remote/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/Selective-Remote/site.css">
+<script src="/Selective-Remote/site.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">К содержанию</a>
+<header class="site-header">
+  <div class="wrap header-inner">
+    <a class="brand" href="/Selective-Remote/ru/">Selective Remote</a>
+    <nav class="site-nav" aria-label="Главное меню"><a href="/Selective-Remote/ru/#displays">Мониторы</a><a href="/Selective-Remote/ru/#tools">SSH &amp; SFTP</a><a href="/Selective-Remote/ru/#cloud">Cloud</a><a href="/Selective-Remote/ru/#guides">Руководства</a></nav>
+    <a class="lang" href="/Selective-Remote/guides/server-to-server-sftp-macos.html" hreflang="en" lang="en" aria-label="English (EN)"><span>English</span><b>EN</b></a>
+    <a class="button primary download header-download" href="https://github.com/PastFly/Selective-Remote/releases/latest">Скачать с GitHub</a>
+    <button class="menu-button" type="button" aria-controls="site-menu" aria-expanded="false" aria-label="Меню">☰</button>
+  </div>
+  <nav class="menu-panel" id="site-menu" data-open="false" aria-label="Навигация"><a href="/Selective-Remote/ru/#displays">Мониторы</a><a href="/Selective-Remote/ru/#tools">SSH &amp; SFTP</a><a href="/Selective-Remote/ru/#cloud">Cloud</a><a href="/Selective-Remote/ru/#guides">Руководства</a><a href="https://github.com/PastFly/Selective-Remote">GitHub</a></nav>
+</header>
+<main id="main" tabindex="-1">
+<article class="wrap guide">
+  <a class="back" href="/Selective-Remote/ru/#guides">← Все руководства</a>
+  <h1>Передача файлов между серверами по SFTP</h1>
+  <p class="lead">Перенесите файлы между серверами через временную копию на Mac.</p>
+  <ol class="steps">
+    <li>Убедитесь, что на Mac достаточно места для временной копии. На исходном сервере нужны права на чтение, на целевом — на запись.</li>
+    <li>Откройте SFTP. В первой панели выберите сохранённый профиль SSH или подключитесь к временному серверу. Откройте папку с исходными файлами.</li>
+    <li>Во второй панели подключитесь к целевому серверу. Проверьте названия серверов и пути к папкам с обеих сторон, затем перетащите выбранные файлы в целевую панель.</li>
+    <li>Оставьте Mac подключённым к сети. В очереди передач дождитесь загрузки с первого сервера на Mac, а затем отправки со своего Mac на второй сервер. Серверам не нужны учётные данные друг друга.</li>
+  </ol>
+  <h2>Проверка результата</h2>
+  <p>Убедитесь, что в очереди передач нет ошибок. Сверьте имена и размеры файлов в целевой папке, прежде чем удалять исходные файлы.</p>
+  <a class="link" href="/Selective-Remote/ru/#download">Установить Selective Remote →</a>
+</article>
+</main>
+<footer class="wrap site-footer">
+  <a class="brand" href="/Selective-Remote/ru/">Selective Remote</a>
+  <a href="https://github.com/PastFly/Selective-Remote">GitHub</a>
+  <a href="https://github.com/PastFly/Selective-Remote/blob/main/LICENSE">MIT</a>
+  <a href="https://github.com/PastFly/Selective-Remote/blob/main/SUPPORT.md">Поддержать проект</a>
+  <a href="https://t.me/SelectiveRemoteApp">Telegram</a>
+  <a class="download" href="https://github.com/PastFly/Selective-Remote/releases/latest">Скачать с GitHub ↗</a>
+</footer>
+</body>
+</html>
