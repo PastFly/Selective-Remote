@@ -786,16 +786,19 @@ func acceptsSDLWindowCloseAsNormalExit() {
 
     #expect(SessionTerminationClassifier.isExpected(
         status: 131,
+        terminationReason: .exit,
         log: log,
         disconnectRequested: false
     ))
     #expect(!SessionTerminationClassifier.isExpected(
         status: 131,
+        terminationReason: .exit,
         log: "ERRCONNECT_CONNECT_CANCELLED [0x0002000B]",
         disconnectRequested: false
     ))
     #expect(!SessionTerminationClassifier.isExpected(
         status: 131,
+        terminationReason: .exit,
         log: "ERRCONNECT_LOGON_FAILURE",
         disconnectRequested: false
     ))
@@ -809,21 +812,25 @@ func acceptsEstablishedSDLDesktopCloseWithoutHidingUnexpectedCancel() {
 
     #expect(SessionTerminationClassifier.isExpected(
         status: 145,
+        terminationReason: .exit,
         log: "\(desktop)\n\(close)\n\(cancel)",
         disconnectRequested: false
     ))
     #expect(!SessionTerminationClassifier.isExpected(
         status: 145,
+        terminationReason: .exit,
         log: "\(desktop)\n\(cancel)",
         disconnectRequested: false
     ))
     #expect(!SessionTerminationClassifier.isExpected(
         status: 145,
+        terminationReason: .exit,
         log: "\(close)\n\(cancel)",
         disconnectRequested: false
     ))
     #expect(!SessionTerminationClassifier.isExpected(
         status: 145,
+        terminationReason: .exit,
         log: "\(desktop)\n\(close)\nERRCONNECT_LOGON_FAILURE",
         disconnectRequested: false
     ))
@@ -1032,11 +1039,13 @@ func mapsCameraQualityToPreviewPreset() {
 func reportsUnexpectedTerminationSignal() {
     #expect(!SessionTerminationClassifier.isExpected(
         status: 15,
+        terminationReason: .uncaughtSignal,
         log: "FreeRDP startup",
         disconnectRequested: false
     ))
     #expect(SessionTerminationClassifier.isExpected(
         status: 15,
+        terminationReason: .uncaughtSignal,
         log: "[SelectiveRemote Host] SIGTERM: Монитор отключён",
         disconnectRequested: false
     ))

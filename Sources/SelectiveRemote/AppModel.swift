@@ -41,6 +41,7 @@ private enum SelectiveRemoteAppError: LocalizedError {
 enum SessionTerminationClassifier {
     static func isExpected(
         status: Int32,
+        terminationReason: Process.TerminationReason,
         log: String,
         disconnectRequested: Bool
     ) -> Bool {
@@ -50,6 +51,12 @@ enum SessionTerminationClassifier {
         if status == SIGTERM || status == SIGKILL {
             return log.contains("[SelectiveRemote Host] SIGTERM:")
         }
+        guard terminationReason == .exit else { return false }
+        // Windows Disconnect and Sign out return nonzero exit codes. In particular,
+        // exit 11 must never be inferred from SIGSEGV or a failed connection.
+        if status == 11 || status == 2 {
+            return endedByWindows(status: status, log: log)
+        }
         guard log.contains("ERRCONNECT_CONNECT_CANCELLED") else { return false }
         if status == 145 {
             return SessionLogClassifier.hasEstablishedDesktop(log)
@@ -57,6 +64,32 @@ enum SessionTerminationClassifier {
                     .contains("[SelectiveRemote] RDP desktop window close requested")
         }
         return status == 131 && log.contains("Connection aborted by user")
+    }
+
+    private static func endedByWindows(status: Int32, log: String) -> Bool {
+        // FreeRDP logs either the wire ERRINFO or its error-class-qualified value.
+        let (name, code) = status == 11
+            ? ("ERRINFO_RPC_INITIATED_DISCONNECT_BY_USER", "000B")
+            : ("ERRINFO_RPC_INITIATED_LOGOFF", "0002")
+        let wire = "[rdp_print_errinfo]: \(name) (0x0000\(code)):"
+        let client = " \(name) [0x0001\(code)]"
+        var desktopReady = false
+        var matched = false
+        for line in log.split(whereSeparator: \.isNewline) {
+            if line.contains("[com.freerdp.gdi]"), SessionLogClassifier.hasEstablishedDesktop(String(line)) {
+                desktopReady = true
+                matched = false
+            } else if line.contains("[com.freerdp.core]"), line.contains("[rdp_print_errinfo]:") {
+                matched = desktopReady && line.contains(wire)
+            } else if line.contains("[com.freerdp.core]"), line.contains("[freerdp_set_last_error_ex]:"),
+                      line.contains("ERRINFO_") {
+                matched = desktopReady && line.hasSuffix(client)
+            } else if line.contains("ERRCONNECT_") {
+                desktopReady = false
+                matched = false
+            }
+        }
+        return matched
     }
 }
 
@@ -6381,6 +6414,7 @@ final class AppModel: NSObject, ObservableObject {
         let log = (try? String(contentsOf: runtime.connection.logURL, encoding: .utf8)) ?? ""
         let endedNormally = SessionTerminationClassifier.isExpected(
             status: status,
+            terminationReason: runtime.connection.process.terminationReason,
             log: log,
             disconnectRequested: runtime.disconnectRequested
         )
