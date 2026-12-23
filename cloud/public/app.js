@@ -484,6 +484,27 @@ export function personalSnippetRecordData({ title, body, folder = "", recordID =
   return data;
 }
 
+// Older Macs read the RDP destination from profile.host (or address) only.
+// Preserve the original spelling, including a scope ID on IPv6 addresses.
+function personalRDPEndpoint(value, fallbackPort = 3389) {
+  const address = String(value ?? "").trim();
+  const explicit = /^(\[[^\]]+\]|[^:\s\[\]]+):(\d+)$/u.exec(address);
+  const port = Number(explicit?.[2] ?? fallbackPort);
+  const invalid = { address, port: null };
+  if (!Number.isSafeInteger(port) || port < 1 || port > 65535) return invalid;
+
+  let host = explicit?.[1] ?? address;
+  if (host.includes(":") || host.includes("[") || host.includes("]")) {
+    const literal = host.startsWith("[") && host.endsWith("]") ? host.slice(1, -1) : host;
+    const [ip, zone, extra] = literal.split("%");
+    if (extra !== undefined || (zone !== undefined && !/^[\p{L}\p{N}._-]+$/u.test(zone))) return invalid;
+    if (!/^[\da-f:.]+$/iu.test(ip)) return invalid;
+    try { new URL(`http://[${ip}]/`); } catch { return invalid; }
+    host = `[${literal}]`;
+  }
+  return { address: !address || explicit || port === 3389 ? address : `${host}:${port}`, port };
+}
+
 export function personalHostEditorValues(record) {
   const data = record?.data ?? {};
   let profile = null;
@@ -493,11 +514,12 @@ export function personalHostEditorValues(record) {
   const address = connectionType === "serial"
     ? String(profile?.serialDevicePath ?? data.address ?? "")
     : String(profile?.host ?? data.address ?? "");
+  const rdp = connectionType === "rdp" ? personalRDPEndpoint(address, data.port ?? 3389) : null;
   return {
     title: String(profile?.friendlyName ?? data.title ?? ""),
-    address,
+    address: rdp?.address ?? address,
     protocol: ["ssh", "rdp", "telnet", "serial"].includes(connectionType) ? connectionType : "ssh",
-    port: Number(profilePort ?? data.port ?? (connectionType === "telnet" ? 23 : connectionType === "rdp" ? 3389 : 22)),
+    port: rdp ? rdp.port : Number(profilePort ?? data.port ?? (connectionType === "telnet" ? 23 : 22)),
     username: String(profile?.username ?? data.username ?? ""),
     folder: String(profile?.group ?? data.folder ?? ""),
     tags: Array.isArray(profile?.tags ?? data.tags) ? (profile?.tags ?? data.tags).join(", ") : "",
@@ -511,7 +533,8 @@ export function personalHostFolderName(record) {
 
 export function personalHostRecordData({ title, address, protocol, port, username, folder, tags, description, baseData = null }) {
   const normalizedProtocol = String(protocol ?? "ssh");
-  const normalizedPort = Number(port || (normalizedProtocol === "telnet" ? 23 : normalizedProtocol === "rdp" ? 3389 : 22));
+  const rdp = normalizedProtocol === "rdp" ? personalRDPEndpoint(address, port ?? 3389) : null;
+  const normalizedPort = rdp ? rdp.port : Number(port || (normalizedProtocol === "telnet" ? 23 : 22));
   const normalizedUsername = String(username ?? "").trim();
   const normalizedFolder = String(folder ?? "").trim();
   const normalizedDescription = String(description ?? "").trim();
@@ -522,7 +545,7 @@ export function personalHostRecordData({ title, address, protocol, port, usernam
     || normalizedTags.length > 24 || normalizedTags.some((value) => value.length > 64)) {
     throw new Error("invalid_personal_host");
   }
-  const data = localVaultRecordData("host", { title, target: address, secret: "" }, baseData);
+  const data = localVaultRecordData("host", { title, target: rdp?.address ?? address, secret: "" }, baseData);
   data.connectionType = normalizedProtocol;
   data.port = normalizedPort;
   data.username = normalizedUsername;
@@ -1178,7 +1201,7 @@ export async function initializeLocalVault({
       title.value = host.title;
       target.value = host.address;
       hostProtocol.value = host.protocol;
-      hostPort.value = String(host.port);
+      hostPort.value = String(host.port ?? "");
       hostUsername.value = host.username;
       hostFolder.value = host.folder;
       hostTags.value = host.tags;
@@ -1457,11 +1480,12 @@ export async function initializeLocalVault({
         if (record.type === "host") {
           setText(hostDetailEyebrow, "HOST · PERSONAL VAULT");
           setText(hostDetailTitle, String(record.data.title ?? "Host"));
-          setText(hostDetailAddress, String(record.data.address ?? "—"));
-          setText(hostDetailModified, formatVaultTimestamp(record.modifiedAt));
           const connection = personalHostEditorValues(record);
+          const displayAddress = connection.protocol === "rdp" ? connection.address : String(record.data.address ?? "");
+          setText(hostDetailAddress, displayAddress || "—");
+          setText(hostDetailModified, formatVaultTimestamp(record.modifiedAt));
           setText(hostDetailProtocol, connection.protocol.toUpperCase());
-          setText(hostDetailPort, connection.protocol === "serial" ? "—" : String(connection.port));
+          setText(hostDetailPort, connection.protocol === "serial" || connection.port === null ? "—" : String(connection.port));
           setText(hostDetailUsername, connection.username || "—");
           setText(hostDetailPasswordState, "Управляется приложением");
           setText(hostDetailFolder, connection.folder || "Без папки");
@@ -1470,7 +1494,7 @@ export async function initializeLocalVault({
           hostDetailCopy.hidden = false;
           hostDetailCopy.onclick = async () => {
             try {
-              await documentValue.defaultView.navigator.clipboard.writeText(String(record.data.address ?? ""));
+              await documentValue.defaultView.navigator.clipboard.writeText(displayAddress);
               setText(message, "Адрес Host скопирован без передачи в Cloud.");
             } catch { setText(message, "Браузер не разрешил доступ к буферу обмена."); }
           };
@@ -1591,10 +1615,16 @@ export async function initializeLocalVault({
   editorDialog?.addEventListener("cancel", () => resetEditor());
   type.addEventListener("change", updateLabels);
   createButton?.addEventListener("click", beginCreate);
+  function updateRDPPort() {
+    if (type.value === "host" && hostProtocol.value === "rdp") {
+      hostPort.value = String(personalRDPEndpoint(target.value).port ?? "");
+    }
+  }
+  target.addEventListener("input", updateRDPPort);
   hostProtocol.addEventListener("change", () => {
     if (hostProtocol.value === "ssh") hostPort.value = "22";
     if (hostProtocol.value === "telnet") hostPort.value = "23";
-    if (hostProtocol.value === "rdp") hostPort.value = "3389";
+    updateRDPPort();
     updateLabels();
   });
   cancelButton.addEventListener("click", () => {

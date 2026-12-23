@@ -2185,6 +2185,52 @@ test("Personal RDP details ignore the native profile's dormant SSH port", () => 
   assert.equal(personalHostEditorValues({ data: { connectionType: "rdp", port: 3391 } }).port, 3391);
 });
 
+test("Personal RDP uses the explicit endpoint and writes the same destination for older Macs", () => {
+  for (const [address, port, expectedAddress, expectedPort] of [
+    ["lab.invalid", 3391, "lab.invalid:3391", 3391],
+    ["lab.invalid:3392", 3391, "lab.invalid:3392", 3392],
+    ["lab.invalid:3389", 3391, "lab.invalid:3389", 3389],
+    ["lab.invalid:3391", undefined, "lab.invalid:3391", 3391],
+    ["lab.invalid", 3389, "lab.invalid", 3389],
+    ["192.0.2.1", 1, "192.0.2.1:1", 1],
+    ["2001:db8::3391", undefined, "2001:db8::3391", 3389],
+    ["2001:db8::1", 3391, "[2001:db8::1]:3391", 3391],
+    ["fe80::1%en0", 3391, "[fe80::1%en0]:3391", 3391],
+    ["[::1]", 3391, "[::1]:3391", 3391],
+    ["[::1]:65535", 3391, "[::1]:65535", 65535],
+  ]) {
+    for (const embedded of [true, false]) {
+      const profile = { connectionType: "rdp", host: address, sshPort: 22, friendlyName: "Before", custom: true };
+      const baseData = { connectionType: "rdp", address, port, title: "Before" };
+      if (embedded) baseData.profile = Buffer.from(JSON.stringify(profile)).toString("base64url");
+      const form = personalHostEditorValues({ data: baseData });
+      assert.equal(form.address, expectedAddress);
+      assert.equal(form.port, expectedPort);
+      const renamed = personalHostRecordData({ ...form, title: "After", baseData });
+      assert.equal(renamed.address, expectedAddress);
+      assert.equal(renamed.port, expectedPort);
+      if (embedded) {
+        const saved = JSON.parse(Buffer.from(renamed.profile, "base64url"));
+        assert.equal(saved.host, expectedAddress);
+        assert.equal(saved.sshPort, 22);
+        assert.equal(saved.custom, true);
+      } else assert.equal(renamed.profile, undefined);
+      assert.deepEqual(personalHostEditorValues({ data: renamed }), { ...form, title: "After" });
+    }
+  }
+});
+
+test("Personal RDP validates ports and never appends a second suffix", () => {
+  const save = (address, port) => personalHostRecordData({ title: "Host", protocol: "rdp", address, port });
+  assert.equal(save("lab.invalid", "3391").address, "lab.invalid:3391");
+  assert.equal(save("lab.invalid:3392", "3391").port, 3392);
+  for (const address of ["host:0", "[::1]:65536", "host:abc", "host:", "host:12:34", "fe80::1%en0:12", "[::1%]:3391"]) {
+    assert.throws(() => save(address, 3391), /invalid_personal_host/u);
+  }
+  assert.throws(() => save("lab.invalid", 0), /invalid_personal_host/u);
+  assert.throws(() => save("a".repeat(2048), 3391), /invalid_local_record/u);
+});
+
 test("Personal Host editor updates organization and the embedded native profile together", () => {
   const profile = {
     id: "44444444-4444-4444-8444-444444444444", connectionType: "ssh",
@@ -2270,7 +2316,8 @@ test("Personal RDP edits preserve a custom port and switching to RDP applies the
   const source = await readFile(new URL("../public/app.js", import.meta.url), "utf8");
   const start = source.indexOf("function updateLabels()");
   const end = source.indexOf("function render()", start);
-  const change = source.indexOf('hostProtocol.addEventListener("change"');
+  const change = source.indexOf("function updateRDPPort()");
+  const parse = source.slice(source.indexOf("function personalRDPEndpoint("), source.indexOf("export function personalHostEditorValues("));
   const stop = source.indexOf('cancelButton.addEventListener("click"', change);
   assert.ok(start >= 0 && end > start && change > end && stop > change);
 
@@ -2278,9 +2325,11 @@ test("Personal RDP edits preserve a custom port and switching to RDP applies the
   const hostPort = { value: "3391" };
   const hostProtocol = { value: "rdp", addEventListener(_, listener) { onChange = listener; } };
   const fields = "targetLabel secretLabel titleRow title saveButton snippetFolderRow snippetFolder secret targetRow target hostFields secretRow";
-  runInNewContext(source.slice(start, end) + source.slice(change, stop) + "updateLabels();", {
+  let onInput;
+  const target = { value: "lab.invalid", addEventListener(_, listener) { onInput = listener; } };
+  runInNewContext(parse + source.slice(start, end) + source.slice(change, stop) + "updateLabels();", {
     ...Object.fromEntries(fields.split(" ").map((name) => [name, {}])),
-    hostProtocol, hostPort, type: { value: "host" }, conflictMode: false,
+    hostProtocol, hostPort, target, URL, type: { value: "host" }, conflictMode: false,
     recordFormFieldVisibility, setText() {}, documentValue: { querySelector: () => null },
   });
   assert.equal(hostPort.disabled, true);
@@ -2290,6 +2339,12 @@ test("Personal RDP edits preserve a custom port and switching to RDP applies the
   assert.equal(hostPort.value, "22");
   hostProtocol.value = "rdp";
   onChange();
+  assert.equal(hostPort.value, "3389");
+  target.value = "[::1]:3392";
+  onInput();
+  assert.equal(hostPort.value, "3392");
+  target.value = "lab.invalid";
+  onInput();
   assert.equal(hostPort.value, "3389");
 });
 
