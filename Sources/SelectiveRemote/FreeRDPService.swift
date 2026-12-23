@@ -611,9 +611,13 @@ final class FreeRDPService {
             throw FreeRDPError.monitorMappingFailed(selected.first?.name ?? "неизвестный дисплей")
         }
 
-        let appKitOrder = allDisplays
-            .sorted { $0.frame.minX == $1.frame.minX ? $0.frame.minY < $1.frame.minY : $0.frame.minX < $1.frame.minX }
-            .map(\.id)
+        // Match the display picker's top-to-bottom order within each column.
+        // AppKit's Y increases upward, while SDL's Y increases downward.
+        func displayOrder(_ lhs: DisplayDescriptor, _ rhs: DisplayDescriptor) -> Bool {
+            if lhs.frame.minX == rhs.frame.minX { return lhs.frame.minY > rhs.frame.minY }
+            return lhs.frame.minX < rhs.frame.minX
+        }
+        let appKitOrder = allDisplays.sorted(by: displayOrder).map(\.id)
         let sdlOrder = monitors
             .sorted { $0.x == $1.x ? $0.y < $1.y : $0.x < $1.x }
             .map(\.id)
@@ -626,9 +630,7 @@ final class FreeRDPService {
         var available = monitors
         var result: [SDLDisplayMapping] = []
 
-        for display in selected.sorted(by: {
-            $0.frame.minX == $1.frame.minX ? $0.frame.minY < $1.frame.minY : $0.frame.minX < $1.frame.minX
-        }) {
+        for display in selected.sorted(by: displayOrder) {
             let appKitIndex = appKitIndices[display.id]
             let ranked = available.map { monitor -> (SDLMonitor, Int) in
                 var score = 0
