@@ -123,6 +123,50 @@ struct PersonalVaultHostReconciliationTests {
         #expect(profile.host == "desktop.invalid")
     }
 
+    @Test("Matching protocol edits ignore only implicit inactive browser fields", arguments: ["ssh", "telnet"])
+    func browserRDPSwitch(source: String) throws {
+        func browser(_ type: String, port: Int? = nil, address: String = "desktop.invalid", revision: Int = 2) throws -> Document {
+            var data: Fields = [
+                "title": .string("b"), "connectionType": .string(type), "address": .string(address),
+                "webOption": .string("keep")
+            ]
+            if let port { data["port"] = .number(Double(port)) }
+            let record = try SelectiveRemoteVaultRecord(
+                id: id, type: .host, version: .init([web: revision]),
+                modifiedAt: SelectiveRemotePersonalVaultExporter.timestamp(now), data: .object(data)
+            )
+            return try Document(records: [record])
+        }
+        let base = try browser(source, port: 2222, revision: 1)
+        var local = try #require(SelectiveRemotePersonalVaultImporter.decode(base).profiles.first)
+        local.createdAt = now
+        local.connectionType = .rdp
+        #expect(local.sshPort == 2222)
+        let conflict = SelectiveRemotePersonalVaultImportError.conflicts([id])
+        for different in try [
+            browser("rdp", port: 3393), browser("rdp", address: "other.invalid"), browser("ssh", port: 2223),
+            remote(host("b", "desktop.invalid")) // A real embedded profile explicitly carries a different SSH port.
+        ] {
+            #expect(throws: conflict) { try reconcile(local, current: different, base: base) }
+        }
+        let current = try browser("rdp", port: 3389)
+        #expect(try SelectiveRemotePersonalVaultImporter.decode(current).profiles.first?.sshPort == 22)
+        #expect(try reconcile(local, current: current, base: base) == current)
+        var serial = local
+        serial.connectionType = .serial
+        serial.serialDevicePath = "/dev/qa-serial"
+        let serialDocument = try browser("serial", address: serial.serialDevicePath)
+        #expect(try reconcile(serial, current: serialDocument, base: base) == serialDocument)
+        #expect(throws: conflict) {
+            try reconcile(serial, current: browser("serial", address: "/dev/qa-other"), base: base)
+        }
+        local.friendlyName = "c"
+        local.gatewayHost = "gateway.invalid"
+        let merged = try reconcile(local, current: browser("rdp"), base: base)
+        #expect(try fields(merged)["webOption"] == .string("keep"))
+        #expect(try SelectiveRemotePersonalVaultImporter.decode(merged).profiles == [local])
+    }
+
     @Test("Conflicting fields, missing bases and concurrent deletion never use clock order")
     func conflicts() throws {
         let conflict = SelectiveRemotePersonalVaultImportError.conflicts([id])
@@ -142,5 +186,37 @@ struct PersonalVaultHostReconciliationTests {
                 editDates: [id: SelectiveRemotePersonalVaultExporter.timestamp(now.addingTimeInterval(10))]
             )
         }
+    }
+
+    @Test("Renaming a Host keeps the imported RDP port visible to older clients", arguments: [true, false])
+    func renameWithSeparatePort(embedded: Bool) throws {
+        var original = host("b", "desktop.invalid")
+        original.sshPort = 2222
+        var data = try fields(remote(original, browserOnly: !embedded))
+        data["port"] = .number(3391)
+        let record = try SelectiveRemoteVaultRecord(
+            id: id, type: .host, version: .init([mac: 1, web: 1]),
+            modifiedAt: SelectiveRemotePersonalVaultExporter.timestamp(now), data: .object(data)
+        )
+        let current = try Document(records: [record])
+        var local = try #require(SelectiveRemotePersonalVaultImporter.decode(current).profiles.first)
+        #expect(local.host == "desktop.invalid:3391")
+        #expect(try reconcile(local, current: current, base: current) == current)
+
+        local.friendlyName = "c"
+        let saved = try reconcile(local, current: current, base: current)
+        let result = try fields(saved)
+        let profile = try profileFields(result)
+        #expect(result["title"] == .string("c"))
+        #expect(result["port"] == .number(3391))
+        #expect(result["address"] == .string(local.host))
+        #expect(profile["host"] == .string(local.host))
+        #expect(result["webOption"] == .string("keep"))
+        if embedded {
+            #expect(profile["sshPort"] == .number(2222))
+            #expect(profile["futureOption"] == .string("keep"))
+        }
+        #expect(saved.records.first?.version.counters == [mac: 2, web: 1])
+        #expect(try reconcile(local, current: saved, base: current) == saved)
     }
 }

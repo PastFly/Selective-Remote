@@ -35,9 +35,9 @@ struct CloudRuntimeLocalizationTests {
         SelectiveRemotePersonalVaultSyncStatus.recordError(SelectiveRemotePersonalVaultImportError.conflicts([UUID()]))
         let conflict = defaults.string(forKey: SelectiveRemotePersonalVaultSyncStatus.errorKey) ?? ""
         #expect(conflict == "personalVault.editConflict")
-        #expect(SelectiveRemotePersonalVaultSyncStatus.message(for: conflict).contains("Черновик остался на этом Mac"))
+        #expect(SelectiveRemotePersonalVaultSyncStatus.message(for: conflict).contains("Сохраните нужные правки"))
         defaults.set("english", forKey: languageKey)
-        #expect(SelectiveRemotePersonalVaultSyncStatus.message(for: conflict).contains("Your draft is still on this Mac"))
+        #expect(SelectiveRemotePersonalVaultSyncStatus.message(for: conflict).contains("Keep a copy of your edits"))
         defaults.set("russian", forKey: languageKey)
 
         SelectiveRemotePersonalVaultSyncStatus.recordError(SelectiveRemoteCloudError.personalVaultWriteUnsupported)

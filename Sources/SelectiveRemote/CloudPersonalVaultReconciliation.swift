@@ -88,7 +88,15 @@ enum SelectiveRemotePersonalVaultReconciliation {
         }
         let before = try profile(base)
         let draft = try profile(local)
-        let remote = try profile(latest)
+        var remote = try profile(latest)
+        if data["profile"] == nil {
+            // Browser-only Hosts describe just the active endpoint. Defaults from
+            // importing inactive fields are not edits made by the other device.
+            let type = remote["connectionType"]
+            if type != .string("ssh") && type != .string("telnet") { remote["sshPort"] = before["sshPort"] }
+            if type == .string("serial") { remote["host"] = before["host"] }
+            else { remote["serialDevicePath"] = before["serialDevicePath"] }
+        }
         let localKeys = Set(before.keys).union(draft.keys).filter { before[$0] != draft[$0] }
         let remoteKeys = Set(before.keys).union(remote.keys).filter { before[$0] != remote[$0] }
         // Never combine a protocol from one device with a destination from the other.
@@ -111,6 +119,18 @@ enum SelectiveRemotePersonalVaultReconciliation {
             for key in remoteKeys { merged[key] = remote[key] }
         }
         for key in edits { merged[key] = draft[key] }
+        // Older clients read the embedded host verbatim. Persist the imported RDP
+        // destination on a real edit, without overwriting an explicit endpoint edit.
+        if edits.isDisjoint(with: endpoint), remote["connectionType"] == .string("rdp"),
+           case let .string(host)? = remote["host"],
+           let port = PersonalVaultRDPAddress.explicitPort(in: host), port != 3389,
+           data["port"] == .number(Double(port)) {
+            merged["host"] = .string(host)
+            if case let .string(address)? = data["address"],
+               PersonalVaultRDPAddress.applying(port: port, to: address) == host {
+                data["address"] = .string(host)
+            }
+        }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         data["profile"] = .string(try encoder.encode(merged).selectiveRemoteBase64URL)
