@@ -3068,7 +3068,7 @@ test("portal exposes separate public, authentication and workspace states", asyn
   assert.match(html, /id="personal-host-fields"/u);
   assert.match(html, /id="local-host-protocol"/u);
   assert.match(html, /id="local-host-folder"/u);
-  assert.match(html, /Откройте Vault, чтобы увидеть личные подключения/u);
+  assert.match(html, /id="workspace-vault-notice"[^>]*role="status"[^>]*hidden>\s*<strong><\/strong>\s*<p><\/p>/u);
   assert.doesNotMatch(html, /ещё не выполняет этот импорт автоматически/u);
   assert.match(styles, /\[hidden\]\s*\{\s*display:\s*none\s*!important;\s*\}/u);
   assert.match(styles, /\.workspace-layout/u);

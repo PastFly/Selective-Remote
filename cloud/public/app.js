@@ -1322,8 +1322,15 @@ export async function initializeLocalVault({
     workspace.hidden = state !== "unlocked";
     waiting.hidden = state === "unlocked";
     if (actions) actions.hidden = state !== "unlocked";
-    if (overviewNotice) overviewNotice.hidden = state === "unlocked";
     const presentation = personalVaultStatePresentation(state);
+    if (overviewNotice) {
+      // "waiting" also covers startup and session changes, before an account's Vault is known.
+      const notice = value === "waiting" ? null : presentation;
+      overviewNotice.hidden = !notice;
+      setText(overviewNotice.querySelector("strong"), notice?.title ?? "");
+      setText(overviewNotice.querySelector("p"), value === "locked"
+        ? "Откройте Vault, чтобы увидеть личные подключения." : notice?.description ?? "");
+    }
     if (presentation) {
       setText(stateTitle, presentation.title);
       setText(stateDescription, presentation.description);
@@ -1780,7 +1787,7 @@ export async function initializeLocalVault({
     const cleanupConfirmed = await lockPersonalVault({ controller: lockedController, cleanup: lockListener, onLocked() {
       resetEditor();
       clearConflictUI();
-      mode("waiting");
+      mode("locked");
       lockedGeneration = scopeGeneration;
       records.replaceChildren();
       setText(stateDescription, "");

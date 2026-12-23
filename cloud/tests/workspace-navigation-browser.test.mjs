@@ -212,6 +212,64 @@ test("Personal conflicts keep the warning, draft actions and Cancel visible on s
   } finally { await browser.close(); }
 });
 
+test("Overview distinguishes pending Personal Vault creation from a lock and a lookup failure", {
+  skip: !process.env.PLAYWRIGHT_MODULE || !process.env.CHROMIUM_PATH,
+  timeout: 30000,
+}, async () => {
+  const { chromium } = await import(pathToFileURL(process.env.PLAYWRIGHT_MODULE));
+  const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_PATH, chromiumSandbox: true });
+  const screenshots = process.env.SR_UX_SCREENSHOTS_DIR;
+  try {
+    if (screenshots) await mkdir(screenshots, { recursive: true });
+    const page = await browser.newPage({ offline: true });
+    await page.route("**/*", route => {
+      const url = new URL(route.request().url());
+      return url.origin === origin ? fulfillWorkspaceAsset(route, url) : route.abort();
+    });
+    await page.goto(origin);
+    await page.evaluate(async () => {
+      document.documentElement.classList.remove("app-booting");
+      const { initializeLocalVault, initializePortalNavigation } = await import("/app.js");
+      const vaultUI = await initializeLocalVault();
+      window.syntheticVault = vaultUI;
+      initializePortalNavigation({ vaultUI }).sessionChanged({ id: "11111111-1111-4111-8111-111111111111", username: "synthetic" });
+    });
+    const notice = page.locator("#workspace-vault-notice");
+    const changeState = state => page.evaluate(value => window.syntheticVault.mode(value), state);
+    assert.equal(await notice.isHidden(), true, "initial lookup must not claim a lock");
+    for (const [width, locale, theme] of [[1200, "en", "graphite"], [320, "ru", "light"]]) {
+      await page.setViewportSize({ width, height: 900 });
+      await page.evaluate(({ locale, theme }) => {
+        document.documentElement.dataset.theme = theme;
+        window.SelectiveRemoteI18n.setLocale(locale);
+      }, { locale, theme });
+      await changeState("enrollment_pending");
+      assert.equal(await notice.isVisible(), true);
+      assert.match(await notice.innerText(), locale === "ru" ? /Создание Personal Vault отложено/u : /creation is on hold/u);
+      assert.equal(await notice.locator("p").innerText(), await page.locator("#local-vault-state-description").textContent());
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), true);
+      await notice.evaluate(element => element.scrollIntoView({ block: "center", behavior: "instant" }));
+      if (screenshots) await page.screenshot({ path: join(screenshots, `overview-pending-${width}-${locale}-${theme}.png`) });
+      for (const state of ["uninitialized", "restoring", "error", "reauthentication_required", "ownership_unverified"]) {
+        await changeState(state);
+        assert.equal(await notice.locator("strong").innerText(), await page.locator("#local-vault-state-title").textContent(), state);
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), true, state);
+      }
+      await page.evaluate(() => {
+        window.syntheticVault.useController({ status: async () => "unlocked", lock() {} });
+        window.syntheticVault.mode("unlocked");
+        document.querySelector("#local-vault-lock").click();
+      });
+      await page.waitForFunction(() => !document.querySelector("#local-vault-lock").disabled);
+      assert.match(await notice.innerText(), locale === "ru" ? /Personal Vault заблокирован/u : /Personal Vault is locked/u);
+      for (const state of ["waiting", "unlocked"]) {
+        await changeState(state);
+        assert.equal(await notice.isHidden(), true, state);
+      }
+    }
+  } finally { await browser.close(); }
+});
+
 test("a Team retry stays above mobile navigation and returns focus to sync status", {
   skip: !process.env.PLAYWRIGHT_MODULE || !process.env.CHROMIUM_PATH,
   timeout: 30000,
