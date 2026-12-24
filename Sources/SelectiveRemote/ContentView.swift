@@ -5041,8 +5041,11 @@ struct ContentView: View {
                                 value: $model.gatewayPassword,
                                 kind: .gateway,
                                 hasSavedValue: model.selectedProfileHasSavedGatewayPassword,
-                                placeholder: "Отдельный пароль RD Gateway",
-                                savedText: "Пароль RD Gateway сохранён отдельно в Keychain",
+                                placeholder: UpdateLocalization.text(ru: "Отдельный пароль RD Gateway", en: "Separate RD Gateway password"),
+                                savedText: UpdateLocalization.text(
+                                    ru: "Пароль RD Gateway сохранён отдельно в Keychain",
+                                    en: "RD Gateway password saved separately in Keychain"
+                                ),
                                 onSave: model.saveGatewayPassword,
                                 onDelete: model.deleteSavedGatewayPassword
                             )
@@ -5126,8 +5129,8 @@ struct ContentView: View {
                     value: $model.password,
                     kind: .rdp,
                     hasSavedValue: model.selectedProfileHasSavedPassword,
-                    placeholder: "Введите пароль RDP",
-                    savedText: "RDP-пароль сохранён в Keychain",
+                    placeholder: UpdateLocalization.text(ru: "Введите пароль RDP", en: "Enter RDP password"),
+                    savedText: UpdateLocalization.text(ru: "RDP-пароль сохранён в Keychain", en: "RDP password saved in Keychain"),
                     onSave: model.savePassword,
                     onDelete: model.deleteSavedPassword
                 )
@@ -5710,17 +5713,20 @@ struct ContentView: View {
                     draftValue: value,
                     hasSavedValue: hasSavedValue,
                     placeholder: placeholder,
-                    savedPlaceholder: "Пустое поле использует сохранённый пароль",
+                    savedPlaceholder: UpdateLocalization.text(
+                        ru: "Пустое поле использует сохранённый пароль",
+                        en: "Leave blank to use the saved password"
+                    ),
                     identity: "\(profile.id.uuidString):\(kind.rawValue)",
                     reveal: { await model.revealSelectedCredential(kind: kind) }
                 )
-                Button("Сохранить", action: onSave)
+                Button(UpdateLocalization.text(ru: "Сохранить", en: "Save"), action: onSave)
                     .disabled(value.wrappedValue.isEmpty)
-                Button("Удалить", role: .destructive, action: onDelete)
+                Button(UpdateLocalization.text(ru: "Удалить", en: "Delete"), role: .destructive, action: onDelete)
                     .disabled(!hasSavedValue)
             }
             Label(
-                hasSavedValue ? savedText : "Сохранённый пароль отсутствует",
+                hasSavedValue ? savedText : UpdateLocalization.text(ru: "Сохранённый пароль отсутствует", en: "No saved password"),
                 systemImage: hasSavedValue ? "checkmark.circle.fill" : "circle"
             )
             .font(.caption)
@@ -6319,7 +6325,7 @@ struct ContentView: View {
                     .lineLimit(1)
             }
             if model.sessionLogURL != nil {
-                Button("Журнал", systemImage: "doc.text.magnifyingglass") {
+                Button(UpdateLocalization.text(ru: "Показать журнал в Finder", en: "Show Log in Finder"), systemImage: "doc.text.magnifyingglass") {
                     model.revealSessionLog()
                 }
                     .buttonStyle(.link)
@@ -6671,7 +6677,7 @@ private struct ProfileRow: View {
                     }
                 }
                 Text(
-                    session?.phase.rawValue
+                    session?.phase.localizedTitle()
                         ?? (hasActiveSSH
                             ? UpdateLocalization.text(ru: "SSH-сессия активна", en: "SSH session active")
                             : activeTunnelCount > 0

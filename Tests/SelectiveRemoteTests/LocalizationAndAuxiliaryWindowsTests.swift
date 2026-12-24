@@ -216,6 +216,29 @@ func hostStatusRuntimeLocalizationContract() throws {
     #expect(source.contains(#"ru: "Достигнут лимит вкладок Terminal Workspace""#))
 }
 
+@Test("Personal Hosts localizes RDP phase, password hints and the Finder log action")
+@MainActor
+func rdpHostLabelsFollowRuntimeLanguage() throws {
+    for (phase, ru, en) in [
+        (RDPSessionPhase.starting, "Запускается", "Starting"),
+        (.connected, "Подключено", "Connected"),
+        (.disconnecting, "Отключается", "Disconnecting")
+    ] {
+        #expect(phase.localizedTitle(english: false) == ru)
+        #expect(phase.localizedTitle(english: true) == en)
+    }
+
+    let source = try repositorySource("Sources/SelectiveRemote/ContentView.swift")
+    #expect(source.contains("session?.phase.localizedTitle()"))
+    #expect(source.contains(#"placeholder: UpdateLocalization.text(ru: "Введите пароль RDP", en: "Enter RDP password")"#))
+    #expect(source.contains(#"en: "RDP password saved in Keychain""#))
+    #expect(source.contains(#"en: "Leave blank to use the saved password""#))
+    #expect(source.contains(#"en: "Separate RD Gateway password""#))
+    #expect(source.contains(#"en: "RD Gateway password saved separately in Keychain""#))
+    #expect(source.contains(#"hasSavedValue ? savedText : UpdateLocalization.text(ru: "Сохранённый пароль отсутствует", en: "No saved password")"#))
+    #expect(source.contains(#"Button(UpdateLocalization.text(ru: "Показать журнал в Finder", en: "Show Log in Finder"), systemImage: "doc.text.magnifyingglass")"#))
+}
+
 @Test("RU secondary settings and serial controls do not retain English-only captions")
 func russianSecondaryControlCaptions() throws {
     let terminal = try repositorySource("Sources/SelectiveRemote/EmbeddedTerminalView.swift")

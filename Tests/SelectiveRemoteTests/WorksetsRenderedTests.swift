@@ -50,6 +50,15 @@ struct WorksetsRenderedTests {
         store.select(first)
         #expect(render(width: 452) == [2])
         #expect(store.selectedID == first)
+        store.sortOrder = .name
+        #expect(render(width: 880) == [2, 2])
+        #expect(store.ordered.first?.id == second)
+        #expect(store.selectedID == first)
+        store.toggleFavorite(first)
+        store.sortOrder = .favorites
+        #expect(render(width: 452) == [2])
+        #expect(store.ordered.first?.id == first)
+        #expect(store.selectedID == first)
         store.select(second)
         try store.save(id: second, name: "Archive", entries: [.init(profileID: ssh.id, kind: .sftp)])
         #expect(render(width: 880) == [1, 2])

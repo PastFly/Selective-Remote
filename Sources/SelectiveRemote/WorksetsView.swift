@@ -130,6 +130,7 @@ struct WorksetsView: View {
                         Text(Copy.text(ru: "По названию", en: "Name")).tag(WorksetSort.name)
                         Text(Copy.text(ru: "Сначала избранные", en: "Favorites First")).tag(WorksetSort.favorites)
                     }
+                    .pickerStyle(.inline)
                 } label: {
                     Label(Copy.text(ru: "Сортировка", en: "Sort"), systemImage: "arrow.up.arrow.down")
                 }
