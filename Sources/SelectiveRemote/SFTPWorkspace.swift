@@ -143,6 +143,7 @@ final class SFTPWorkspaceTab: ObservableObject, Identifiable {
 
 @MainActor
 final class SFTPWorkspaceModel: ObservableObject {
+    @Published var compactPane = SFTPWorkspaceCompactPane.left
     @Published private(set) var tabs: [SFTPWorkspaceTab]
     @Published var selectedTabID: UUID
     @Published private(set) var pendingOpenRequest: SFTPWorkspaceOpenRequest?
@@ -257,6 +258,12 @@ final class SFTPWorkspaceModel: ObservableObject {
     }
 
     func preferredPane(for connection: TerminalTabConnection) -> SFTPWorkspacePane? {
+        guard let pane = destinationPane(for: connection) else { return nil }
+        compactPane = selectedTab.right === pane ? .right : .left
+        return pane
+    }
+
+    private func destinationPane(for connection: TerminalTabConnection) -> SFTPWorkspacePane? {
         for tab in tabs {
             for pane in [tab.left, tab.right]
             where pane.kind == .remote && pane.connection == connection {
@@ -291,7 +298,7 @@ private struct SFTPWorkspaceConnectionRequest: Identifiable {
     let path: String?
 }
 
-private enum SFTPWorkspaceCompactPane: String, CaseIterable, Identifiable {
+enum SFTPWorkspaceCompactPane: String, CaseIterable, Identifiable {
     case left
     case right
 
@@ -305,7 +312,6 @@ struct SFTPWorkspaceView: View {
     @State private var connectionRequest: SFTPWorkspaceConnectionRequest?
     @State private var transferError: String?
     @State private var showsTransfers = true
-    @State private var compactPane = SFTPWorkspaceCompactPane.left
 
     private var sshProfiles: [ConnectionProfile] {
         appModel.profiles
@@ -400,7 +406,7 @@ struct SFTPWorkspaceView: View {
             VStack(spacing: 8) {
                 Picker(
                     UpdateLocalization.text(ru: "Панель SFTP", en: "SFTP Pane"),
-                    selection: $compactPane
+                    selection: $workspace.compactPane
                 ) {
                     Label(tab.left.displayTitle, systemImage: tab.left.systemImage)
                         .tag(SFTPWorkspaceCompactPane.left)
@@ -414,7 +420,7 @@ struct SFTPWorkspaceView: View {
                     en: "Switch file pane"
                 ))
 
-                if compactPane == .left {
+                if workspace.compactPane == .left {
                     workspacePane(tab.left, opposite: tab.right)
                         .frame(minHeight: 360)
                 } else {

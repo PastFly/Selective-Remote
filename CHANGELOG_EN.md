@@ -1,5 +1,8 @@
 ## 0.32.18
 
+- Worksets group RDP, SSH and SFTP profiles for a task on this Mac. Find a workset with ⌘K, review its contents and choose a connection to start. If a profile has been deleted, the workset offers to repair the link.
+- Opening an SFTP connection in a narrow window now shows the destination pane.
+
 - Once the Windows desktop is open, disconnecting from RDP or signing out of Windows no longer triggers a false connection error.
 - Fixed RDP display selection for two identical monitors stacked vertically. The upper and lower displays now follow the same order as the display picker.
 - Click anywhere on the Cloud icon to open its menu. After a sync error, the indicator stays red until a new check confirms recovery.

@@ -367,6 +367,15 @@ final class AppModel: NSObject, ObservableObject {
     @Published var proxyPassword = ""
     @Published var searchText = ""
     @Published var quickConnectPresented = false
+    let worksets = WorksetStore(defaults: NativeCloudWorkspace.current.defaults)
+    @Published var requestedWorksetID: UUID?
+
+    func showWorkset(_ id: UUID) {
+        guard worksets.items.contains(where: { $0.id == id }) else { return }
+        worksets.select(id)
+        requestedWorksetID = id
+    }
+
     @Published var profileSortMode: ProfileSortMode {
         didSet { workspaceDefaults.set(profileSortMode.rawValue, forKey: sortModeKey) }
     }

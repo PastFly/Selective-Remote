@@ -41,6 +41,7 @@ private enum ProfileTab: String, CaseIterable, Identifiable {
 
 enum MainArea: String, CaseIterable, Identifiable {
     case connectionCenter = "Connection Center"
+    case worksets = "Worksets"
     case hosts = "Hosts"
     case ssh = "SSH"
     case terminal = "Терминал"
@@ -60,6 +61,7 @@ enum MainArea: String, CaseIterable, Identifiable {
             ru: "Центр подключений",
             en: "Connection Center"
         )
+        case .worksets: UpdateLocalization.text(ru: "Рабочие наборы", en: "Worksets")
         case .hosts: UpdateLocalization.text(ru: "Хосты", en: "Hosts")
         case .ssh: "SSH"
         case .terminal: UpdateLocalization.text(ru: "Терминал", en: "Terminal")
@@ -79,6 +81,7 @@ enum MainArea: String, CaseIterable, Identifiable {
     var systemImage: String {
         switch self {
         case .connectionCenter: "point.3.connected.trianglepath.dotted"
+        case .worksets: "square.grid.2x2"
         case .hosts: "server.rack"
         case .snippets: "curlybraces"
         case .sessionLogs: "doc.text.magnifyingglass"
@@ -225,7 +228,7 @@ struct ContentView: View {
     private let cloudClient = SelectiveRemoteCloudAPIClient()
 
     private let primaryMainAreas: [MainArea] = [
-        .connectionCenter, .hosts, .ssh, .terminal, .sftp, .forwarding, .snippets,
+        .connectionCenter, .worksets, .hosts, .ssh, .terminal, .sftp, .forwarding, .snippets,
     ]
     private let secondaryMainAreas: [MainArea] = [
         .sessionLogs, .activity, .diagnostics, .keychain,
@@ -303,7 +306,7 @@ struct ContentView: View {
             detail
         }
         .onGeometryChange(for: Bool.self) { proxy in
-            proxy.size.width <= 1_100
+            proxy.size.width <= 1_200
         } action: { compact in
             usesCompactTitlebarActions = compact
         }
@@ -313,6 +316,7 @@ struct ContentView: View {
                     model: model,
                     sftpWorkspace: model.sftpWorkspace,
                     compact: usesCompactTitlebarActions,
+                    openWorksets: { setMainArea(.worksets) },
                     openConnectionCenter: { setMainArea(.connectionCenter) }
                 )
             }
@@ -406,6 +410,7 @@ struct ContentView: View {
         }
         .sheet(isPresented: $model.quickConnectPresented) {
             QuickConnectView(
+                worksets: model.worksets,
                 onOpenProfile: { profileID, action in
                     model.selectProfile(profileID)
                     switch action {
@@ -489,6 +494,11 @@ struct ContentView: View {
             if tab != .terminal {
                 setTerminalFocusMode(false)
             }
+        }
+        .onChange(of: model.requestedWorksetID, initial: true) { _, id in
+            guard id != nil else { return }
+            model.requestedWorksetID = nil
+            setMainArea(.worksets)
         }
         .onChange(of: model.requestedSSHConsoleProfileID) { _, profileID in
             guard profileID == profile.id else { return }
@@ -2993,6 +3003,13 @@ struct ContentView: View {
             switch mainArea {
             case .connectionCenter:
                 connectionCenterDetail
+            case .worksets:
+                WorksetsView(
+                    store: model.worksets,
+                    profiles: model.profiles,
+                    openHosts: openPersonalHosts,
+                    openEntry: openWorksetEntry
+                )
             case .hosts:
                 if hostScope == .personal {
                     personalHostsManagementDetail
@@ -3074,7 +3091,8 @@ struct ContentView: View {
             onOpen: openConnectionCenterSource,
             onReconnect: model.reconnectConnectionCenterSource,
             onDisconnect: model.disconnectConnectionCenterSource,
-            onRefresh: model.refreshConnectionCenterRuntimeState
+            onRefresh: model.refreshConnectionCenterRuntimeState,
+            openWorksets: { setMainArea(.worksets) }
         )
     }
 
@@ -4691,7 +4709,36 @@ struct ContentView: View {
             )
             temporaryPassword = request.password.isEmpty ? nil : request.password
         }
+        openSSHTab(connection, temporaryPassword: temporaryPassword)
+    }
 
+    private func openWorksetEntry(_ entry: WorksetEntry) {
+        // Resolve at click time. The regular editor falls back to the first profile
+        // if its selection goes away, which would be unsafe for a stale workset.
+        guard let profile = entry.resolve(in: model.profiles) else {
+            model.errorMessage = UpdateLocalization.text(
+                ru: "Профиль недоступен. Измените рабочий набор.",
+                en: "Profile unavailable. Edit the workset."
+            )
+            return
+        }
+        switch entry.kind {
+        case .rdp:
+            // Assigning selectedProfileID clears credentials, even when the ID is unchanged.
+            if model.selectedProfileID != profile.id { model.selectProfile(profile.id) }
+            personalHostDetailVisible = true
+            openPersonalHosts()
+            guard model.selectedProfileID == profile.id, !model.isSessionRunning(profileID: profile.id) else { return }
+            model.connect()
+        case .ssh:
+            openSSHTab(.savedProfile(profile.id), temporaryPassword: nil)
+        case .sftp:
+            model.sftpWorkspace.requestOpen(connection: .savedProfile(profile.id), path: nil)
+            setMainArea(.sftp)
+        }
+    }
+
+    private func openSSHTab(_ connection: TerminalTabConnection, temporaryPassword: String?) {
         let workspace = model.globalTerminalWorkspace()
         guard let tab = workspace.addTab(
             connection: connection,
