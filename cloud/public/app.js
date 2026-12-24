@@ -5256,13 +5256,14 @@ export async function completeBrowserSessionLogout({ client, vault, clearView, r
   }
 }
 
-export function createBrowserLogoutRestoreView({ message, isCurrent }) {
+export function createBrowserLogoutRestoreView({ message, isCurrent, showReload = () => {} }) {
   return ({ remoteRevoked, localCleanupConfirmed }) => {
     if (!isCurrent()) return;
     const remoteMessage = remoteRevoked ? "Сеанс Cloud завершён на сервере."
-      : "Не удалось подтвердить завершение сеанса Cloud на сервере. Проверьте подключение.";
+      : "Не удалось подтвердить выход из Cloud. Проверьте соединение и обновите страницу. Перед повторным выходом проверьте, какой аккаунт открыт.";
     setText(message, localCleanupConfirmed ? remoteMessage
       : `${remoteMessage} Не удалось подтвердить удаление локального ключа доверенного браузера.`);
+    showReload(!remoteRevoked);
   };
 }
 
@@ -5417,10 +5418,25 @@ export async function initializeCloudAccount({
 
   let startupCompatibilityMessage = null;
   const reloadLogin = documentValue.querySelector("#cloud-login-reload");
-  reloadLogin?.addEventListener("click", () => documentValue.defaultView.location.reload());
+  const reloadWarning = reloadLogin && documentValue.createElement("p");
+  if (reloadLogin) {
+    // The previous login page already has the button, but no warning.
+    reloadWarning.id = "cloud-reload-warning";
+    reloadWarning.hidden = true;
+    reloadWarning.textContent = "Сначала сохраните правки. При обновлении страницы несохранённые изменения в этой вкладке пропадут.";
+    reloadLogin.before(reloadWarning);
+    reloadLogin.setAttribute("aria-describedby", reloadWarning.id);
+    reloadLogin.addEventListener("click", () => documentValue.defaultView.location.reload());
+  }
+
+  function showReload(visible) {
+    if (!reloadLogin) return;
+    reloadWarning.hidden = !visible;
+    reloadLogin.hidden = !visible;
+  }
 
   function setAccountMessage(value, tone = null) {
-    if (reloadLogin) reloadLogin.hidden = !startupCompatibilityMessage || value !== startupCompatibilityMessage;
+    showReload(Boolean(startupCompatibilityMessage) && value === startupCompatibilityMessage);
     setText(message, value);
     message.classList.toggle("error", tone === "error");
     message.classList.toggle("success", tone === "success");
@@ -6127,7 +6143,7 @@ export async function initializeCloudAccount({
           hideConflicts();
           vaultUI.mode("waiting");
         },
-        restoreView: createBrowserLogoutRestoreView({ message, isCurrent }),
+        restoreView: createBrowserLogoutRestoreView({ message, isCurrent, showReload }),
       });
     } catch { /* The local Vault is locked; restoreView reports remote failure. */ }
     finally { logoutButton.disabled = false; }

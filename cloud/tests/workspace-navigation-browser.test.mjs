@@ -11,7 +11,7 @@ const publicRoot = fileURLToPath(new URL("../public/", import.meta.url));
 const types = { ".html": "text/html", ".css": "text/css", ".js": "text/javascript" };
 
 async function fulfillWorkspaceAsset(route, url, { startPortal = false } = {}) {
-  const file = ["/", "/app"].includes(url.pathname) || url.pathname.startsWith("/app/")
+  const file = ["/", "/app", "/login"].includes(url.pathname) || url.pathname.startsWith("/app/")
     ? "index.html" : basename(url.pathname);
   const type = types[extname(file)];
   if (!type) return route.fulfill({ status: 404 });
@@ -843,6 +843,126 @@ test("Back and Forward restore Cloud workspace panels after an auth-link entry",
         assert.equal(await personalPanel.isHidden(), true, mode);
         assert.equal(await teamLink.getAttribute("aria-current"), "page", mode);
       } finally { await page.close(); }
+    }
+  } finally { await browser.close(); }
+});
+
+test("a stale Cloud tab offers one manual reload, warns about edits and never confirms a failed logout", {
+  skip: !process.env.PLAYWRIGHT_MODULE || !process.env.CHROMIUM_PATH,
+  timeout: 60000,
+}, async () => {
+  const { chromium } = await import(pathToFileURL(process.env.PLAYWRIGHT_MODULE));
+  const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_PATH, chromiumSandbox: true });
+  const screenshots = process.env.SR_UX_SCREENSHOTS_DIR;
+  try {
+    if (screenshots) await mkdir(screenshots, { recursive: true });
+    for (const [locale, theme, width] of [["ru", "graphite", 390], ["en", "light", 390],
+      ["ru", "light", 1280], ["en", "graphite", 1280]]) {
+      const page = await browser.newPage({ offline: true, locale, viewport: { width, height: 844 } });
+      page.setDefaultTimeout(6000);
+      const ru = locale === "ru";
+      let documents = 0, attempts = 0, exits = 0;
+      let loginStatus = 426, logoutStatus = 426;
+      const errors = [];
+      page.on("pageerror", error => errors.push(error.name));
+      await page.route("**/*", async route => {
+        const request = route.request(), url = new URL(request.url());
+        if (url.origin !== origin) return route.abort();
+        if (request.resourceType() === "document") documents++;
+        if (!url.pathname.startsWith("/v1/")) return fulfillWorkspaceAsset(route, url, { startPortal: true });
+        if (url.pathname === "/v1/meta") return route.fulfill({ json: { apiVersion: 1, registrationEnabled: false } });
+        if (url.pathname === "/v1/me") return route.fulfill({ status: 401, json: { error: "unauthorized" } });
+        if (url.pathname === "/v1/auth/browser/login") {
+          attempts++;
+          if (loginStatus !== 200) return route.fulfill({ status: loginStatus,
+            json: { error: loginStatus === 426 ? "cloud_upgrade_required" : "invalid_credentials" } });
+          return route.fulfill({ headers: { "X-Selective-Session-Binding": crypto.randomUUID() },
+            json: { user: { id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", username: "example", email: "qa@example.invalid" },
+              deviceID: request.postDataJSON().device.id } });
+        }
+        if (url.pathname === "/v1/auth/logout") {
+          exits++;
+          return logoutStatus === 204 ? route.fulfill({ status: 204 }) :
+            route.fulfill({ status: logoutStatus, json: { error: "cloud_upgrade_required" } });
+        }
+        return route.fulfill({ status: 503, json: {} });
+      });
+      const reload = page.locator("#cloud-login-reload");
+      const message = page.locator("#cloud-account-message");
+      const email = page.locator("#cloud-email");
+      const screenshot = async state => {
+        if (screenshots) await page.locator("#cloud-account").screenshot({
+          path: join(screenshots, 'reload-' + [state, locale, theme, width].join('-') + '.png'), animations: "disabled" });
+      };
+      const submit = async () => {
+        await email.fill("qa@example.invalid");
+        await page.locator("#cloud-password").fill(crypto.randomUUID());
+        await page.locator("#cloud-password").press("Enter");
+      };
+      const logout = async () => {
+        if (width === 390) await page.locator("#workspace-mobile-account-open").click();
+        await page.locator(width === 390 ? "#workspace-mobile-logout" : "#cloud-logout").click();
+      };
+      const checkAction = async () => {
+        assert.equal(await reload.isVisible(), true, "missing manual reload");
+        const warning = page.locator("#cloud-reload-warning");
+        assert.equal(await warning.isVisible(), true, "warn before discarding edits");
+        assert.match(await warning.innerText(), ru ? /несохранённые/iu : /unsaved/i);
+        assert.equal(await reload.getAttribute("aria-describedby"), "cloud-reload-warning");
+        await page.locator("#cloud-login-tab").focus();
+        await page.keyboard.press("Tab");
+        assert.equal(await reload.evaluate(node => node === document.activeElement), true);
+        assert.equal(await reload.innerText(), ru ? "Обновить страницу" : "Reload page");
+        assert.equal(await page.locator(".auth-icon").evaluate(icon => icon.offsetWidth === icon.offsetHeight), true);
+        assert.equal(await reload.evaluate(node => getComputedStyle(node).outlineStyle !== "none"), true);
+        assert.equal(await warning.evaluate(node => node.getBoundingClientRect().bottom <=
+          document.querySelector("#cloud-login-reload").getBoundingClientRect().top), true);
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+        assert.equal(await reload.evaluate(node => node.getBoundingClientRect().right <= innerWidth), true);
+      };
+      await page.goto(origin + "/login?lang=" + locale);
+      await page.waitForFunction(() => !document.documentElement.classList.contains("app-booting")
+        || document.querySelector("#app-confirmation-dialog").open);
+      const startup = page.locator("#app-confirmation-dialog[open]");
+      if (await startup.isVisible()) await startup.locator("#app-confirmation-submit").click();
+      await email.waitFor();
+      await page.evaluate(theme => { document.documentElement.dataset.theme = theme; }, theme);
+      assert.equal(await reload.isVisible(), false);
+      await submit();
+      await message.filter({ hasText: ru ? /несовместимы/ : /incompatible/i }).waitFor();
+      await email.fill("draft@example.invalid");
+      await checkAction();
+      await screenshot("login");
+      assert.equal(await email.inputValue(), "draft@example.invalid");
+      assert.deepEqual([documents, attempts, exits], [1, 1, 0]);
+      await Promise.all([page.waitForEvent("domcontentloaded"), page.keyboard.press("Enter")]);
+      await email.waitFor();
+      await page.evaluate(theme => { document.documentElement.dataset.theme = theme; }, theme);
+      assert.equal(await reload.isVisible(), false);
+      assert.deepEqual([documents, attempts, exits], [2, 1, 0]);
+      loginStatus = 401;
+      await submit();
+      await message.filter({ hasText: ru ? /Неверная/ : /Incorrect/ }).waitFor();
+      assert.equal(await reload.isVisible(), false);
+      assert.equal(await page.locator("#cloud-reload-warning").isVisible(), false);
+      loginStatus = 200;
+      await submit();
+      await logout();
+      await message.filter({ hasText: ru ? /не удалось подтвердить|не подтверждён/iu : /could not confirm|not confirmed/i }).waitFor();
+      await checkAction();
+      assert.match(await message.innerText(), ru ? /аккаунт/iu : /account/i);
+      assert.doesNotMatch(await message.innerText(), /несовместимы|incompatible/iu);
+      await screenshot("logout");
+      assert.deepEqual([documents, attempts, exits], [2, 3, 1]);
+      logoutStatus = 204;
+      await submit();
+      await logout();
+      await message.filter({ hasText: ru ? /завершён на сервере/ : /session ended on the server/ }).waitFor();
+      assert.equal(await reload.isVisible(), false);
+      assert.equal(await page.locator("#cloud-reload-warning").isVisible(), false);
+      assert.deepEqual([documents, attempts, exits], [2, 4, 2]);
+      assert.deepEqual(errors, []);
+      await page.close();
     }
   } finally { await browser.close(); }
 });

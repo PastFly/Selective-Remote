@@ -197,6 +197,27 @@ test("logout reports server and local cleanup results even if Vault status is un
   assert.equal(message.textContent, oldMessage);
 });
 
+test("unconfirmed logout offers reload without assuming a cause or changing a newer view", () => {
+  let current = true, reload = false;
+  const message = { textContent: "" };
+  const restore = application.createBrowserLogoutRestoreView({
+    message, isCurrent: () => current, showReload: visible => { reload = visible; },
+  });
+  restore({ remoteRevoked: false, localCleanupConfirmed: false });
+  assert.equal(reload, true);
+  assert.match(message.textContent, /обновите страницу/iu);
+  assert.match(message.textContent, /аккаунт/iu);
+  assert.match(message.textContent, /локального ключа/iu);
+  assert.doesNotMatch(message.textContent, /несовместимы|истекла|завершён на сервере/iu);
+  restore({ remoteRevoked: true, localCleanupConfirmed: true });
+  assert.equal(reload, false);
+  const confirmed = message.textContent;
+  current = false;
+  restore({ remoteRevoked: false, localCleanupConfirmed: true });
+  assert.equal(reload, false);
+  assert.equal(message.textContent, confirmed);
+});
+
 test("confirmed deletion of account A does not alter a newer session B", async () => {
   assert.equal(typeof application.completeBrowserAccountDeletion, "function");
   let session = { id: "a" }, generation = "a", release, locked = 0, cleaned = 0, cleared = 0;
