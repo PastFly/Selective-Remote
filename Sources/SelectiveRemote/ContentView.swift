@@ -3007,6 +3007,7 @@ struct ContentView: View {
                 WorksetsView(
                     store: model.worksets,
                     profiles: model.profiles,
+                    runningRDP: Set(model.sessions.keys),
                     openHosts: openPersonalHosts,
                     openEntry: openWorksetEntry
                 )
@@ -4724,6 +4725,10 @@ struct ContentView: View {
         }
         switch entry.kind {
         case .rdp:
+            if model.isSessionRunning(profileID: profile.id) {
+                model.activateRDP(profileID: profile.id)
+                return
+            }
             // Assigning selectedProfileID clears credentials, even when the ID is unchanged.
             if model.selectedProfileID != profile.id { model.selectProfile(profile.id) }
             personalHostDetailVisible = true
@@ -4881,9 +4886,7 @@ struct ContentView: View {
                 setMainArea(.ssh)
             }
         case let .sftp(.pane(paneID)):
-            if let tab = model.sftpWorkspace.tab(containing: paneID) {
-                model.sftpWorkspace.selectedTabID = tab.id
-            }
+            model.sftpWorkspace.revealPane(id: paneID)
             setMainArea(.sftp)
         case let .profileTunnel(profileID, _):
             model.selectProfile(profileID)

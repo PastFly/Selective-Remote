@@ -2,6 +2,16 @@ import SwiftUI
 
 private typealias Copy = UpdateLocalization
 
+extension WorksetEntry {
+    func actionTitle(runningRDP: Set<UUID>) -> String {
+        switch kind {
+        case .sftp: Copy.text(ru: "Открыть SFTP", en: "Open SFTP")
+        case .rdp where runningRDP.contains(profileID): Copy.text(ru: "Показать", en: "Show")
+        default: Copy.text(ru: "Подключить", en: "Connect")
+        }
+    }
+}
+
 private struct WorksetDraft: Identifiable {
     let id = UUID()
     let original: Workset?
@@ -10,6 +20,7 @@ private struct WorksetDraft: Identifiable {
 struct WorksetsView: View {
     @ObservedObject var store: WorksetStore
     let profiles: [ConnectionProfile]
+    var runningRDP: Set<UUID> = []
     let openHosts: () -> Void
     let openEntry: (WorksetEntry) -> Void
 
@@ -252,9 +263,7 @@ struct WorksetsView: View {
                         .font(.callout).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                 }
                 Spacer()
-                let title = entry.kind == .sftp
-                    ? Copy.text(ru: "Открыть SFTP", en: "Open SFTP")
-                    : Copy.text(ru: "Подключить", en: "Connect")
+                let title = entry.actionTitle(runningRDP: runningRDP)
                 Button(title) {
                     guard store.selected?.id == item.id, store.selected?.entries.contains(entry) == true else { return }
                     openEntry(entry)
