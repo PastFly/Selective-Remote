@@ -31,6 +31,7 @@ final class SelectiveRemoteApplicationDelegate: NSObject, NSApplicationDelegate 
     private var helpWindow: NSWindow?
     private var aboutWindow: NSWindow?
     private var feedbackWindow: NSWindow?
+    private var feedbackKind: SelectiveRemoteFeedbackKind?
     private var feedbackPresentationID: UUID?
     private let feedbackIdeaDraft = SelectiveRemoteFeedbackIdeaDraft()
 
@@ -90,11 +91,12 @@ final class SelectiveRemoteApplicationDelegate: NSObject, NSApplicationDelegate 
     }
 
     func showFeedbackWindow(_ kind: SelectiveRemoteFeedbackKind) {
+        feedbackKind = kind
         let presentationID = UUID()
         feedbackPresentationID = presentationID
         let controller = NSHostingController(
             rootView: AppAuxiliaryWindowRoot(store: .shared) {
-                SelectiveRemoteFeedbackView(kind: kind, ideaDraft: feedbackIdeaDraft) { [weak self] in
+                SelectiveRemoteFeedbackView(kind: kind, ideaDraft: feedbackIdeaDraft, report: .init()) { [weak self] in
                     guard let self, feedbackPresentationID == presentationID else { return }
                     feedbackWindow?.close()
                 }
@@ -127,6 +129,7 @@ final class SelectiveRemoteApplicationDelegate: NSObject, NSApplicationDelegate 
     }
 
     func refreshAuxiliaryTitles() {
+        if let feedbackKind { feedbackWindow?.title = feedbackKind.title }
         helpWindow?.title = UpdateLocalization.text(
             ru: "Справка Selective Remote", en: "Selective Remote Help"
         )
@@ -492,7 +495,8 @@ struct SelectiveRemoteApp: App {
                 AppSettingsView(
                     model: model,
                     appearance: appAppearance,
-                    appLock: appLock
+                    appLock: appLock,
+                    showFeedback: appDelegate.showFeedbackWindow
                 )
                 .toggleStyle(SelectiveRemoteCheckboxToggleStyle())
                 .background(

@@ -5,6 +5,7 @@ struct AppSettingsView: View {
     @ObservedObject var model: AppModel
     @ObservedObject var appearance: AppAppearanceStore
     @ObservedObject var appLock: AppLockStore
+    let showFeedback: (SelectiveRemoteFeedbackKind) -> Void
     @AppStorage("SelectiveRemote.settings.selected-tab.v1", store: NativeCloudWorkspace.current.defaults) private var selectedTab = "appearance"
     @AppStorage("SelectiveRemote.sidebar-host-quick-access-visible.v1", store: NativeCloudWorkspace.current.defaults)
     private var showsHostShelf = true
@@ -48,6 +49,20 @@ struct AppSettingsView: View {
             BackupSettingsView(model: model)
                 .tabItem { Label(language.localized("settings.tab.backup"), systemImage: "externaldrive.badge.timemachine") }
                 .tag("backup")
+
+            Form {
+                Section {
+                    Button(SelectiveRemoteFeedbackKind.bug.title, systemImage: "exclamationmark.bubble") {
+                        showFeedback(.bug)
+                    }
+                    Button(SelectiveRemoteFeedbackKind.idea.title, systemImage: "lightbulb") {
+                        showFeedback(.idea)
+                    }
+                }
+            }
+            .formStyle(.grouped)
+            .tabItem { Label(UpdateLocalization.text(ru: "Помощь", en: "Help"), systemImage: "questionmark.circle") }
+            .tag("help")
         }
         .id(language.selection)
         .frame(minWidth: 760, idealWidth: 820, minHeight: 600, idealHeight: 680)
