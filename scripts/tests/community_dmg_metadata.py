@@ -2,17 +2,19 @@
 
 import hashlib
 import json
-from pathlib import Path
 import plistlib
 import re
 import sys
-
+from pathlib import Path
 
 BASELINE_VERSION = "0.32.16"
 BASELINE_BUILD = 183
 BASELINE_SHA256 = "5aef69f06169c772ee48d2f384fe1b62450d6a590accc74b732891191ca381ec"
-PREVIOUS_TEST_BUILD = 226
+PREVIOUS_TEST_BUILD = 227
 TEST_BUILD = 230
+# Only the sealed Community candidate carries this label. Build, seal and
+# install smoke run in separate processes and must agree on its identity.
+CANDIDATE_RELEASE_VERSION = "0.32.18-beta.1"
 
 
 def packaging_identity(script):
@@ -48,14 +50,15 @@ def require_new_build(build):
         raise ValueError(f"Test DMG build must be an integer greater than {minimum}")
 
 
-def verify_bundle(app, version, build):
+def verify_bundle(app, version, build, *, release_version=None):
     with (app / "Contents/Info.plist").open("rb") as source:
         info = plistlib.load(source)
     for key, expected in (("CFBundleShortVersionString", version), ("CFBundleVersion", str(build))):
         if info.get(key) != expected:
             raise ValueError(f"{app.name} {key} does not match expected {expected}")
-    if info.get("SelectiveRemoteReleaseVersion", version) != version:
-        raise ValueError(f"{app.name} release version does not match expected {version}")
+    expected_label = version if release_version is None else release_version
+    if info.get("SelectiveRemoteReleaseVersion", version) != expected_label:
+        raise ValueError(f"{app.name} release version does not match expected {expected_label}")
 
 
 def candidate_build(release_candidate):
@@ -67,26 +70,30 @@ def candidate_build(release_candidate):
 
 def verify_candidate_bundle(app, *, release_candidate=False):
     build = candidate_build(release_candidate)
-    verify_bundle(app, TEST_VERSION, build)
+    verify_bundle(app, TEST_VERSION, build,
+                  release_version=CANDIDATE_RELEASE_VERSION if release_candidate else None)
     verify_bundle(app / "Contents/Helpers/Selective Remote Session.app", TEST_VERSION, build)
 
 
 def expected_receipt(package, commit, *, release_candidate=False):
     build = candidate_build(release_candidate)
-    suffix = "" if release_candidate else f"-{build}-test"
-    if package.name != f"SelectiveRemote-{TEST_VERSION}{suffix}-arm64.dmg":
+    label = CANDIDATE_RELEASE_VERSION if release_candidate else f"{TEST_VERSION}-{build}-test"
+    if package.name != f"SelectiveRemote-{label}-arm64.dmg":
         raise ValueError("DMG filename does not match the expected packaging mode")
     digest = hashlib.sha256(package.read_bytes()).hexdigest()
     checksum = package.with_suffix(".dmg.sha256").read_text(encoding="utf-8").splitlines()
     if checksum != [f"{digest}  {package.name}"]:
         raise ValueError("Checksum does not match the Test DMG bytes and filename")
-    return {
+    receipt = {
         "version": TEST_VERSION,
         "build": build,
         "commit": commit,
         "file": package.name,
         "sha256": digest,
     }
+    if release_candidate:
+        receipt["releaseVersion"] = CANDIDATE_RELEASE_VERSION
+    return receipt
 
 
 def verify_receipt(package, commit, *, release_candidate=False):

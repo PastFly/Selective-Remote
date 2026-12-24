@@ -1,9 +1,9 @@
 import hashlib
 import json
-from pathlib import Path
 import plistlib
 import tempfile
 import unittest
+from pathlib import Path
 
 from community_dmg_metadata import (
     BASELINE_BUILD,
@@ -94,7 +94,8 @@ class CommunityDMGMetadataTests(unittest.TestCase):
             verify_receipt(package, commit)
 
     def test_community_release_candidate_keeps_its_own_identity(self):
-        package = self.root / f"SelectiveRemote-{TEST_VERSION}-arm64.dmg"
+        release = f"{TEST_VERSION}-beta.1"
+        package = self.root / f"SelectiveRemote-{release}-arm64.dmg"
         data = b"synthetic Community release candidate"
         package.write_bytes(data)
         digest = hashlib.sha256(data).hexdigest()
@@ -102,14 +103,39 @@ class CommunityDMGMetadataTests(unittest.TestCase):
         commit = "a" * 40
         receipt = expected_receipt(package, commit, release_candidate=True)
         self.assertEqual(receipt["build"], COMMUNITY_BUILD)
+        self.assertEqual(receipt["version"], TEST_VERSION)
+        self.assertEqual(receipt["releaseVersion"], release)
         package.with_suffix(".dmg.json").write_text(json.dumps(receipt), encoding="utf-8")
         self.assertEqual(verify_receipt(package, commit, release_candidate=True), digest)
         with self.assertRaisesRegex(ValueError, "filename"):
             verify_receipt(package, commit)
+        for label in (None, TEST_VERSION, f"{TEST_VERSION}-beta.2"):
+            changed = dict(receipt)
+            if label is None:
+                del changed["releaseVersion"]
+            else:
+                changed["releaseVersion"] = label
+            package.with_suffix(".dmg.json").write_text(json.dumps(changed), encoding="utf-8")
+            with self.subTest(label=label), self.assertRaisesRegex(ValueError, "receipt"):
+                verify_receipt(package, commit, release_candidate=True)
+        for label in (TEST_VERSION, f"{TEST_VERSION}-beta.2"):
+            with self.subTest(label=label), self.assertRaisesRegex(ValueError, "filename"):
+                expected_receipt(self.root / f"SelectiveRemote-{label}-arm64.dmg", commit, release_candidate=True)
 
-        self.write_plist(self.app, CFBundleVersion=str(COMMUNITY_BUILD))
-        self.write_plist(self.session, CFBundleVersion=str(COMMUNITY_BUILD))
+    def test_preview_requires_exact_main_app_label_and_numeric_session(self):
+        release = f"{TEST_VERSION}-beta.1"
+        build = str(COMMUNITY_BUILD)
+        self.write_plist(self.session, CFBundleVersion=build)
+        for label in (None, TEST_VERSION, f"{TEST_VERSION}-beta.2", "0.32.17-beta.1"):
+            fields = {} if label is None else {"SelectiveRemoteReleaseVersion": label}
+            self.write_plist(self.app, CFBundleVersion=build, **fields)
+            with self.subTest(label=label), self.assertRaisesRegex(ValueError, "release version"):
+                verify_candidate_bundle(self.app, release_candidate=True)
+        self.write_plist(self.app, CFBundleVersion=build, SelectiveRemoteReleaseVersion=release)
         verify_candidate_bundle(self.app, release_candidate=True)
+        self.write_plist(self.session, CFBundleVersion=build, SelectiveRemoteReleaseVersion=release)
+        with self.assertRaisesRegex(ValueError, "release version"):
+            verify_candidate_bundle(self.app, release_candidate=True)
         self.write_plist(self.session)
         with self.assertRaisesRegex(ValueError, "CFBundleVersion"):
             verify_candidate_bundle(self.app, release_candidate=True)

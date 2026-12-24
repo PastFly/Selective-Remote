@@ -2,17 +2,17 @@
 
 import json
 import os
-from pathlib import Path
 import platform
 import sys
 import tarfile
 import tempfile
+from pathlib import Path
 
 from community_dmg_metadata import (
     BASELINE_BUILD,
     BASELINE_SHA256,
     BASELINE_VERSION,
-    TEST_VERSION,
+    CANDIDATE_RELEASE_VERSION,
     expected_receipt,
     verify_bundle,
     verify_candidate_bundle,
@@ -21,14 +21,13 @@ from community_dmg_metadata import (
 from community_install_smoke import BASELINE_URL, verified_image
 from community_update_vm import BUNDLE_ID, ROOT, app_info, mounted, read, run
 
-
 UPDATE_METADATA = {
     "SELECTIVEREMOTE_COMMUNITY_UPDATE_PUBLIC_KEY": "SelectiveRemoteCommunityUpdatePublicKey",
     "SELECTIVEREMOTE_COMMUNITY_UPDATE_FEED_URL": "SelectiveRemoteCommunityUpdateFeedURL",
     "SELECTIVEREMOTE_COMMUNITY_PRERELEASE_UPDATE_FEED_URL": "SelectiveRemoteCommunityPrereleaseUpdateFeedURL",
     "SELECTIVEREMOTE_COMMUNITY_UPDATE_STORAGE_EPOCH": "SelectiveRemoteCommunityUpdateStorageEpoch",
 }
-PACKAGE = ROOT / "dist" / f"SelectiveRemote-{TEST_VERSION}-arm64.dmg"
+PACKAGE = ROOT / "dist" / f"SelectiveRemote-{CANDIDATE_RELEASE_VERSION}-arm64.dmg"
 
 
 def update_configuration(app):
@@ -50,7 +49,7 @@ def build_candidate(work, commit):
         **os.environ,
         **configuration,
         "SELECTIVEREMOTE_RELEASE_MODE": "community",
-        "SELECTIVEREMOTE_RELEASE_VERSION": TEST_VERSION,
+        "SELECTIVEREMOTE_RELEASE_VERSION": CANDIDATE_RELEASE_VERSION,
         "SELECTIVEREMOTE_TEST_DMG": "0",
     }
     run("./scripts/build_app.sh", cwd=ROOT, env=environment, timeout=2400)
