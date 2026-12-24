@@ -739,6 +739,7 @@ struct ContentView: View {
                 .accessibilityIdentifier("sidebar.settings")
                 CloudSyncMenu(
                     lifecycle: syncPresentation.aggregate,
+                    hasSyncFailure: syncPresentation.hasUnresolvedFailure,
                     english: language.selection.usesEnglish,
                     cloudSessionAvailable: cloudSessionAvailable,
                     onCloud: { openCloudManagement() },
