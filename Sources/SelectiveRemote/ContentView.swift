@@ -6276,65 +6276,48 @@ struct ContentView: View {
         }
     }
 
+    private var connectionStatus: HostConnectionStatus {
+        if let phase = model.sessions[profile.id]?.phase {
+            return .rdp(phase, detail: model.statusMessage)
+        }
+        let terminal = model.isSelectedSSHTerminalRunning
+        let tunnel = model.selectedProfileHasActiveTunnels
+        let title: String
+        if terminal {
+            title = UpdateLocalization.text(
+                ru: "\(profile.connectionType.title)-терминал активен",
+                en: "\(profile.connectionType.title) Terminal Active"
+            )
+        } else if profile.connectionType == .ssh {
+            title = tunnel
+                ? UpdateLocalization.text(ru: "SSH-туннель активен", en: "SSH Tunnel Active")
+                : UpdateLocalization.text(ru: "Готово к SSH", en: "Ready for SSH")
+        } else {
+            title = UpdateLocalization.text(ru: "Готово к подключению", en: "Ready to Connect")
+        }
+        return HostConnectionStatus(
+            symbol: terminal ? "terminal.fill" : tunnel ? "arrow.left.arrow.right" : "info.circle.fill",
+            color: terminal ? .green : tunnel ? .orange : .blue,
+            title: title,
+            detail: model.statusMessage
+        )
+    }
+
     private var connectionBar: some View {
         HStack(spacing: 13) {
-            ZStack {
-                Circle()
-                    .fill(
-                        model.isSelectedSessionRunning || model.isSelectedSSHTerminalRunning
-                            ? Color.green.opacity(0.14)
-                            : model.selectedProfileHasActiveTunnels
-                                ? Color.orange.opacity(0.14)
-                                : Color.blue.opacity(0.12)
-                    )
-                Image(
-                    systemName: model.isSelectedSessionRunning
-                        ? "bolt.fill"
-                        : model.isSelectedSSHTerminalRunning
-                            ? "terminal.fill"
-                        : model.selectedProfileHasActiveTunnels
-                            ? "arrow.left.arrow.right"
-                            : "info.circle.fill"
-                )
-                .foregroundStyle(
-                    model.isSelectedSessionRunning || model.isSelectedSSHTerminalRunning
-                        ? Color.green
-                        : model.selectedProfileHasActiveTunnels ? Color.orange : Color.blue
-                )
-            }
-            .frame(width: 34, height: 34)
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(
-                    model.isSelectedSessionRunning
-                        ? UpdateLocalization.text(ru: "Сессия активна", en: "Session Active")
-                        : model.isSelectedSSHTerminalRunning
-                            ? UpdateLocalization.text(
-                                ru: "\(profile.connectionType.title)-терминал активен",
-                                en: "\(profile.connectionType.title) Terminal Active"
-                            )
-                        : profile.connectionType == .ssh
-                            ? model.selectedProfileHasActiveTunnels
-                                ? UpdateLocalization.text(ru: "SSH-туннель активен", en: "SSH Tunnel Active")
-                                : UpdateLocalization.text(ru: "Готово к SSH", en: "Ready for SSH")
-                            : UpdateLocalization.text(ru: "Готово к подключению", en: "Ready to Connect")
-                )
-                    .font(.caption.bold())
-                    .foregroundStyle(.secondary)
-                Text(model.statusMessage)
-                    .lineLimit(1)
-            }
+            connectionStatus
             if model.sessionLogURL != nil {
                 Button(UpdateLocalization.text(ru: "Показать журнал в Finder", en: "Show Log in Finder"), systemImage: "doc.text.magnifyingglass") {
                     model.revealSessionLog()
                 }
                     .buttonStyle(.link)
             }
-            if model.runningSessionCount > 1 {
+            let connectedCount = RDPSessionSummary.connectedCount(in: model.sessions.values)
+            if connectedCount > 1 {
                 Text(
                     UpdateLocalization.text(
-                        ru: "\(model.runningSessionCount) активных",
-                        en: "\(model.runningSessionCount) active"
+                        ru: "\(connectedCount) активных",
+                        en: "\(connectedCount) active"
                     )
                 )
                     .font(.caption.bold())
@@ -6383,6 +6366,46 @@ struct ContentView: View {
                 .fill(Color.primary.opacity(0.07))
                 .frame(height: 1)
         }
+    }
+}
+
+struct HostConnectionStatus: View {
+    let symbol: String
+    let color: Color
+    let title: String
+    let detail: String
+
+    static func rdp(
+        _ phase: RDPSessionPhase,
+        detail: String,
+        english: Bool = UpdateLocalization.usesEnglish
+    ) -> Self {
+        switch phase {
+        case .starting:
+            Self(symbol: "hourglass", color: .blue, title: phase.localizedTitle(english: english), detail: detail)
+        case .connected:
+            Self(symbol: "bolt.fill", color: .green, title: english ? "Session Active" : "Сессия активна", detail: detail)
+        case .disconnecting:
+            Self(symbol: "stop.circle", color: .orange, title: phase.localizedTitle(english: english), detail: detail)
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 13) {
+            Image(systemName: symbol)
+                .foregroundStyle(color)
+                .frame(width: 34, height: 34)
+                .background(color.opacity(color == .blue ? 0.12 : 0.14), in: Circle())
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.caption.bold())
+                    .foregroundStyle(.secondary)
+                Text(detail)
+                    .lineLimit(1)
+            }
+        }
+        .accessibilityElement(children: .combine)
     }
 }
 

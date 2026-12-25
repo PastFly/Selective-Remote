@@ -209,7 +209,8 @@ func cloudMetadataLocalization() {
 @MainActor
 func hostStatusRuntimeLocalizationContract() throws {
     let source = try repositorySource("Sources/SelectiveRemote/ContentView.swift")
-    #expect(source.contains(#"ru: "Сессия активна", en: "Session Active""#))
+    #expect(source.contains("model.sessions[profile.id]?.phase"))
+    #expect(source.contains(".rdp(phase, detail: model.statusMessage)"))
     #expect(source.contains(#"ru: "Подключено", en: "Connected""#))
     #expect(source.contains(#"ru: "Туннель активен", en: "Tunnel Active""#))
     #expect(source.contains(#"ru: "Скорость (бод)", en: "Baud rate""#))
@@ -677,4 +678,34 @@ func auditedWorkspaceStringsHaveEnglishFallbacks() throws {
             #expect(keys.contains(literal), "Missing English localization for \(path): \(literal)")
         }
     }
+}
+
+@Test("Launching the RDP helper must not promote a profile before desktop readiness")
+func rdpRecencyWaitsForDesktop() throws {
+    let source = try repositorySource("Sources/SelectiveRemote/AppModel.swift")
+    let launch = try #require(source.range(of: "private func connectRDPProfile("))
+    let monitor = try #require(source.range(of: "private func checkSessionStartup("))
+    let ready = try #require(source.range(of: "private func markSessionReady("))
+    let finish = try #require(source.range(of: "private func finishSession(profileID:"))
+    let writesOnLaunch = source[launch.upperBound..<monitor.lowerBound].contains(".lastConnectedAt =")
+    let writesOnReady = source[ready.upperBound..<finish.lowerBound].contains(".lastConnectedAt =")
+    #expect(!writesOnLaunch)
+    #expect(writesOnReady)
+}
+
+@Test("A delayed disconnect cannot mask an exited helper's failure or restart it")
+func rdpDisconnectAfterExit() throws {
+    let source = try repositorySource("Sources/SelectiveRemote/AppModel.swift")
+    let request = try #require(source.range(of: "private func requestDisconnect("))
+    let body = source[request.upperBound...]
+    let exited = try #require(body.range(of: "guard process.isRunning else"))
+    let requested = try #require(body.range(of: "runtime.disconnectRequested = true"))
+    #expect(exited.lowerBound < requested.lowerBound)
+    let retry = try #require(body.range(of: "if !endedNormally,"))
+    let classify = try #require(body.range(of: "SmartReconnectClassifier.shouldRetryRDP"))
+    let suppressesRestart = body[retry.upperBound..<classify.lowerBound].contains("runtime.phase != .disconnecting")
+    #expect(suppressesRestart)
+    let ui = try repositorySource("Sources/SelectiveRemote/ContentView.swift")
+    let activeCountIncludesPending = ui.contains("if model.runningSessionCount > 1")
+    #expect(!activeCountIncludesPending)
 }
