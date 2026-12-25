@@ -104,6 +104,26 @@ func rdpConnectFailureBeforeCancel() {
     ))
 }
 
+@Test("A pre-desktop socket failure offers a local network check, including after Cancel")
+func rdpConnectFailureLocalNetworkGuidance() {
+    let code = "ERRCONNECT_CONNECT_FAILED"
+    let failure = "[freerdp_tcp_default_connect]: Couldn't get socket ip address\n" + code
+    for log in [failure, failure + "\nERRCONNECT_CONNECT_CANCELLED"] {
+        let result = RDPFailureClassifier.presentation(status: 141, log: log)
+        #expect(result.technicalCode == code)
+        #expect(!result.retryable)
+        #expect(result.message.contains("Local Network") || result.message.contains("Локальная сеть"))
+        #expect(!result.message.contains("3389"))
+    }
+    for log in ["[INFO][com.freerdp.gdi] Local framebuffer format\n" + failure, "ERRCONNECT_CONNECT_CANCELLED", "ERRCONNECT_LOGON_FAILURE"] {
+        let result = RDPFailureClassifier.presentation(status: 141, log: log)
+        #expect(!result.message.contains("Local Network") && !result.message.contains("Локальная сеть"))
+    }
+    let refused = RDPFailureClassifier.presentation(status: 141, log: "connection refused")
+    #expect(refused.kind == .refused && refused.retryable)
+    #expect(!refused.message.contains("3389"))
+}
+
 @Test("Обычная отмена RDP и отмена после запуска рабочего стола остаются отменой")
 func rdpConnectFailureCancelBoundaries() {
     let cancel = "ERRCONNECT_CONNECT_CANCELLED [0x0002000B]"

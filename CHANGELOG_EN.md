@@ -10,6 +10,7 @@ Changes since Community 0.32.18-beta.1 (228).
 - If you cancel an SFTP transfer and immediately retry it, the cancelled attempt can no longer change the status of the retry.
 - While the RDP desktop is starting, the active session count and the profile’s last successful connection time stay unchanged.
 - If an RDP connection fails with ERRCONNECT_CONNECT_FAILED before the desktop opens, the message keeps the original error code after you click Cancel.
+- RDP connection errors now point to the port in your profile and explain where to check local network access in macOS. The permission prompt explains why the app needs access.
 - Encrypted backups include local worksets, their order and the current selection. Offline restore validates the format and identifiers. Older backups without worksets leave existing sets intact. In-app restore remains unavailable until writes can be safely paused.
 - Personal Vault preserves custom RDP ports. Independent edits to a name and port can be combined. If two clients change the same field, keep a copy of your edits, compare the record on Mac and the web, then retry sync.
 - Community requires macOS 15 or later on Apple silicon. The package is signed ad hoc without Apple notarization. macOS may block launch. Cloud web changes ship separately.
