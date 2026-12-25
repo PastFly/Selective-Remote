@@ -223,7 +223,7 @@ final class SFTPLocalBrowserModel: ObservableObject {
         return result
     }
 
-    func reload() {
+    func reload(preservingSelection: Bool = false) {
         let directory = currentDirectory
         let token = UUID()
         reloadID = token
@@ -239,7 +239,7 @@ final class SFTPLocalBrowserModel: ObservableObject {
                 guard reloadID == token, currentDirectory == directory else { return }
                 rawEntries = values
                 applySort()
-                selectedEntryIDs.removeAll()
+                if !preservingSelection { selectedEntryIDs.removeAll() }
                 isReloading = false
                 updateBusy()
                 statusMessage = UpdateLocalization.text(ru: "Объектов: \(values.count)", en: "Items: \(values.count)")

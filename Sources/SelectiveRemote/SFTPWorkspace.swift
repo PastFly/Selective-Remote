@@ -134,6 +134,19 @@ final class SFTPWorkspaceTab: ObservableObject, Identifiable {
         right.objectWillChange
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &observers)
+
+        // The remote pane owns the queue, but its peer displays the downloaded files.
+        for (source, target) in [(left, right), (right, left)] {
+            source.session.transfers.completedDownloads
+                .sink { [weak target] file in
+                    guard let target, target.kind == .local else { return }
+                    let local = target.session.local
+                    guard file.deletingLastPathComponent().standardizedFileURL.path
+                        == local.currentDirectory.standardizedFileURL.path else { return }
+                    local.reload(preservingSelection: true)
+                }
+                .store(in: &observers)
+        }
     }
 
     var title: String {

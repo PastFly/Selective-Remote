@@ -252,6 +252,7 @@ struct SFTPTransferRequest: @unchecked Sendable {
 final class SFTPTransferQueue: ObservableObject {
     @Published private(set) var items: [SFTPTransferItem] = []
     @Published var conflictPolicy: SFTPConflictPolicy = .rename
+    let completedDownloads = PassthroughSubject<URL, Never>()
 
     private var requests: [UUID: SFTPTransferRequest] = [:]
     private var controls: [UUID: SFTPProcessControl] = [:]
@@ -380,6 +381,9 @@ final class SFTPTransferQueue: ObservableObject {
                 items[current].phase = .completed
                 items[current].errorMessage = nil
                 request.completion()
+                if request.item.direction == .download {
+                    completedDownloads.send(URL(fileURLWithPath: request.item.destination, isDirectory: false))
+                }
             } catch {
                 guard let current = index(of: next) else { continue }
                 if items[current].phase != .cancelled {
