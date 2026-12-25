@@ -14,6 +14,9 @@ CLOUD = 'https://cloud.pastfly.ru/'
 VERSION = '0.32.17'
 BUILD = '213'
 PUBLISHED = '2026-12-21'
+PRERELEASE_VERSION = '0.32.19'
+PRERELEASE_BUILD = '243'
+PRERELEASE_PUBLISHED = '2026-12-25'
 GUIDES = {
     'rdp': 'guides/multi-monitor-rdp-macos.html',
     'sftp': 'guides/server-to-server-sftp-macos.html',
@@ -106,6 +109,7 @@ def page(lang):
     features = f'{REPO}/blob/main/docs/FEATURES-{lang.upper()}.md'
     changes = f'{REPO}/blob/main/CHANGELOG{t("_EN", "")}.md'
     release = f'{REPO}/releases/tag/v{VERSION}'
+    prerelease = f'{REPO}/releases/tag/v0.32.19-preview.243'
     body = f"""<section id="product" class="hero" aria-labelledby="product-title">
   <div class="wrap">
     <p class="eyebrow">Selective Remote Community · macOS</p>
@@ -165,12 +169,21 @@ def page(lang):
     <p class="version"><a href="{release}">{VERSION} ({BUILD})</a> · <time datetime="{PUBLISHED}">{t('December 21, 2026', '21 декабря 2026')}</time></p>
     <p>Apple silicon · {t('macOS 15 or later', 'macOS 15 или новее')}</p>
     <div class="actions">
-      <a class="button primary download" href="{DOWNLOAD}">{t('Get the latest release', 'Открыть последний релиз')} ↗</a>
+      <a class="button primary download" href="{DOWNLOAD}">{t('Get the stable release', 'Стабильная версия')} ↗</a>
       <a class="link" href="{changes}">{t('Changelog', 'История изменений')} →</a>
     </div>
+    <aside class="prerelease" aria-labelledby="prerelease-title">
+      <p class="eyebrow">{t('Community pre-release · Manual install', 'Предрелиз Community · Установка вручную')} · <time datetime="{PRERELEASE_PUBLISHED}">{t('Dec 25, 2026', '25 декабря 2026')}</time></p>
+      <h3 id="prerelease-title"><a href="{prerelease}">{t('Worksets', 'Рабочие наборы')} <span>· {PRERELEASE_VERSION} ({PRERELEASE_BUILD}) ↗</span></a></h3>
+      <p>{t('Group RDP, SSH and SFTP profiles by task. Press ⌘K to preview a workset and choose a connection.', 'Объединяйте профили RDP, SSH и SFTP по задачам. Нажмите ⌘K, чтобы открыть набор и выбрать подключение.')}</p>
+      <p>{t('Copy or drag a file from the server to your Mac over SFTP. The file list updates when the download finishes. Your current folder, filter, sort order and selection stay in place.', 'Скопируйте или перетащите файл с сервера на Mac по SFTP. После скачивания список обновится автоматически. Текущая папка, фильтр, сортировка и выделение сохранятся.')}</p>
+      <p>{t('<strong>Keep both</strong> saves a separate copy. <strong>Skip</strong> leaves a matching file out of the queue. Both check transfers in other tabs and files hidden by the filter. If another transfer used that path, choose a new name before retrying.', 'При совпадении имён выберите «<strong>Сохранить оба</strong>» для отдельной копии или «<strong>Пропускать</strong>», чтобы не добавлять файл в очередь. Оба варианта учитывают передачи в других вкладках и файлы, скрытые фильтром. Если путь уже занят другой передачей, перед повтором выберите новое имя.')}</p>
+      <p>{t('<strong>Local RDP.</strong> In an upgrade test on macOS 26.6.2, RDP failed from /Applications. From ~/Applications it worked after we granted Local Network access and retried. Keep your working copy until you test the connection.', '<strong>Локальный RDP.</strong> В тесте обновления на macOS 26.6.2 подключение из /Applications не удалось. В ~/Applications оно заработало после разрешения доступа к локальной сети и повторной попытки. До проверки сохраните рабочую версию.')}</p>
+      <p>{t('DMG and SHA-256 on GitHub. macOS may block the first launch.', 'DMG и SHA-256 доступны на GitHub. macOS может заблокировать первый запуск.')}</p>
+    </aside>
   </div>
   <div class="install">
-    <h3>{t('Install the ARM64 DMG', 'Установка из ARM64 DMG')}</h3>
+    <h3>{t('Install Stable (ARM64)', 'Установка стабильной версии (ARM64)')}</h3>
     <p>{t('Download the DMG and its SHA-256 file from the same release. Verify the checksum, quit Selective Remote, then drag the app into Applications in Finder.', 'Скачайте DMG и файл SHA-256 из одного релиза. Сверьте контрольную сумму, закройте Selective Remote и перетащите приложение из образа в «Программы» через Finder.')}</p>
     <p>{t('This Community build uses an ad hoc signature and has no Apple notarization. macOS may block the first launch.', 'У этой сборки Community подпись ad hoc без нотарификации Apple. macOS может заблокировать первый запуск.')}</p>
     <a class="link" href="{release}">{t('DMG, SHA-256 and release notes for', 'DMG, SHA-256 и описание версии')} {VERSION} ↗</a>

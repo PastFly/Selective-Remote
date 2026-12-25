@@ -123,6 +123,11 @@ figcaption { margin-top: 1.4rem; }
 .tools { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4%; margin-top: 3rem; }
 .tools article { border-top: 1px solid var(--line); padding-top: 1.5rem; }
 .install { background: var(--panel); padding: clamp(1.25rem, 2.3vw, 2rem); border-radius: 1rem; }
+.prerelease { margin-top: 1.75rem; padding-top: 1.25rem; border-top: 1px solid var(--line); }
+.prerelease .eyebrow { margin-bottom: .45rem; letter-spacing: .065em; }
+.prerelease h3 { font-size: 1.2rem; letter-spacing: -.02em; line-height: 1.4; }
+.prerelease h3 span { white-space: nowrap; }
+.split .prerelease p:not(.eyebrow) { margin-top: .55rem; font-size: .95rem; line-height: 1.45; }
 .version a { font: 600 1rem var(--mono); color: var(--ink); }
 .optional { background: var(--panel); border-block: 1px solid var(--line); }
 .vaults h3:not(:first-child) { margin-top: 2rem; }
