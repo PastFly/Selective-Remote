@@ -46,6 +46,10 @@ enum SFTPTransferPhase: String, Sendable {
     var isTerminal: Bool {
         self == .completed || self == .failed || self == .cancelled
     }
+
+    var isInFlight: Bool {
+        self == .running || self == .paused
+    }
 }
 
 enum SFTPTransferPollPolicy {
@@ -371,12 +375,13 @@ final class SFTPTransferQueue: ObservableObject {
                 try? await Task.sleep(for: .milliseconds(delay))
             }
 
-            do {
-                try await operation.value
-                guard let current = index(of: next), items[current].phase != .cancelled else {
-                    controls.removeValue(forKey: next)
-                    continue
-                }
+            let result = await operation.result
+            controls.removeValue(forKey: next)
+            // Cancel → Retry can requeue the same ID while the old process is exiting.
+            // Only the serial worker can move that retry from queued to running.
+            guard let current = index(of: next), items[current].phase.isInFlight else { continue }
+            switch result {
+            case .success:
                 updateProgress(next, request: request, started: started, measured: nil, completed: true)
                 items[current].phase = .completed
                 items[current].errorMessage = nil
@@ -384,14 +389,10 @@ final class SFTPTransferQueue: ObservableObject {
                 if request.item.direction == .download {
                     completedDownloads.send(URL(fileURLWithPath: request.item.destination, isDirectory: false))
                 }
-            } catch {
-                guard let current = index(of: next) else { continue }
-                if items[current].phase != .cancelled {
-                    items[current].phase = .failed
-                    items[current].errorMessage = error.localizedDescription
-                }
+            case .failure(let error):
+                items[current].phase = .failed
+                items[current].errorMessage = error.localizedDescription
             }
-            controls.removeValue(forKey: next)
         }
     }
 
@@ -402,7 +403,7 @@ final class SFTPTransferQueue: ObservableObject {
         measured: Int64?,
         completed: Bool = false
     ) {
-        guard let index = index(of: id) else { return }
+        guard let index = index(of: id), items[index].phase.isInFlight else { return }
         let measured = measured ?? items[index].transferredBytes
         if completed, let total = items[index].totalBytes {
             items[index].transferredBytes = total
