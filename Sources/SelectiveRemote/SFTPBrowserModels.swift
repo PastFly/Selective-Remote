@@ -724,8 +724,9 @@ final class SFTPBrowserModel: ObservableObject {
 
     // Only a successful listing started after a write can supersede that reservation.
     func unlistedNames(for profileID: UUID, in directory: String) -> [UUID: String] {
-        unlistedWrites.compactMapValues { target in
-            target.profileID == profileID && target.directory == directory ? target.name : nil
+        let key = SFTPService.remoteDirectoryKey(directory)
+        return unlistedWrites.compactMapValues { target in
+            target.profileID == profileID && target.directory == key ? target.name : nil
         }
     }
 
@@ -1028,7 +1029,9 @@ final class SFTPBrowserModel: ObservableObject {
         var names = transfers.pendingRemoteNames(for: profileID, in: directory)
         names.formUnion(unlistedNames(for: profileID, in: directory).values)
         // A display filter must not hide existing destinations from conflict checks.
-        if directory == currentPath { names.formUnion(rawEntries.lazy.map(\.name)) }
+        if SFTPService.remoteDirectoryKey(directory) == SFTPService.remoteDirectoryKey(currentPath) {
+            names.formUnion(rawEntries.lazy.map(\.name))
+        }
         return names
     }
 

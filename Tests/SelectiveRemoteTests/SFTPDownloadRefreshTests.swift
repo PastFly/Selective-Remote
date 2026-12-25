@@ -625,14 +625,14 @@ func sftpCompletedRemoteBeforeListing() async throws {
     #expect(queue.items.map(\.destination) == ["/qa/fixture.bin"])
 }
 
-private func queuedRemoteWrite(for profileID: UUID) -> SFTPTransferRequest {
+private func queuedRemoteWrite(for profileID: UUID, in directory: String = "/qa") -> SFTPTransferRequest {
     SFTPTransferRequest(
         item: SFTPTransferItem(
             id: UUID(), direction: .upload, name: "fixture.bin",
-            source: "/a/fixture.bin", destination: "/qa/fixture.bin", totalBytes: 1,
+            source: "/a/fixture.bin", destination: SFTPService.joinedRemotePath(directory, "fixture.bin"), totalBytes: 1,
             createdAt: Date(), phase: .queued, transferredBytes: 0, bytesPerSecond: 0
         ),
-        remoteTarget: (profileID, "/qa", "fixture.bin"),
+        remoteTarget: (profileID, directory, "fixture.bin"),
         operation: { _, _ in }, progressProbe: { nil }, completion: {}
     )
 }
@@ -781,4 +781,107 @@ func sftpTwoQueuesReplaceDuringRetry() async throws {
     second.enqueue(queuedDownload(path))
     second.enqueue(queuedRemoteWrite(for: profileID))
     try await waitForSFTPRefresh { second.completedCount == 2 }
+}
+
+@Test("SFTP aliases protect pending and completed uploads without changing transfer paths")
+@MainActor
+func sftpRemoteDirectoryAliases() async throws {
+    let root = try temporarySFTPFolder()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let file = root.appendingPathComponent("fixture.bin")
+    try Data([1]).write(to: file)
+    var profile = ConnectionProfile(connectionType: .ssh)
+    profile.host = "sftp.example.invalid"
+    profile.username = "test"
+    let settings = try SSHConnectionSettings(profile: profile, identity: nil)
+    let a = SFTPBrowserSession()
+    let b = SFTPBrowserSession()
+    a.settings = settings
+    b.settings = settings
+    a.remote.applyListing([], at: "/qa")
+    b.remote.applyListing([], at: "/qa/")
+    let queue = b.transfers
+    defer { a.transfers.cancelAll(); queue.cancelAll() }
+    let marker = UpdateLocalization.text(ru: "копия", en: "copy")
+    // Cancel each real request on this actor before yielding. Only the fake writer runs.
+    func checkConflicts() {
+        queue.conflictPolicy = .skip
+        b.remote.upload(localURLs: [file], settings: settings)
+        #expect(queue.items.isEmpty)
+        queue.cancelAll()
+        queue.clearFinished()
+        queue.conflictPolicy = .rename
+        b.remote.upload(localURLs: [file], to: "/./qa//", settings: settings)
+        #expect(queue.items.map(\.destination) == ["/./qa//fixture \(marker).bin"])
+        queue.cancelAll()
+        queue.clearFinished()
+    }
+    let stale = b.remote.unlistedNames(for: profile.id, in: "/qa/")
+    a.transfers.enqueue(queuedRemoteWrite(for: profile.id))
+    checkConflicts()
+    try await waitForSFTPRefresh { a.transfers.completedCount == 1 }
+    a.transfers.clearFinished()
+    b.remote.applyListing([], at: "/qa/", after: stale)
+    checkConflicts()
+    let writes = b.remote.unlistedNames(for: profile.id, in: "/qa/./")
+    #expect(writes.count == 1)
+    b.remote.applyListing([], at: "/other", after: b.remote.unlistedNames(for: profile.id, in: "/other"))
+    #expect(b.remote.unlistedNames(for: profile.id, in: "/qa").count == 1)
+    b.remote.applyListing([], at: "/qa/./", after: writes)
+    queue.conflictPolicy = .skip
+    b.remote.upload(localURLs: [file], settings: settings)
+    #expect(queue.items.map(\.destination) == ["/qa/./fixture.bin"])
+    queue.cancelAll()
+    queue.clearFinished()
+    let entry = SFTPRemoteEntry(
+        name: "fixture.bin", isDirectory: false, isSymbolicLink: false, size: 1,
+        permissions: "", owner: "", group: "", modifiedText: "", modificationDate: nil
+    )
+    b.remote.applyListing([entry], at: "/qa/./")
+    b.remote.filterText = "hidden"
+    b.remote.copyRemote([entry], from: "/source", sourceSettings: settings, destinationSettings: settings, to: "/qa")
+    #expect(queue.items.isEmpty)
+    #expect(b.remote.currentPath == "/qa/./")
+}
+
+@Test("A conflicting upload in an equivalent directory blocks Replace and stale Retry")
+@MainActor
+func sftpRemoteDirectoryRetry() async throws {
+    let first = SFTPTransferQueue()
+    let second = SFTPTransferQueue()
+    defer { first.cancelAll(); second.cancelAll() }
+    let profile = UUID()
+    let original = queuedRemoteWrite(for: profile, in: "/qa/")
+    first.enqueue(original)
+    second.conflictPolicy = .replace
+    second.enqueue(queuedRemoteWrite(for: profile))
+    #expect(second.items.first?.phase == .failed)
+    second.cancelAll()
+    second.clearFinished()
+    first.cancel(original.item.id)
+    second.enqueue(queuedRemoteWrite(for: profile, in: "/qa//."))
+    try await waitForSFTPRefresh { second.completedCount == 1 }
+    second.clearFinished()
+    first.retry(original.item.id)
+    #expect(first.items.first?.phase == .cancelled)
+    #expect(first.items.first?.errorMessage?.isEmpty == false)
+}
+
+@Test("Remote name reservations retain profile, case, root and parent boundaries")
+@MainActor
+func sftpRemoteDirectoryBoundaries() {
+    let queue = SFTPTransferQueue()
+    defer { queue.cancelAll() }
+    let id = UUID()
+    queue.enqueue(queuedRemoteWrite(for: id, in: "/qa"))
+    #expect(queue.pendingRemoteNames(for: id, in: "/./qa//") == ["fixture.bin"])
+    #expect(queue.pendingRemoteNames(for: UUID(), in: "/qa/").isEmpty)
+    for different in ["qa", "./qa/", "/QA", "/qa ", "/link/../qa", "/qa/child"] {
+        #expect(queue.pendingRemoteNames(for: id, in: different).isEmpty)
+    }
+    queue.enqueue(queuedRemoteWrite(for: id, in: "."))
+    #expect(queue.pendingRemoteNames(for: id, in: ".//./") == ["fixture.bin"])
+    #expect(queue.pendingRemoteNames(for: id, in: "/").isEmpty)
+    queue.enqueue(queuedRemoteWrite(for: id, in: "/"))
+    #expect(queue.pendingRemoteNames(for: id, in: "/./") == ["fixture.bin"])
 }

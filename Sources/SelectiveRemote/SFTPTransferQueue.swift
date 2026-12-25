@@ -327,9 +327,10 @@ final class SFTPTransferQueue: ObservableObject {
     }
 
     func pendingRemoteNames(for profileID: UUID, in directory: String) -> Set<String> {
-        Set(pendingRequests.compactMap { request in
+        let key = SFTPService.remoteDirectoryKey(directory)
+        return Set(pendingRequests.compactMap { request in
             guard let target = request.remoteTarget,
-                  target.profileID == profileID, target.directory == directory else { return nil }
+                  target.profileID == profileID, target.directory == key else { return nil }
             return target.name
         })
     }
@@ -368,6 +369,11 @@ final class SFTPTransferQueue: ObservableObject {
     }
 
     func enqueue(_ request: SFTPTransferRequest) {
+        // Only the reservation travels under a shared key. The worker and UI retain the original path.
+        var request = request
+        if let directory = request.remoteTarget?.directory {
+            request.remoteTarget?.directory = SFTPService.remoteDirectoryKey(directory)
+        }
         guard claimDestination(for: request) else {
             var blocked = request.item
             blocked.phase = .failed

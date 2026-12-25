@@ -1098,6 +1098,14 @@ enum SFTPService {
         return directory + "/" + name
     }
 
+    // For reservations only. Preserve relative roots and "..": the server may traverse a symlink.
+    static func remoteDirectoryKey(_ directory: String) -> String {
+        let prefix = joinedRemotePath(directory, "")
+        let path = prefix.split(separator: "/").filter { $0 != "." }.joined(separator: "/")
+        if prefix.hasPrefix("/") { return "/" + path }
+        return path.isEmpty ? "." : path
+    }
+
     static func parentRemotePath(_ path: String) -> String {
         let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed != ".", trimmed != "/", trimmed != "~" else {
