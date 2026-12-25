@@ -839,6 +839,7 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
   min-height:44px;
   overflow-wrap:anywhere;
 }
+#local-record-feedback:focus-visible { outline:2px solid currentColor; outline-offset:2px; }
 #local-record-feedback:not(:empty) {
   grid-column:1/-1;
   padding:10px 12px;

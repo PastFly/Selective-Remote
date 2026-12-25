@@ -1625,6 +1625,11 @@ export async function initializeLocalVault({
       if (editingRecordID && (!existing || existing.type !== type.value)) {
         editorConflict = null;
         setText(editorFeedback, "Запись удалена или её тип изменился. Черновик остался в форме. Скопируйте нужные данные перед закрытием.");
+        // Apply may have disappeared. Keep focus in the dialog without targeting Cancel.
+        if (editorFeedback) {
+          editorFeedback.tabIndex = -1;
+          editorFeedback.focus();
+        }
         return;
       }
       const draft = draftValues();

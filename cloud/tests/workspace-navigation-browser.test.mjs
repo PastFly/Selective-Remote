@@ -125,9 +125,10 @@ test("Personal conflicts keep the warning, draft actions and Cancel visible on s
   const failures = [];
   try {
     if (screenshots) await mkdir(screenshots, { recursive: true });
-    for (const [width, height, locale, theme] of [
+    for (const [width, height, locale, theme, replaceHost] of [
       [1200, 700, "en", "graphite"], [844, 390, "ru", "light"],
       [390, 700, "en", "light"], [320, 568, "ru", "graphite"], [740, 360, "ru", "graphite"],
+      [390, 650, "ru", "graphite", true], [390, 650, "en", "light", true],
     ]) {
       const page = await browser.newPage({ viewport: { width, height }, offline: true });
       await page.route("**/*", route => {
@@ -149,6 +150,10 @@ test("Personal conflicts keep the warning, draft actions and Cancel visible on s
         };
         const records = [host];
         window.changeRemoteTitle = () => { records[0] = { ...host, data: { ...host.data, title: "Remote" } }; };
+        window.replaceRemoteHost = () => {
+          records[0] = { ...host, id: "two" };
+          vaultUI.render();
+        };
         window.writes = 0;
         vaultUI.useController({
           status: async () => "unlocked", document: () => ({ records }), upsert: async () => { window.writes += 1; },
@@ -180,7 +185,7 @@ test("Personal conflicts keep the warning, draft actions and Cancel visible on s
       await editor.getByRole("alert").waitFor({ state: "visible" });
       assert.match(await editor.getByRole("alert").innerText(), locale === "ru" ? /Черновик/u : /draft/u);
       assert.equal(await editor.locator("#local-record-title").inputValue(), "Draft");
-      if (screenshots) await page.screenshot({ path: join(screenshots, `editor-conflict-${width}-${locale}-${theme}.png`) });
+      if (screenshots && !replaceHost) await page.screenshot({ path: join(screenshots, `editor-conflict-${width}-${locale}-${theme}.png`) });
       // Playwright actions scroll into view automatically. Measure before touching the dialog again.
       const clipped = await editor.evaluate(dialog => {
         const box = dialog.getBoundingClientRect();
@@ -201,6 +206,20 @@ test("Personal conflicts keep the warning, draft actions and Cancel visible on s
       assert.equal(await page.evaluate(() => window.writes), 0, "a repeated Enter must not overwrite the remote edit");
       await page.keyboard.press("Tab");
       assert.equal(await page.evaluate(() => document.activeElement.id), "local-record-keep-draft");
+      if (replaceHost) {
+        // The old ID disappears while Apply has focus. A same-name host must not receive the draft.
+        await page.evaluate(() => window.replaceRemoteHost());
+        await page.keyboard.press("Enter");
+        assert.match(await editor.getByRole("alert").innerText(), locale === "ru" ? /удалена/u : /deleted/u);
+        assert.equal(await page.evaluate(() => document.activeElement.id), "local-record-feedback");
+        if (screenshots) await page.screenshot({ path: join(screenshots, `editor-replaced-${width}-${locale}-${theme}.png`) });
+        await page.keyboard.press("Enter");
+        assert.equal(await editor.locator("#local-record-title").inputValue(), "Draft");
+        assert.equal(await editor.isVisible(), true);
+        assert.equal(await page.evaluate(() => window.writes), 0);
+        await page.keyboard.press("Tab");
+        assert.equal(await page.evaluate(() => document.activeElement.id), "local-record-save");
+      }
       await page.keyboard.press("Tab");
       assert.equal(await page.evaluate(() => document.activeElement.id), "local-record-cancel");
       await page.keyboard.press("Enter");
