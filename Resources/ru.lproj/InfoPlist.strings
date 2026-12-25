@@ -1,2 +1,3 @@
 "NSMicrophoneUsageDescription" = "Selective Remote передаёт звук с микрофона на удалённый компьютер только после запуска профиля с включённым микрофоном.";
 "NSCameraUsageDescription" = "Selective Remote показывает доступные камеры для выбора в профиле; захват выполняется только после подключения.";
+"NSLocalNetworkUsageDescription" = "Selective Remote использует локальную сеть для подключения к выбранным вами компьютерам по RDP, SSH и SFTP.";

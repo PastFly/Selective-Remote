@@ -129,6 +129,12 @@ enum SelectiveRemoteTeamHostDirectory: Equatable {
     }
 }
 
+extension SelectiveRemoteTeamHost {
+    func directoryContext(showsFolder: Bool) -> String {
+        showsFolder && !profile.group.isEmpty ? "\(vaultName) · \(profile.group)" : vaultName
+    }
+}
+
 struct SelectiveRemoteCloudTeamHostDirectoryView: View {
     let team: SelectiveRemoteCloudTeam
     let directory: SelectiveRemoteTeamHostDirectory
@@ -138,9 +144,11 @@ struct SelectiveRemoteCloudTeamHostDirectoryView: View {
     @ObservedObject private var store = SelectiveRemoteTeamHostStore.shared
     @ObservedObject private var sync = SyncPresentationStore.shared
     @State private var search = ""
+    @State private var selection: String?
 
     private var hosts: [SelectiveRemoteTeamHost] { directory.hosts(in: team.id, from: store.hosts) }
     private var query: String { search.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var matches: [SelectiveRemoteTeamHost] { hosts.filter { $0.matchesSearch(query) } }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -148,6 +156,11 @@ struct SelectiveRemoteCloudTeamHostDirectoryView: View {
                 HStack(spacing: 10) {
                     TextField(UpdateLocalization.text(ru: "Найти хост", en: "Search Hosts"), text: $search)
                         .textFieldStyle(.roundedBorder)
+                        .onSubmit {
+                            guard !query.isEmpty else { return }
+                            let results = matches
+                            if results.count == 1, let only = results.first { openHost(only) }
+                        }
                         .accessibilityIdentifier("team-management-host-search")
                     Button(UpdateLocalization.text(ru: "Открыть в Хостах", en: "Open in Hosts"),
                            systemImage: "arrow.up.forward.app") {
@@ -160,6 +173,14 @@ struct SelectiveRemoteCloudTeamHostDirectoryView: View {
                 Divider()
             }
             directoryContent
+                .onChange(of: query) { selection = nil }
+                .onKeyPress(.return) {
+                    guard let selection, let host = matches.first(where: { $0.id.uuidString == selection }) else {
+                        return .ignored
+                    }
+                    openHost(host)
+                    return .handled
+                }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
@@ -212,7 +233,7 @@ struct SelectiveRemoteCloudTeamHostDirectoryView: View {
                 )
             }
         } else if query.isEmpty {
-            List {
+            List(selection: $selection) {
                 OutlineGroup(SelectiveRemoteTeamHostOutlineItem.roots(teamID: team.id, hosts: hosts),
                              children: \.children) { item in
                     switch item.kind {
@@ -225,14 +246,14 @@ struct SelectiveRemoteCloudTeamHostDirectoryView: View {
             }
             .listStyle(.inset)
         } else {
-            let matches = hosts.filter { $0.matchesSearch(query) }
+            let matches = self.matches
             if matches.isEmpty {
                 ContentUnavailableView(
                     UpdateLocalization.text(ru: "Хосты не найдены", en: "No Matching Hosts"),
                     systemImage: "magnifyingglass"
                 )
             } else {
-                List(matches) { host in
+                List(matches, selection: $selection) { host in
                     hostRow(host, showsFolder: true)
                 }
                 .listStyle(.inset)
@@ -263,21 +284,24 @@ struct SelectiveRemoteCloudTeamHostDirectoryView: View {
         }
     }
 
+    private func openHost(_ host: SelectiveRemoteTeamHost) {
+        onOpenHosts(.init(teamID: team.id, title: team.name, hostID: host.id))
+    }
+
     private func hostRow(_ host: SelectiveRemoteTeamHost, showsFolder: Bool) -> some View {
-        Button {
-            onOpenHosts(.init(teamID: team.id, title: team.name, hostID: host.id))
+        let context = host.directoryContext(showsFolder: showsFolder)
+        return Button {
+            openHost(host)
         } label: {
             HStack(spacing: 8) {
                 Image(systemName: host.profile.connectionType.systemImage)
                     .foregroundStyle(.secondary)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(host.profile.friendlyName).lineLimit(1)
-                    if showsFolder && !host.profile.group.isEmpty {
-                        Text(host.profile.group)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
+                    Text(context)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
                 Spacer(minLength: 8)
                 Text(host.profile.connectionType.title)
@@ -289,8 +313,9 @@ struct SelectiveRemoteCloudTeamHostDirectoryView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .tag(host.id.uuidString)
         .help(UpdateLocalization.text(ru: "Открыть в Хостах", en: "Open in Hosts"))
-        .accessibilityLabel("\(host.profile.friendlyName), \(host.profile.connectionType.title)")
+        .accessibilityLabel("\(host.profile.friendlyName), \(context), \(host.profile.connectionType.title)")
         .accessibilityHint(UpdateLocalization.text(ru: "Открыть в Хостах", en: "Open in Hosts"))
     }
 }

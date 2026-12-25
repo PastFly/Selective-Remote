@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 final class FakePreferences: NativePreferencesAccess {
     var values: [String: Any] = [:]
     var blockedKey: String?
@@ -46,6 +47,41 @@ check("WORKSPACE_WRITES_DO_NOT_OVERWRITE_031", preferences.object(forKey: oldWor
 preferences.values.removeValue(forKey: newWorkspace)
 try NativeStorageMigration.prepareWorkspaces(preferences)
 check("DELETED_WORKSPACE_IS_NOT_REIMPORTED", preferences.object(forKey: oldWorkspace) as? Data == oldWorkspaceData && preferences.object(forKey: newWorkspace) == nil)
+// Two Macs can serialize the same checkpoint envelope in different key orders.
+// Re-encode just the outer plist as XML to guarantee distinct bytes.
+let workspaceSnapshot = "SelectiveRemote.native032.workspace-migration.snapshot.v1"
+let workspaceMarker = "SelectiveRemote.native032.workspace-migration.complete.v1"
+func checkpoint(_ bytes: Data) -> [String: Any] {
+    let hash = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+    return [workspaceSnapshot: bytes, workspaceMarker: "complete:" + hash]
+}
+let localSnapshot = preferences.object(forKey: workspaceSnapshot) as! Data
+let envelope = try PropertyListSerialization.propertyList(from: localSnapshot, format: nil) as! [String: Any]
+let alternate = try PropertyListSerialization.data(fromPropertyList: envelope, format: .xml, options: 0)
+let local = checkpoint(localSnapshot)
+let incoming = checkpoint(alternate)
+let compatible = try? NativeStorageMigration.restoreValues(incoming, existing: local)
+check("EQUIVALENT_WORKSPACE_CHECKPOINT_STAYS_LOCAL", alternate != localSnapshot && compatible?.isEmpty == true)
+let emptyWorkspace = FakePreferences()
+try NativeStorageMigration.prepareWorkspaces(emptyWorkspace)
+let changedCheckpoint = FakePreferences()
+changedCheckpoint.set(newWorkspaceData, forKey: oldWorkspace)
+try NativeStorageMigration.prepareWorkspaces(changedCheckpoint)
+let incorrectPayload = try PropertyListSerialization.data(fromPropertyList:
+    ["payload": Data(), "sha256": envelope["sha256"]!], format: .binary, options: 0)
+for (name, source, target) in [
+    ("DIFFERENT_WORKSPACE", incoming, emptyWorkspace.values),
+    ("CHANGED_WORKSPACE_BYTES", incoming, changedCheckpoint.values),
+    ("MISSING_LOCAL_CHECKPOINT", incoming, [:]),
+    ("MISSING_MARKER", [workspaceSnapshot: alternate], local),
+    ("MISSING_SNAPSHOT", [workspaceMarker: incoming[workspaceMarker]!], local),
+    ("INVALID_ARCHIVE_MARKER", [workspaceSnapshot: alternate, workspaceMarker: "invalid"], local),
+    ("INVALID_LOCAL_MARKER", incoming, [workspaceSnapshot: localSnapshot, workspaceMarker: "invalid"]),
+    ("CORRUPT_PAYLOAD", checkpoint(incorrectPayload), checkpoint(incorrectPayload))
+] {
+    let result = try? NativeStorageMigration.restoreValues(source, existing: target)
+    check(name + "_REJECTED", result == nil)
+}
 let interruptedWorkspace = FakePreferences()
 interruptedWorkspace.set(oldWorkspaceData, forKey: oldWorkspace)
 interruptedWorkspace.blockedKey = newWorkspace

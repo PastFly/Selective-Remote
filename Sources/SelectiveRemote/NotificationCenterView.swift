@@ -99,6 +99,13 @@ struct NotificationCenterView: View {
         }
     }
 
+    private func filterButton(_ option: Filter) -> some View {
+        Button(option.title(english: english)) { filter = option }
+            .buttonStyle(.bordered)
+            .tint(filter == option ? .accentColor : .secondary)
+            .accessibilityAddTraits(filter == option ? [.isSelected] : [])
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .firstTextBaseline) {
@@ -117,17 +124,15 @@ struct NotificationCenterView: View {
                     .disabled(center.items.isEmpty)
                 }
             }
-            ScrollView(.horizontal) {
+            ViewThatFits(in: .horizontal) {
                 HStack(spacing: 6) {
-                    ForEach(Filter.allCases, id: \.self) { option in
-                        Button(option.title(english: english)) { filter = option }
-                            .buttonStyle(.bordered)
-                            .tint(filter == option ? .accentColor : .secondary)
-                            .accessibilityAddTraits(filter == option ? [.isSelected] : [])
-                    }
+                    ForEach(Filter.allCases, id: \.self) { filterButton($0) }
+                }
+                Grid(alignment: .leading, horizontalSpacing: 6, verticalSpacing: 6) {
+                    GridRow { filterButton(.all); filterButton(.needsAction) }
+                    GridRow { filterButton(.sync); filterButton(.security) }
                 }
             }
-            .scrollIndicators(.hidden)
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 9) {
                     if visible.isEmpty {

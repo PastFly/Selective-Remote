@@ -3,6 +3,10 @@ import Combine
 import SwiftUI
 import UniformTypeIdentifiers
 
+extension SFTPConnectionState {
+    var hasLiveSession: Bool { self == .connected || self == .connecting }
+}
+
 enum SFTPWorkspacePaneKind: String, Equatable, Sendable {
     case empty
     case local
@@ -130,6 +134,19 @@ final class SFTPWorkspaceTab: ObservableObject, Identifiable {
         right.objectWillChange
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &observers)
+
+        // The remote pane owns the queue, but its peer displays the downloaded files.
+        for (source, target) in [(left, right), (right, left)] {
+            source.session.transfers.completedDownloads
+                .sink { [weak target] file in
+                    guard let target, target.kind == .local else { return }
+                    let local = target.session.local
+                    guard file.deletingLastPathComponent().standardizedFileURL.path
+                        == local.currentDirectory.standardizedFileURL.path else { return }
+                    local.reload(preservingSelection: true)
+                }
+                .store(in: &observers)
+        }
     }
 
     var title: String {
@@ -143,6 +160,7 @@ final class SFTPWorkspaceTab: ObservableObject, Identifiable {
 
 @MainActor
 final class SFTPWorkspaceModel: ObservableObject {
+    @Published var compactPane = SFTPWorkspaceCompactPane.left
     @Published private(set) var tabs: [SFTPWorkspaceTab]
     @Published var selectedTabID: UUID
     @Published private(set) var pendingOpenRequest: SFTPWorkspaceOpenRequest?
@@ -256,11 +274,28 @@ final class SFTPWorkspaceModel: ObservableObject {
         tabs.first { $0.left.id == paneID || $0.right.id == paneID }
     }
 
-    func preferredPane(for connection: TerminalTabConnection) -> SFTPWorkspacePane? {
+    func revealPane(id: UUID) {
+        guard let tab = tab(containing: id) else { return }
+        selectedTabID = tab.id
+        compactPane = tab.right.id == id ? .right : .left
+    }
+
+    func preferredPane(
+        for connection: TerminalTabConnection, matching settings: SSHConnectionSettings? = nil
+    ) -> SFTPWorkspacePane? {
+        guard let pane = destinationPane(for: connection, matching: settings) else { return nil }
+        revealPane(id: pane.id)
+        return pane
+    }
+
+    private func destinationPane(
+        for connection: TerminalTabConnection, matching settings: SSHConnectionSettings?
+    ) -> SFTPWorkspacePane? {
         for tab in tabs {
             for pane in [tab.left, tab.right]
             where pane.kind == .remote && pane.connection == connection {
-                selectedTabID = tab.id
+                // A saved UUID may now point at a different server. Leave the old session intact.
+                if connection.kind == .savedProfile && pane.settings != settings { continue }
                 return pane
             }
         }
@@ -291,7 +326,7 @@ private struct SFTPWorkspaceConnectionRequest: Identifiable {
     let path: String?
 }
 
-private enum SFTPWorkspaceCompactPane: String, CaseIterable, Identifiable {
+enum SFTPWorkspaceCompactPane: String, CaseIterable, Identifiable {
     case left
     case right
 
@@ -305,7 +340,6 @@ struct SFTPWorkspaceView: View {
     @State private var connectionRequest: SFTPWorkspaceConnectionRequest?
     @State private var transferError: String?
     @State private var showsTransfers = true
-    @State private var compactPane = SFTPWorkspaceCompactPane.left
 
     private var sshProfiles: [ConnectionProfile] {
         appModel.profiles
@@ -370,12 +404,25 @@ struct SFTPWorkspaceView: View {
         .task(id: workspace.pendingOpenRequest?.id) {
             guard let request = workspace.pendingOpenRequest else { return }
             defer { workspace.consumeOpenRequest(request.id) }
-            guard let pane = workspace.preferredPane(for: request.connection) else {
-                transferError = "Достигнут лимит SFTP-вкладок"
+            var current: SSHConnectionSettings?
+            if request.connection.kind == .savedProfile {
+                guard let id = request.connection.profileID,
+                      sshProfiles.filter({ $0.id == id }).count == 1,
+                      let settings = appModel.sshConnectionSettings(profileID: id) else {
+                    transferError = appModel.errorMessage ?? UpdateLocalization.text(
+                        ru: "Профиль SFTP недоступен.", en: "SFTP profile unavailable."
+                    )
+                    return
+                }
+                current = settings
+            }
+            guard let pane = workspace.preferredPane(for: request.connection, matching: current) else {
+                transferError = UpdateLocalization.text(ru: "Достигнут лимит SFTP-вкладок", en: "SFTP tab limit reached")
                 return
             }
             if pane.kind == .remote,
                pane.connection == request.connection,
+               pane.session.connectionState.hasLiveSession,
                pane.settings != nil {
                 if let path = request.path {
                     navigateRemote(pane, to: path)
@@ -400,7 +447,7 @@ struct SFTPWorkspaceView: View {
             VStack(spacing: 8) {
                 Picker(
                     UpdateLocalization.text(ru: "Панель SFTP", en: "SFTP Pane"),
-                    selection: $compactPane
+                    selection: $workspace.compactPane
                 ) {
                     Label(tab.left.displayTitle, systemImage: tab.left.systemImage)
                         .tag(SFTPWorkspaceCompactPane.left)
@@ -414,7 +461,7 @@ struct SFTPWorkspaceView: View {
                     en: "Switch file pane"
                 ))
 
-                if compactPane == .left {
+                if workspace.compactPane == .left {
                     workspacePane(tab.left, opposite: tab.right)
                         .frame(minHeight: 360)
                 } else {

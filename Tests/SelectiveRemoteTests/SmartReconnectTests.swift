@@ -86,6 +86,76 @@ func rdpFailureClassifierPreservesReconnectPolicy() {
     )
 }
 
+@Test("Cancel после ошибки подключения до GDI сохраняет исходную диагностику без повтора")
+func rdpConnectFailureBeforeCancel() {
+    let log = """
+    [com.freerdp.core] ERRCONNECT_CONNECT_FAILED [0x00020006]
+    [com.freerdp.core] ERRCONNECT_CONNECT_CANCELLED [0x0002000B]
+    """
+    let result = RDPFailureClassifier.presentation(status: 141, log: log)
+    #expect(result.technicalCode == "ERRCONNECT_CONNECT_FAILED")
+    #expect(result.message.contains("ERRCONNECT_CONNECT_FAILED"))
+    #expect(result.message.contains("Не удалось подключиться к RDP-серверу") ||
+            result.message.contains("Could not connect to the RDP server"))
+    #expect(result.kind == .cancelled)
+    #expect(!SmartReconnectClassifier.shouldRetryRDP(status: 141, log: log))
+    #expect(!SessionTerminationClassifier.isExpected(
+        status: 141, terminationReason: .exit, log: log, disconnectRequested: false
+    ))
+}
+
+@Test("A pre-desktop socket failure offers a local network check, including after Cancel")
+func rdpConnectFailureLocalNetworkGuidance() {
+    let code = "ERRCONNECT_CONNECT_FAILED"
+    let failure = "[freerdp_tcp_default_connect]: Couldn't get socket ip address\n" + code
+    for log in [failure, failure + "\nERRCONNECT_CONNECT_CANCELLED"] {
+        let result = RDPFailureClassifier.presentation(status: 141, log: log)
+        #expect(result.technicalCode == code)
+        #expect(!result.retryable)
+        #expect(result.message.contains("Local Network") || result.message.contains("Локальная сеть"))
+        #expect(!result.message.contains("3389"))
+    }
+    for log in ["[INFO][com.freerdp.gdi] Local framebuffer format\n" + failure, "ERRCONNECT_CONNECT_CANCELLED", "ERRCONNECT_LOGON_FAILURE"] {
+        let result = RDPFailureClassifier.presentation(status: 141, log: log)
+        #expect(!result.message.contains("Local Network") && !result.message.contains("Локальная сеть"))
+    }
+    let refused = RDPFailureClassifier.presentation(status: 141, log: "connection refused")
+    #expect(refused.kind == .refused && refused.retryable)
+    #expect(!refused.message.contains("3389"))
+}
+
+@Test("RDP timeout and transport errors refer to the profile port in both languages", arguments: [
+    ("connection timed out", RDPFailureKind.timeout),
+    ("ERRCONNECT_CONNECT_TRANSPORT_FAILED", RDPFailureKind.transport)
+])
+func rdpProfilePortGuidance(log: String, expected: RDPFailureKind) {
+    LocalizationTestLanguageLock.acquire()
+    defer { LocalizationTestLanguageLock.release() }
+    let key = "SelectiveRemote.applicationLanguage.v1"
+    let previous = UserDefaults.standard.object(forKey: key)
+    defer { UserDefaults.standard.set(previous, forKey: key) }
+
+    for (language, hint) in [("russian", "порт, указанный в профиле"), ("english", "port in your profile")] {
+        UserDefaults.standard.set(language, forKey: key)
+        let result = RDPFailureClassifier.presentation(status: 1, log: log)
+        #expect(result.kind == expected && result.retryable)
+        #expect(result.message.contains(hint))
+        #expect(!result.message.contains("3389"))
+    }
+}
+
+@Test("Обычная отмена RDP и отмена после запуска рабочего стола остаются отменой")
+func rdpConnectFailureCancelBoundaries() {
+    let cancel = "ERRCONNECT_CONNECT_CANCELLED [0x0002000B]"
+    let failed = "ERRCONNECT_CONNECT_FAILED [0x00020006]"
+    let desktop = "[INFO][com.freerdp.gdi] Local framebuffer format"
+    let ordinaryCancel = RDPFailureClassifier.presentation(status: 141, log: cancel)
+    #expect(ordinaryCancel.technicalCode == "ERRCONNECT_CONNECT_CANCELLED")
+    for log in ["Connection aborted by user", "\(cancel)\n\(failed)", "\(failed)\n\(desktop)\n\(cancel)"] {
+        #expect(RDPFailureClassifier.presentation(status: 141, log: log) == ordinaryCancel)
+    }
+}
+
 @Test("Только смена monitor topology запускает controlled Smart Reconnect")
 func rdpControlledInterruptionPolicy() {
     #expect(RDPSessionInterruption.monitorTopologyChanged.shouldAttemptSmartReconnect)

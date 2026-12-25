@@ -183,7 +183,7 @@ enum RDPFailureClassifier {
         if containsAny(text, ["connection timed out", "operation timed out"]) {
             return item(
                 kind: .timeout,
-                message: UpdateLocalization.text(ru: "RDP-сервер не ответил вовремя. Проверьте сеть, VPN и доступность порта 3389.", en: "The RDP server did not respond in time. Check the network, VPN, and port 3389."),
+                message: UpdateLocalization.text(ru: "RDP-сервер не ответил вовремя. Проверьте сеть, VPN и порт, указанный в профиле.", en: "The RDP server did not respond in time. Check the network, VPN, and the port in your profile."),
                 code: symbolicCode(in: text),
                 retryable: true,
                 reason: UpdateLocalization.text(ru: "RDP-соединение потеряно по тайм-ауту", en: "The RDP connection timed out")
@@ -192,7 +192,7 @@ enum RDPFailureClassifier {
         if text.contains("connection refused") {
             return item(
                 kind: .refused,
-                message: UpdateLocalization.text(ru: "RDP-сервер отклонил соединение. Проверьте, запущена ли служба RDP и доступен ли порт 3389.", en: "The RDP server refused the connection. Check that the RDP service is running and port 3389 is reachable."),
+                message: UpdateLocalization.text(ru: "Сервер отклонил соединение. Проверьте, запущена ли служба RDP и доступен ли порт, указанный в профиле.", en: "The server refused the connection. Check that the RDP service is running and the port in your profile is reachable."),
                 code: symbolicCode(in: text),
                 retryable: true,
                 reason: UpdateLocalization.text(ru: "RDP-сервер временно отклонил соединение", en: "The RDP server temporarily refused the connection")
@@ -206,7 +206,7 @@ enum RDPFailureClassifier {
         ]) {
             return item(
                 kind: .transport,
-                message: UpdateLocalization.text(ru: "Не удалось установить или сохранить сетевое RDP-соединение. Проверьте hostname, VPN и порт 3389.", en: "Could not establish or maintain the RDP network connection. Check the hostname, VPN, and port 3389."),
+                message: UpdateLocalization.text(ru: "Не удалось установить или сохранить сетевое RDP-соединение. Проверьте адрес сервера, VPN и порт, указанный в профиле.", en: "Could not establish or maintain the RDP network connection. Check the hostname, VPN, and the port in your profile."),
                 code: symbolicCode(in: text) ?? "ERRCONNECT_CONNECT_TRANSPORT_FAILED",
                 retryable: true,
                 reason: text.contains("connection reset")
@@ -214,7 +214,24 @@ enum RDPFailureClassifier {
                     : UpdateLocalization.text(ru: "Временный сбой RDP-транспорта", en: "Temporary RDP transport failure")
             )
         }
-        if text.contains("errconnect_connect_cancelled") || text.contains("connection aborted by user") {
+        let cancelled = text.contains("errconnect_connect_cancelled")
+        // Dismissing the FreeRDP error can append CANCELLED. Preserve the first
+        // failure for display. A socket failure alone cannot identify its cause.
+        if symbolicCode(in: text) == "ERRCONNECT_CONNECT_FAILED",
+           !SessionLogClassifier.hasEstablishedDesktop(log),
+           cancelled || !text.contains("connection aborted by user") {
+            return item(
+                kind: cancelled ? .cancelled : .unknown,
+                message: UpdateLocalization.text(
+                    ru: "Не удалось подключиться к RDP-серверу. Проверьте адрес и порт. Если сервер в локальной сети, проверьте доступ Selective Remote в «Системные настройки → Конфиденциальность и безопасность → Локальная сеть».",
+                    en: "Could not connect to the RDP server. Check the address and port. For a local server, check Selective Remote in System Settings → Privacy & Security → Local Network."
+                ),
+                code: "ERRCONNECT_CONNECT_FAILED",
+                retryable: false,
+                reason: UpdateLocalization.text(ru: "Не удалось подключиться к RDP-серверу", en: "Could not connect to the RDP server")
+            )
+        }
+        if cancelled || text.contains("connection aborted by user") {
             return item(
                 kind: .cancelled,
                 message: UpdateLocalization.text(ru: "RDP-подключение было отменено. Если вы не отключали сессию вручную, повторите подключение и проверьте журнал.", en: "The RDP connection was cancelled. If you did not disconnect manually, reconnect and check the log."),

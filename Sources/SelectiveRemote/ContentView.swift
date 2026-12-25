@@ -41,6 +41,7 @@ private enum ProfileTab: String, CaseIterable, Identifiable {
 
 enum MainArea: String, CaseIterable, Identifiable {
     case connectionCenter = "Connection Center"
+    case worksets = "Worksets"
     case hosts = "Hosts"
     case ssh = "SSH"
     case terminal = "Терминал"
@@ -60,6 +61,7 @@ enum MainArea: String, CaseIterable, Identifiable {
             ru: "Центр подключений",
             en: "Connection Center"
         )
+        case .worksets: UpdateLocalization.text(ru: "Рабочие наборы", en: "Worksets")
         case .hosts: UpdateLocalization.text(ru: "Хосты", en: "Hosts")
         case .ssh: "SSH"
         case .terminal: UpdateLocalization.text(ru: "Терминал", en: "Terminal")
@@ -79,6 +81,7 @@ enum MainArea: String, CaseIterable, Identifiable {
     var systemImage: String {
         switch self {
         case .connectionCenter: "point.3.connected.trianglepath.dotted"
+        case .worksets: "square.grid.2x2"
         case .hosts: "server.rack"
         case .snippets: "curlybraces"
         case .sessionLogs: "doc.text.magnifyingglass"
@@ -225,7 +228,7 @@ struct ContentView: View {
     private let cloudClient = SelectiveRemoteCloudAPIClient()
 
     private let primaryMainAreas: [MainArea] = [
-        .connectionCenter, .hosts, .ssh, .terminal, .sftp, .forwarding, .snippets,
+        .connectionCenter, .worksets, .hosts, .ssh, .terminal, .sftp, .forwarding, .snippets,
     ]
     private let secondaryMainAreas: [MainArea] = [
         .sessionLogs, .activity, .diagnostics, .keychain,
@@ -303,7 +306,7 @@ struct ContentView: View {
             detail
         }
         .onGeometryChange(for: Bool.self) { proxy in
-            proxy.size.width <= 1_100
+            proxy.size.width <= 1_200
         } action: { compact in
             usesCompactTitlebarActions = compact
         }
@@ -313,6 +316,7 @@ struct ContentView: View {
                     model: model,
                     sftpWorkspace: model.sftpWorkspace,
                     compact: usesCompactTitlebarActions,
+                    openWorksets: { setMainArea(.worksets) },
                     openConnectionCenter: { setMainArea(.connectionCenter) }
                 )
             }
@@ -406,6 +410,7 @@ struct ContentView: View {
         }
         .sheet(isPresented: $model.quickConnectPresented) {
             QuickConnectView(
+                worksets: model.worksets,
                 onOpenProfile: { profileID, action in
                     model.selectProfile(profileID)
                     switch action {
@@ -489,6 +494,11 @@ struct ContentView: View {
             if tab != .terminal {
                 setTerminalFocusMode(false)
             }
+        }
+        .onChange(of: model.requestedWorksetID, initial: true) { _, id in
+            guard id != nil else { return }
+            model.requestedWorksetID = nil
+            setMainArea(.worksets)
         }
         .onChange(of: model.requestedSSHConsoleProfileID) { _, profileID in
             guard profileID == profile.id else { return }
@@ -739,6 +749,7 @@ struct ContentView: View {
                 .accessibilityIdentifier("sidebar.settings")
                 CloudSyncMenu(
                     lifecycle: syncPresentation.aggregate,
+                    hasSyncFailure: syncPresentation.hasUnresolvedFailure,
                     english: language.selection.usesEnglish,
                     cloudSessionAvailable: cloudSessionAvailable,
                     onCloud: { openCloudManagement() },
@@ -2992,6 +3003,14 @@ struct ContentView: View {
             switch mainArea {
             case .connectionCenter:
                 connectionCenterDetail
+            case .worksets:
+                WorksetsView(
+                    store: model.worksets,
+                    profiles: model.profiles,
+                    runningRDP: Set(model.sessions.keys),
+                    openHosts: openPersonalHosts,
+                    openEntry: openWorksetEntry
+                )
             case .hosts:
                 if hostScope == .personal {
                     personalHostsManagementDetail
@@ -3073,7 +3092,8 @@ struct ContentView: View {
             onOpen: openConnectionCenterSource,
             onReconnect: model.reconnectConnectionCenterSource,
             onDisconnect: model.disconnectConnectionCenterSource,
-            onRefresh: model.refreshConnectionCenterRuntimeState
+            onRefresh: model.refreshConnectionCenterRuntimeState,
+            openWorksets: { setMainArea(.worksets) }
         )
     }
 
@@ -4690,7 +4710,40 @@ struct ContentView: View {
             )
             temporaryPassword = request.password.isEmpty ? nil : request.password
         }
+        openSSHTab(connection, temporaryPassword: temporaryPassword)
+    }
 
+    private func openWorksetEntry(_ entry: WorksetEntry) {
+        // Resolve at click time. The regular editor falls back to the first profile
+        // if its selection goes away, which would be unsafe for a stale workset.
+        guard let profile = entry.resolve(in: model.profiles) else {
+            model.errorMessage = UpdateLocalization.text(
+                ru: "Профиль недоступен. Измените рабочий набор.",
+                en: "Profile unavailable. Edit the workset."
+            )
+            return
+        }
+        switch entry.kind {
+        case .rdp:
+            if model.isSessionRunning(profileID: profile.id) {
+                model.activateRDP(profileID: profile.id)
+                return
+            }
+            // Assigning selectedProfileID clears credentials, even when the ID is unchanged.
+            if model.selectedProfileID != profile.id { model.selectProfile(profile.id) }
+            personalHostDetailVisible = true
+            openPersonalHosts()
+            guard model.selectedProfileID == profile.id, !model.isSessionRunning(profileID: profile.id) else { return }
+            model.connect()
+        case .ssh:
+            openSSHTab(.savedProfile(profile.id), temporaryPassword: nil)
+        case .sftp:
+            model.sftpWorkspace.requestOpen(connection: .savedProfile(profile.id), path: nil)
+            setMainArea(.sftp)
+        }
+    }
+
+    private func openSSHTab(_ connection: TerminalTabConnection, temporaryPassword: String?) {
         let workspace = model.globalTerminalWorkspace()
         guard let tab = workspace.addTab(
             connection: connection,
@@ -4833,9 +4886,7 @@ struct ContentView: View {
                 setMainArea(.ssh)
             }
         case let .sftp(.pane(paneID)):
-            if let tab = model.sftpWorkspace.tab(containing: paneID) {
-                model.sftpWorkspace.selectedTabID = tab.id
-            }
+            model.sftpWorkspace.revealPane(id: paneID)
             setMainArea(.sftp)
         case let .profileTunnel(profileID, _):
             model.selectProfile(profileID)
@@ -4990,8 +5041,11 @@ struct ContentView: View {
                                 value: $model.gatewayPassword,
                                 kind: .gateway,
                                 hasSavedValue: model.selectedProfileHasSavedGatewayPassword,
-                                placeholder: "Отдельный пароль RD Gateway",
-                                savedText: "Пароль RD Gateway сохранён отдельно в Keychain",
+                                placeholder: UpdateLocalization.text(ru: "Отдельный пароль RD Gateway", en: "Separate RD Gateway password"),
+                                savedText: UpdateLocalization.text(
+                                    ru: "Пароль RD Gateway сохранён отдельно в Keychain",
+                                    en: "RD Gateway password saved separately in Keychain"
+                                ),
                                 onSave: model.saveGatewayPassword,
                                 onDelete: model.deleteSavedGatewayPassword
                             )
@@ -5075,8 +5129,8 @@ struct ContentView: View {
                     value: $model.password,
                     kind: .rdp,
                     hasSavedValue: model.selectedProfileHasSavedPassword,
-                    placeholder: "Введите пароль RDP",
-                    savedText: "RDP-пароль сохранён в Keychain",
+                    placeholder: UpdateLocalization.text(ru: "Введите пароль RDP", en: "Enter RDP password"),
+                    savedText: UpdateLocalization.text(ru: "RDP-пароль сохранён в Keychain", en: "RDP password saved in Keychain"),
                     onSave: model.savePassword,
                     onDelete: model.deleteSavedPassword
                 )
@@ -5659,17 +5713,20 @@ struct ContentView: View {
                     draftValue: value,
                     hasSavedValue: hasSavedValue,
                     placeholder: placeholder,
-                    savedPlaceholder: "Пустое поле использует сохранённый пароль",
+                    savedPlaceholder: UpdateLocalization.text(
+                        ru: "Пустое поле использует сохранённый пароль",
+                        en: "Leave blank to use the saved password"
+                    ),
                     identity: "\(profile.id.uuidString):\(kind.rawValue)",
                     reveal: { await model.revealSelectedCredential(kind: kind) }
                 )
-                Button("Сохранить", action: onSave)
+                Button(UpdateLocalization.text(ru: "Сохранить", en: "Save"), action: onSave)
                     .disabled(value.wrappedValue.isEmpty)
-                Button("Удалить", role: .destructive, action: onDelete)
+                Button(UpdateLocalization.text(ru: "Удалить", en: "Delete"), role: .destructive, action: onDelete)
                     .disabled(!hasSavedValue)
             }
             Label(
-                hasSavedValue ? savedText : "Сохранённый пароль отсутствует",
+                hasSavedValue ? savedText : UpdateLocalization.text(ru: "Сохранённый пароль отсутствует", en: "No saved password"),
                 systemImage: hasSavedValue ? "checkmark.circle.fill" : "circle"
             )
             .font(.caption)
@@ -6219,65 +6276,48 @@ struct ContentView: View {
         }
     }
 
+    private var connectionStatus: HostConnectionStatus {
+        if let phase = model.sessions[profile.id]?.phase {
+            return .rdp(phase, detail: model.statusMessage)
+        }
+        let terminal = model.isSelectedSSHTerminalRunning
+        let tunnel = model.selectedProfileHasActiveTunnels
+        let title: String
+        if terminal {
+            title = UpdateLocalization.text(
+                ru: "\(profile.connectionType.title)-терминал активен",
+                en: "\(profile.connectionType.title) Terminal Active"
+            )
+        } else if profile.connectionType == .ssh {
+            title = tunnel
+                ? UpdateLocalization.text(ru: "SSH-туннель активен", en: "SSH Tunnel Active")
+                : UpdateLocalization.text(ru: "Готово к SSH", en: "Ready for SSH")
+        } else {
+            title = UpdateLocalization.text(ru: "Готово к подключению", en: "Ready to Connect")
+        }
+        return HostConnectionStatus(
+            symbol: terminal ? "terminal.fill" : tunnel ? "arrow.left.arrow.right" : "info.circle.fill",
+            color: terminal ? .green : tunnel ? .orange : .blue,
+            title: title,
+            detail: model.statusMessage
+        )
+    }
+
     private var connectionBar: some View {
         HStack(spacing: 13) {
-            ZStack {
-                Circle()
-                    .fill(
-                        model.isSelectedSessionRunning || model.isSelectedSSHTerminalRunning
-                            ? Color.green.opacity(0.14)
-                            : model.selectedProfileHasActiveTunnels
-                                ? Color.orange.opacity(0.14)
-                                : Color.blue.opacity(0.12)
-                    )
-                Image(
-                    systemName: model.isSelectedSessionRunning
-                        ? "bolt.fill"
-                        : model.isSelectedSSHTerminalRunning
-                            ? "terminal.fill"
-                        : model.selectedProfileHasActiveTunnels
-                            ? "arrow.left.arrow.right"
-                            : "info.circle.fill"
-                )
-                .foregroundStyle(
-                    model.isSelectedSessionRunning || model.isSelectedSSHTerminalRunning
-                        ? Color.green
-                        : model.selectedProfileHasActiveTunnels ? Color.orange : Color.blue
-                )
-            }
-            .frame(width: 34, height: 34)
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(
-                    model.isSelectedSessionRunning
-                        ? UpdateLocalization.text(ru: "Сессия активна", en: "Session Active")
-                        : model.isSelectedSSHTerminalRunning
-                            ? UpdateLocalization.text(
-                                ru: "\(profile.connectionType.title)-терминал активен",
-                                en: "\(profile.connectionType.title) Terminal Active"
-                            )
-                        : profile.connectionType == .ssh
-                            ? model.selectedProfileHasActiveTunnels
-                                ? UpdateLocalization.text(ru: "SSH-туннель активен", en: "SSH Tunnel Active")
-                                : UpdateLocalization.text(ru: "Готово к SSH", en: "Ready for SSH")
-                            : UpdateLocalization.text(ru: "Готово к подключению", en: "Ready to Connect")
-                )
-                    .font(.caption.bold())
-                    .foregroundStyle(.secondary)
-                Text(model.statusMessage)
-                    .lineLimit(1)
-            }
+            connectionStatus
             if model.sessionLogURL != nil {
-                Button("Журнал", systemImage: "doc.text.magnifyingglass") {
+                Button(UpdateLocalization.text(ru: "Показать журнал в Finder", en: "Show Log in Finder"), systemImage: "doc.text.magnifyingglass") {
                     model.revealSessionLog()
                 }
                     .buttonStyle(.link)
             }
-            if model.runningSessionCount > 1 {
+            let connectedCount = RDPSessionSummary.connectedCount(in: model.sessions.values)
+            if connectedCount > 1 {
                 Text(
                     UpdateLocalization.text(
-                        ru: "\(model.runningSessionCount) активных",
-                        en: "\(model.runningSessionCount) active"
+                        ru: "\(connectedCount) активных",
+                        en: "\(connectedCount) active"
                     )
                 )
                     .font(.caption.bold())
@@ -6326,6 +6366,46 @@ struct ContentView: View {
                 .fill(Color.primary.opacity(0.07))
                 .frame(height: 1)
         }
+    }
+}
+
+struct HostConnectionStatus: View {
+    let symbol: String
+    let color: Color
+    let title: String
+    let detail: String
+
+    static func rdp(
+        _ phase: RDPSessionPhase,
+        detail: String,
+        english: Bool = UpdateLocalization.usesEnglish
+    ) -> Self {
+        switch phase {
+        case .starting:
+            Self(symbol: "hourglass", color: .blue, title: phase.localizedTitle(english: english), detail: detail)
+        case .connected:
+            Self(symbol: "bolt.fill", color: .green, title: english ? "Session Active" : "Сессия активна", detail: detail)
+        case .disconnecting:
+            Self(symbol: "stop.circle", color: .orange, title: phase.localizedTitle(english: english), detail: detail)
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 13) {
+            Image(systemName: symbol)
+                .foregroundStyle(color)
+                .frame(width: 34, height: 34)
+                .background(color.opacity(color == .blue ? 0.12 : 0.14), in: Circle())
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.caption.bold())
+                    .foregroundStyle(.secondary)
+                Text(detail)
+                    .lineLimit(1)
+            }
+        }
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -6620,7 +6700,7 @@ private struct ProfileRow: View {
                     }
                 }
                 Text(
-                    session?.phase.rawValue
+                    session?.phase.localizedTitle()
                         ?? (hasActiveSSH
                             ? UpdateLocalization.text(ru: "SSH-сессия активна", en: "SSH session active")
                             : activeTunnelCount > 0

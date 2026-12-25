@@ -31,6 +31,7 @@ final class SelectiveRemoteApplicationDelegate: NSObject, NSApplicationDelegate 
     private var helpWindow: NSWindow?
     private var aboutWindow: NSWindow?
     private var feedbackWindow: NSWindow?
+    private var feedbackKind: SelectiveRemoteFeedbackKind?
     private var feedbackPresentationID: UUID?
     private let feedbackIdeaDraft = SelectiveRemoteFeedbackIdeaDraft()
 
@@ -90,11 +91,12 @@ final class SelectiveRemoteApplicationDelegate: NSObject, NSApplicationDelegate 
     }
 
     func showFeedbackWindow(_ kind: SelectiveRemoteFeedbackKind) {
+        feedbackKind = kind
         let presentationID = UUID()
         feedbackPresentationID = presentationID
         let controller = NSHostingController(
             rootView: AppAuxiliaryWindowRoot(store: .shared) {
-                SelectiveRemoteFeedbackView(kind: kind, ideaDraft: feedbackIdeaDraft) { [weak self] in
+                SelectiveRemoteFeedbackView(kind: kind, ideaDraft: feedbackIdeaDraft, report: .init()) { [weak self] in
                     guard let self, feedbackPresentationID == presentationID else { return }
                     feedbackWindow?.close()
                 }
@@ -127,6 +129,7 @@ final class SelectiveRemoteApplicationDelegate: NSObject, NSApplicationDelegate 
     }
 
     func refreshAuxiliaryTitles() {
+        if let feedbackKind { feedbackWindow?.title = feedbackKind.title }
         helpWindow?.title = UpdateLocalization.text(
             ru: "Справка Selective Remote", en: "Selective Remote Help"
         )
@@ -492,7 +495,8 @@ struct SelectiveRemoteApp: App {
                 AppSettingsView(
                     model: model,
                     appearance: appAppearance,
-                    appLock: appLock
+                    appLock: appLock,
+                    showFeedback: appDelegate.showFeedbackWindow
                 )
                 .toggleStyle(SelectiveRemoteCheckboxToggleStyle())
                 .background(
@@ -522,10 +526,11 @@ struct SelectiveRemoteApp: App {
                 Divider()
                 Text(UpdateLocalization.key("menu.favorites"))
                 ForEach(model.favoriteRDPProfiles) { profile in
+                    let title = model.sessions[profile.id].map {
+                        "\(profile.friendlyName) · \($0.phase.localizedTitle())"
+                    } ?? "\(UpdateLocalization.key("menu.connect")) \(profile.friendlyName)"
                     Button(
-                        model.isSessionRunning(profileID: profile.id)
-                            ? "\(profile.friendlyName) · \(UpdateLocalization.key("menu.connected"))"
-                            : "\(UpdateLocalization.key("menu.connect")) \(profile.friendlyName)",
+                        title,
                         systemImage: profile.isFavorite ? "star.fill" : "star"
                     ) {
                         if model.isSessionRunning(profileID: profile.id) {
@@ -540,7 +545,8 @@ struct SelectiveRemoteApp: App {
             if model.runningSessions.isEmpty {
                 Text(UpdateLocalization.key("menu.no_rdp_running"))
             } else {
-                Text("\(UpdateLocalization.key("menu.active_sessions")): \(model.runningSessionCount)")
+                let activeCount = RDPSessionSummary.connectedCount(in: model.sessions.values)
+                Text("\(UpdateLocalization.key("menu.active_sessions")): \(activeCount)")
                 Button(UpdateLocalization.key("menu.open_control_panel"), systemImage: "switch.2") {
                     model.showRDPControlPanel()
                 }

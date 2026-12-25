@@ -108,6 +108,46 @@ enum QuickConnectParser {
     }
 }
 
+struct QuickConnectWorksetSearch {
+    let matches: [Workset]
+    let directTarget: QuickConnectTarget?
+    private let previewFirstMatch: Bool
+
+    init(query: String, worksets: [Workset]) {
+        let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else {
+            matches = Array(worksets.prefix(5))
+            directTarget = nil
+            previewFirstMatch = false
+            return
+        }
+
+        var found = worksets.filter { $0.name.localizedCaseInsensitiveContains(text) }
+        if let exact = found.firstIndex(where: { $0.name.localizedCaseInsensitiveCompare(text) == .orderedSame }) {
+            let match = found.remove(at: exact)
+            found.insert(match, at: 0)
+        }
+        matches = found
+        // Only a bare hostname is ambiguous with a title. Keep explicit SSH syntax
+        // visible and require an arrow or click to choose a matching workset.
+        let target = QuickConnectParser.parse(text)
+        directTarget = !found.isEmpty && target?.host == text ? nil : target
+        previewFirstMatch = directTarget == nil
+    }
+
+    func highlightedID(_ selected: UUID?) -> UUID? {
+        guard let selected else { return previewFirstMatch ? matches.first?.id : nil }
+        return matches.contains(where: { $0.id == selected }) ? selected : nil
+    }
+
+    func moving(from selected: UUID?, by step: Int) -> UUID? {
+        guard let id = highlightedID(selected), let index = matches.firstIndex(where: { $0.id == id }) else {
+            return step > 0 ? matches.first?.id : matches.last?.id
+        }
+        return matches[min(matches.count - 1, max(0, index + step))].id
+    }
+}
+
 struct QuickConnectRecentTarget: Codable, Equatable, Identifiable, Sendable {
     var target: QuickConnectTarget
     var lastUsedAt: Date

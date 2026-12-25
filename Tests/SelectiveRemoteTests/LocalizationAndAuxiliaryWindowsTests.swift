@@ -209,11 +209,35 @@ func cloudMetadataLocalization() {
 @MainActor
 func hostStatusRuntimeLocalizationContract() throws {
     let source = try repositorySource("Sources/SelectiveRemote/ContentView.swift")
-    #expect(source.contains(#"ru: "Сессия активна", en: "Session Active""#))
+    #expect(source.contains("model.sessions[profile.id]?.phase"))
+    #expect(source.contains(".rdp(phase, detail: model.statusMessage)"))
     #expect(source.contains(#"ru: "Подключено", en: "Connected""#))
     #expect(source.contains(#"ru: "Туннель активен", en: "Tunnel Active""#))
     #expect(source.contains(#"ru: "Скорость (бод)", en: "Baud rate""#))
     #expect(source.contains(#"ru: "Достигнут лимит вкладок Terminal Workspace""#))
+}
+
+@Test("Personal Hosts localizes RDP phase, password hints and the Finder log action")
+@MainActor
+func rdpHostLabelsFollowRuntimeLanguage() throws {
+    for (phase, ru, en) in [
+        (RDPSessionPhase.starting, "Запускается", "Starting"),
+        (.connected, "Подключено", "Connected"),
+        (.disconnecting, "Отключается", "Disconnecting")
+    ] {
+        #expect(phase.localizedTitle(english: false) == ru)
+        #expect(phase.localizedTitle(english: true) == en)
+    }
+
+    let source = try repositorySource("Sources/SelectiveRemote/ContentView.swift")
+    #expect(source.contains("session?.phase.localizedTitle()"))
+    #expect(source.contains(#"placeholder: UpdateLocalization.text(ru: "Введите пароль RDP", en: "Enter RDP password")"#))
+    #expect(source.contains(#"en: "RDP password saved in Keychain""#))
+    #expect(source.contains(#"en: "Leave blank to use the saved password""#))
+    #expect(source.contains(#"en: "Separate RD Gateway password""#))
+    #expect(source.contains(#"en: "RD Gateway password saved separately in Keychain""#))
+    #expect(source.contains(#"hasSavedValue ? savedText : UpdateLocalization.text(ru: "Сохранённый пароль отсутствует", en: "No saved password")"#))
+    #expect(source.contains(#"Button(UpdateLocalization.text(ru: "Показать журнал в Finder", en: "Show Log in Finder"), systemImage: "doc.text.magnifyingglass")"#))
 }
 
 @Test("RU secondary settings and serial controls do not retain English-only captions")
@@ -654,4 +678,48 @@ func auditedWorkspaceStringsHaveEnglishFallbacks() throws {
             #expect(keys.contains(literal), "Missing English localization for \(path): \(literal)")
         }
     }
+}
+
+@Test("Launching the RDP helper must not promote a profile before desktop readiness")
+func rdpRecencyWaitsForDesktop() throws {
+    let source = try repositorySource("Sources/SelectiveRemote/AppModel.swift")
+    let launch = try #require(source.range(of: "private func connectRDPProfile("))
+    let monitor = try #require(source.range(of: "private func checkSessionStartup("))
+    let ready = try #require(source.range(of: "private func markSessionReady("))
+    let finish = try #require(source.range(of: "private func finishSession(profileID:"))
+    let writesOnLaunch = source[launch.upperBound..<monitor.lowerBound].contains(".lastConnectedAt =")
+    let writesOnReady = source[ready.upperBound..<finish.lowerBound].contains(".lastConnectedAt =")
+    #expect(!writesOnLaunch)
+    #expect(writesOnReady)
+}
+
+@Test("A delayed disconnect cannot mask an exited helper's failure or restart it")
+func rdpDisconnectAfterExit() throws {
+    let source = try repositorySource("Sources/SelectiveRemote/AppModel.swift")
+    let request = try #require(source.range(of: "private func requestDisconnect("))
+    let body = source[request.upperBound...]
+    let exited = try #require(body.range(of: "guard process.isRunning else"))
+    let requested = try #require(body.range(of: "runtime.disconnectRequested = true"))
+    #expect(exited.lowerBound < requested.lowerBound)
+    let retry = try #require(body.range(of: "if !endedNormally,"))
+    let classify = try #require(body.range(of: "SmartReconnectClassifier.shouldRetryRDP"))
+    let suppressesRestart = body[retry.upperBound..<classify.lowerBound].contains("runtime.phase != .disconnecting")
+    #expect(suppressesRestart)
+    let ui = try repositorySource("Sources/SelectiveRemote/ContentView.swift")
+    let activeCountIncludesPending = ui.contains("if model.runningSessionCount > 1")
+    #expect(!activeCountIncludesPending)
+}
+
+@Test("The menu bar shows each RDP phase and counts only ready desktops")
+func rdpMenuWaitsForDesktop() throws {
+    let source = try repositorySource("Sources/SelectiveRemote/SelectiveRemoteApp.swift")
+    let start = try #require(source.range(of: "MenuBarExtra {"))
+    let end = try #require(source[start.upperBound...].range(of: ".menuBarExtraStyle("))
+    let menu = source[start.upperBound..<end.lowerBound]
+    let showsPhase = menu.contains("model.sessions[profile.id]") && menu.contains(".phase.localizedTitle()")
+    let countsReady = menu.contains("RDPSessionSummary.connectedCount(in: model.sessions.values)")
+    let preventsDuplicateLaunch = menu.contains("if model.isSessionRunning(profileID: profile.id)")
+    #expect(showsPhase)
+    #expect(countsReady)
+    #expect(preventsDuplicateLaunch)
 }

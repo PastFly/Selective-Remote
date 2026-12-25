@@ -165,6 +165,11 @@ final class SFTPFileRepresentationCompletion: @unchecked Sendable {
     }
 }
 
+private func sftpCopyMarker(_ index: Int) -> String {
+    let suffix = UpdateLocalization.text(ru: " копия", en: " copy")
+    return index == 1 ? suffix : "\(suffix) \(index)"
+}
+
 @MainActor
 final class SFTPLocalBrowserModel: ObservableObject {
     @Published private(set) var entries: [SFTPLocalEntry] = []
@@ -223,7 +228,7 @@ final class SFTPLocalBrowserModel: ObservableObject {
         return result
     }
 
-    func reload() {
+    func reload(preservingSelection: Bool = false) {
         let directory = currentDirectory
         let token = UUID()
         reloadID = token
@@ -239,7 +244,7 @@ final class SFTPLocalBrowserModel: ObservableObject {
                 guard reloadID == token, currentDirectory == directory else { return }
                 rawEntries = values
                 applySort()
-                selectedEntryIDs.removeAll()
+                if !preservingSelection { selectedEntryIDs.removeAll() }
                 isReloading = false
                 updateBusy()
                 statusMessage = UpdateLocalization.text(ru: "Объектов: \(values.count)", en: "Items: \(values.count)")
@@ -520,13 +525,17 @@ final class SFTPLocalBrowserModel: ObservableObject {
         directory: URL,
         preferredName: String,
         isDirectory: Bool,
-        fileManager: FileManager = .default
+        fileManager: FileManager = .default,
+        pending: SFTPLocalReservations? = nil
     ) -> URL {
+        func occupied(_ url: URL) -> Bool {
+            pending?.contains(url) == true || fileManager.fileExists(atPath: url.path)
+        }
         let original = directory.appendingPathComponent(
             preferredName,
             isDirectory: isDirectory
         )
-        guard fileManager.fileExists(atPath: original.path) else { return original }
+        guard occupied(original) else { return original }
 
         let source = URL(fileURLWithPath: preferredName)
         let extensionText = isDirectory ? "" : source.pathExtension
@@ -534,7 +543,7 @@ final class SFTPLocalBrowserModel: ObservableObject {
             ? preferredName
             : source.deletingPathExtension().lastPathComponent
         for index in 1...9_999 {
-            let marker = index == 1 ? " копия" : " копия \(index)"
+            let marker = sftpCopyMarker(index)
             let name = extensionText.isEmpty
                 ? base + marker
                 : base + marker + "." + extensionText
@@ -542,7 +551,7 @@ final class SFTPLocalBrowserModel: ObservableObject {
                 name,
                 isDirectory: isDirectory
             )
-            if !fileManager.fileExists(atPath: candidate.path) {
+            if !occupied(candidate) {
                 return candidate
             }
         }
@@ -692,6 +701,7 @@ final class SFTPBrowserModel: ObservableObject {
 
     private struct UploadRequest: Sendable {
         let localURL: URL
+        let remoteName: String
         let remotePath: String
         let isDirectory: Bool
     }
@@ -702,9 +712,22 @@ final class SFTPBrowserModel: ObservableObject {
     private var forwardStack: [String] = []
     private var isSilentRefreshRunning = false
     private let transfers: SFTPTransferQueue
+    private var unlistedWrites: [UUID: SFTPTransferRequest.RemoteTarget] = [:]
+    private var writeObserver: AnyCancellable?
 
     init(transfers: SFTPTransferQueue) {
         self.transfers = transfers
+        writeObserver = transfers.completedRemoteWrites.sink { [weak self] write in
+            self?.unlistedWrites[write.id] = write.target
+        }
+    }
+
+    // Only a successful listing started after a write can supersede that reservation.
+    func unlistedNames(for profileID: UUID, in directory: String) -> [UUID: String] {
+        let key = SFTPService.remoteDirectoryKey(directory)
+        return unlistedWrites.compactMapValues { target in
+            target.profileID == profileID && target.directory == key ? target.name : nil
+        }
     }
 
     var selectedEntries: [SFTPRemoteEntry] {
@@ -721,6 +744,7 @@ final class SFTPBrowserModel: ObservableObject {
 
     func reset() {
         operationID = UUID()
+        unlistedWrites.removeAll()
         rawEntries = []
         entries = []
         currentPath = "."
@@ -759,6 +783,7 @@ final class SFTPBrowserModel: ObservableObject {
             return
         }
         let previous = currentPath
+        let writes = unlistedNames(for: settings.profileID, in: target)
         let token = UUID()
         operationID = token
         isBusy = true
@@ -776,10 +801,7 @@ final class SFTPBrowserModel: ObservableObject {
                     backStack.append(previous)
                     forwardStack.removeAll()
                 }
-                rawEntries = values
-                applySort()
-                currentPath = target
-                selectedEntryIDs.removeAll()
+                applyListing(values, at: target, after: writes)
                 isBusy = false
                 statusMessage = UpdateLocalization.text(ru: "Объектов: \(values.count)", en: "Items: \(values.count)")
                 completion?(true)
@@ -800,6 +822,14 @@ final class SFTPBrowserModel: ObservableObject {
                 completion?(false)
             }
         }
+    }
+
+    func applyListing(_ values: [SFTPRemoteEntry], at path: String, after writes: [UUID: String] = [:]) {
+        for id in writes.keys { unlistedWrites.removeValue(forKey: id) }
+        rawEntries = values
+        applySort()
+        currentPath = path
+        selectedEntryIDs.removeAll()
     }
 
     private func enrichDirectorySizes(
@@ -857,15 +887,18 @@ final class SFTPBrowserModel: ObservableObject {
     func refreshSilently(settings: SSHConnectionSettings) {
         guard !isBusy, !isSilentRefreshRunning else { return }
         let directory = currentPath
+        let token = operationID
+        let writes = unlistedNames(for: settings.profileID, in: directory)
         isSilentRefreshRunning = true
         Task {
             let result = await Task.detached(priority: .utility) {
                 Result { try SFTPService.list(settings: settings, directory: directory) }
             }.value
             defer { isSilentRefreshRunning = false }
-            guard currentPath == directory else { return }
+            guard operationID == token, currentPath == directory else { return }
             switch result {
             case let .success(values):
+                for id in writes.keys { unlistedWrites.removeValue(forKey: id) }
                 let knownSizes: [String: Int64] = Dictionary(
                     uniqueKeysWithValues: rawEntries.compactMap { entry -> (String, Int64)? in
                         guard entry.isDirectory, let size = entry.size else { return nil }
@@ -991,6 +1024,17 @@ final class SFTPBrowserModel: ObservableObject {
         )
     }
 
+    private func reservedRemoteNames(for profileID: UUID, in directory: String) -> Set<String> {
+        guard transfers.conflictPolicy != .replace else { return [] }
+        var names = transfers.pendingRemoteNames(for: profileID, in: directory)
+        names.formUnion(unlistedNames(for: profileID, in: directory).values)
+        // A display filter must not hide existing destinations from conflict checks.
+        if SFTPService.remoteDirectoryKey(directory) == SFTPService.remoteDirectoryKey(currentPath) {
+            names.formUnion(rawEntries.lazy.map(\.name))
+        }
+        return names
+    }
+
     func upload(
         localURLs: [URL],
         to remoteDirectory: String? = nil,
@@ -998,24 +1042,16 @@ final class SFTPBrowserModel: ObservableObject {
         sizeHints: [String: Int64] = [:]
     ) {
         let targetDirectory = remoteDirectory ?? currentPath
-        var reservedNames = transfers.conflictPolicy == .rename && targetDirectory == currentPath
-            ? Set(entries.map(\.name))
-            : []
+        var reservedNames = reservedRemoteNames(for: settings.profileID, in: targetDirectory)
         let requests = localURLs.compactMap { url -> UploadRequest? in
             let values = try? url.resourceValues(forKeys: [.isDirectoryKey])
             let isDirectory = values?.isDirectory ?? url.hasDirectoryPath
-            let exists = targetDirectory == currentPath
-                && entries.contains(where: { $0.name == url.lastPathComponent })
-            if exists && transfers.conflictPolicy == .skip { return nil }
-            let name = transfers.conflictPolicy == .rename
-                ? Self.availableRemoteName(
-                    preferredName: url.lastPathComponent,
-                    isDirectory: isDirectory,
-                    reservedNames: &reservedNames
-                )
-                : url.lastPathComponent
+            guard let name = remoteDestinationName(
+                url.lastPathComponent, isDirectory: isDirectory, reserved: &reservedNames
+            ) else { return nil }
             return UploadRequest(
                 localURL: url,
+                remoteName: name,
                 remotePath: SFTPService.joinedRemotePath(targetDirectory, name),
                 isDirectory: isDirectory
             )
@@ -1042,6 +1078,7 @@ final class SFTPBrowserModel: ObservableObject {
             )
             transfers.enqueue(SFTPTransferRequest(
                 item: item,
+                remoteTarget: (settings.profileID, targetDirectory, request.remoteName),
                 operation: { resume, control in
                 let accessed = request.localURL.startAccessingSecurityScopedResource()
                 defer {
@@ -1086,25 +1123,13 @@ final class SFTPBrowserModel: ObservableObject {
     ) {
         guard !sourceEntries.isEmpty else { return }
         let targetDirectory = destinationDirectory ?? currentPath
-        var reservedNames = transfers.conflictPolicy == .rename && targetDirectory == currentPath
-            ? Set(entries.map(\.name))
-            : []
+        var reservedNames = reservedRemoteNames(for: destinationSettings.profileID, in: targetDirectory)
 
         var added = 0
         for entry in sourceEntries {
-            let destinationExists = targetDirectory == currentPath
-                && entries.contains { $0.name == entry.name }
-            if destinationExists && transfers.conflictPolicy == .skip {
-                continue
-            }
-
-            let destinationName = transfers.conflictPolicy == .rename
-                ? Self.availableRemoteName(
-                    preferredName: entry.name,
-                    isDirectory: entry.isDirectory,
-                    reservedNames: &reservedNames
-                )
-                : entry.name
+            guard let destinationName = remoteDestinationName(
+                entry.name, isDirectory: entry.isDirectory, reserved: &reservedNames
+            ) else { continue }
             enqueueRemoteBridge(
                 name: entry.name,
                 destinationName: destinationName,
@@ -1136,23 +1161,14 @@ final class SFTPBrowserModel: ObservableObject {
             return
         }
         let targetDirectory = destinationDirectory ?? currentPath
-        if targetDirectory == currentPath,
-           entries.contains(where: { $0.name == payload.name }),
-           transfers.conflictPolicy == .skip {
+        var reservedNames = reservedRemoteNames(for: destinationSettings.profileID, in: targetDirectory)
+        guard let destinationName = remoteDestinationName(
+            payload.name, isDirectory: payload.isDirectory, reserved: &reservedNames
+        ) else {
             statusMessage = UpdateLocalization.text(ru: "«\(payload.name)» пропущен: объект уже существует", en: "“\(payload.name)” skipped: item already exists")
             return
         }
 
-        var reservedNames = transfers.conflictPolicy == .rename && targetDirectory == currentPath
-            ? Set(entries.map(\.name))
-            : []
-        let destinationName = transfers.conflictPolicy == .rename
-            ? Self.availableRemoteName(
-                preferredName: payload.name,
-                isDirectory: payload.isDirectory,
-                reservedNames: &reservedNames
-            )
-            : payload.name
         enqueueRemoteBridge(
             name: payload.name,
             destinationName: destinationName,
@@ -1212,6 +1228,7 @@ final class SFTPBrowserModel: ObservableObject {
         transfers.enqueue(
             SFTPTransferRequest(
                 item: item,
+                remoteTarget: (destinationSettings.profileID, targetDirectory, destinationName),
                 operation: { _, control in
                     defer {
                         try? FileManager.default.removeItem(at: stagingDirectory)
@@ -1720,17 +1737,26 @@ final class SFTPBrowserModel: ObservableObject {
         isDirectory: Bool
     ) -> URL? {
         let exact = directory.appendingPathComponent(name, isDirectory: isDirectory)
-        guard FileManager.default.fileExists(atPath: exact.path) else { return exact }
+        let pending = transfers.pendingDownloads(in: directory)
         switch transfers.conflictPolicy {
         case .rename:
             return SFTPLocalBrowserModel.availableDestination(
                 directory: directory,
                 preferredName: name,
-                isDirectory: isDirectory
+                isDirectory: isDirectory,
+                pending: pending
             )
         case .replace:
             return exact
         case .skip:
+            if pending.contains(exact) {
+                statusMessage = UpdateLocalization.text(
+                    ru: "«\(name)» пропущен: загрузка по этому пути уже в очереди",
+                    en: "“\(name)” skipped: a download to this path is already queued"
+                )
+                return nil
+            }
+            guard FileManager.default.fileExists(atPath: exact.path) else { return exact }
             statusMessage = UpdateLocalization.text(ru: "«\(name)» пропущен: объект уже существует", en: "“\(name)” skipped: item already exists")
             return nil
         }
@@ -1813,15 +1839,15 @@ final class SFTPBrowserModel: ObservableObject {
         selectedEntryIDs.formIntersection(Set(entries.map(\.id)))
     }
 
-    private static func availableRemoteName(
-        preferredName: String,
+    private func remoteDestinationName(
+        _ preferredName: String,
         isDirectory: Bool,
-        reservedNames: inout Set<String>
-    ) -> String {
-        guard reservedNames.contains(preferredName) else {
-            reservedNames.insert(preferredName)
+        reserved reservedNames: inout Set<String>
+    ) -> String? {
+        if transfers.conflictPolicy == .replace || reservedNames.insert(preferredName).inserted {
             return preferredName
         }
+        guard transfers.conflictPolicy == .rename else { return nil }
 
         let source = URL(fileURLWithPath: preferredName)
         let extensionText = isDirectory ? "" : source.pathExtension
@@ -1829,7 +1855,7 @@ final class SFTPBrowserModel: ObservableObject {
             ? preferredName
             : source.deletingPathExtension().lastPathComponent
         for index in 1...9_999 {
-            let marker = index == 1 ? " копия" : " копия \(index)"
+            let marker = sftpCopyMarker(index)
             let candidate = extensionText.isEmpty
                 ? base + marker
                 : base + marker + "." + extensionText
@@ -1865,7 +1891,9 @@ final class SFTPBrowserSession: ObservableObject {
     let transfers: SFTPTransferQueue
     let remote: SFTPBrowserModel
     let local = SFTPLocalBrowserModel()
-    @Published var settings: SSHConnectionSettings?
+    @Published var settings: SSHConnectionSettings? {
+        didSet { transfers.remoteProfileID = settings?.profileID }
+    }
     @Published private(set) var connectionState = SFTPConnectionState.disconnected
     @Published private(set) var connectedAt: Date?
     @Published private(set) var lastErrorMessage: String?

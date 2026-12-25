@@ -240,6 +240,15 @@ enum RDPSessionPhase: String, Equatable {
     case starting = "Запускается"
     case connected = "Подключено"
     case disconnecting = "Отключается"
+
+    func localizedTitle(english: Bool = UpdateLocalization.usesEnglish) -> String {
+        guard english else { return rawValue }
+        return switch self {
+        case .starting: "Starting"
+        case .connected: "Connected"
+        case .disconnecting: "Disconnecting"
+        }
+    }
 }
 
 enum RDPSessionInterruption: Equatable {
@@ -266,6 +275,24 @@ struct RDPSessionSummary: Identifiable, Equatable {
     let selectedDisplayIDs: Set<String>
     var phase: RDPSessionPhase
     let logURL: URL
+
+    static func connectedCount(in sessions: some Collection<RDPSessionSummary>) -> Int {
+        sessions.lazy.filter { $0.phase == .connected }.count
+    }
+
+    // A profile may be edited or deleted while the RDP helper starts.
+    func connectedProfileIndex(
+        in profiles: [ConnectionProfile],
+        persistsProfileState: Bool,
+        gatewayUsername: String
+    ) -> Int? {
+        guard persistsProfileState, phase == .connected else { return nil }
+        return profiles.firstIndex {
+            $0.id == id && $0.connectionType == .rdp && $0.host == host
+                && $0.username == username && $0.gatewayHost == gatewayHost
+                && (gatewayHost.isEmpty || $0.gatewayUsername == gatewayUsername)
+        }
+    }
 }
 
 @MainActor
@@ -280,13 +307,14 @@ private final class ManagedRDPSession {
     let windowHeight: Int
     let selectedDisplayIDs: Set<String>
     let connection: RunningRDPSession
+    let persistsProfileState: Bool
+    let gatewayUsername: String
     let startedAt = Date()
     var phase = RDPSessionPhase.starting
     var disconnectRequested = false
     var interruptionReason: String?
     var displayInterruptionStatus: RDPDisplayStatus?
     var interruption = RDPSessionInterruption.userRequested
-    var desktopReadyDetected = false
     var startupWarningShown = false
     var privacyReadyAt: Date?
     var smartReconnectAttempt: Int?
@@ -294,6 +322,7 @@ private final class ManagedRDPSession {
     init(
         profile: ConnectionProfile,
         connection: RunningRDPSession,
+        persistsProfileState: Bool,
         smartReconnectAttempt: Int? = nil
     ) {
         profileID = profile.id
@@ -306,6 +335,8 @@ private final class ManagedRDPSession {
         windowHeight = profile.windowHeight
         selectedDisplayIDs = profile.selectedDisplayIDs
         self.connection = connection
+        self.persistsProfileState = persistsProfileState
+        gatewayUsername = profile.gatewayUsername
         self.smartReconnectAttempt = smartReconnectAttempt
     }
 
@@ -367,6 +398,15 @@ final class AppModel: NSObject, ObservableObject {
     @Published var proxyPassword = ""
     @Published var searchText = ""
     @Published var quickConnectPresented = false
+    let worksets = WorksetStore(defaults: NativeCloudWorkspace.current.defaults)
+    @Published var requestedWorksetID: UUID?
+
+    func showWorkset(_ id: UUID) {
+        guard worksets.items.contains(where: { $0.id == id }) else { return }
+        worksets.select(id)
+        requestedWorksetID = id
+    }
+
     @Published var profileSortMode: ProfileSortMode {
         didSet { workspaceDefaults.set(profileSortMode.rawValue, forKey: sortModeKey) }
     }
@@ -2159,11 +2199,7 @@ final class AppModel: NSObject, ObservableObject {
     func selectProfile(_ id: UUID) {
         selectedProfileID = id
         if let session = sessions[id] {
-            statusMessage = switch session.phase {
-            case .starting: UpdateLocalization.text(ru: "Запускается", en: "Starting")
-            case .connected: UpdateLocalization.text(ru: "Подключено", en: "Connected")
-            case .disconnecting: UpdateLocalization.text(ru: "Отключается", en: "Disconnecting")
-            }
+            statusMessage = session.phase.localizedTitle()
         } else if let profile = profiles.first(where: { $0.id == id }) {
             statusMessage = UpdateLocalization.text(ru: "\(profile.connectionType.title)-профиль выбран", en: "\(profile.connectionType.title) profile selected")
         }
@@ -5919,6 +5955,7 @@ final class AppModel: NSObject, ObservableObject {
             let runtime = ManagedRDPSession(
                 profile: runtimeProfile,
                 connection: connection,
+                persistsProfileState: persistsProfileState,
                 smartReconnectAttempt: smartReconnectAttempt
             )
             rdpActivityIDs[profileID] = connectionActivity.begin(
@@ -5936,10 +5973,6 @@ final class AppModel: NSObject, ObservableObject {
             if persistsProfileState, selectedProfileID == profileID {
                 password = ""
                 gatewayPassword = ""
-            }
-            if persistsProfileState,
-               let index = profiles.firstIndex(where: { $0.id == profileID }) {
-                profiles[index].lastConnectedAt = Date()
             }
             if let smartReconnectAttempt {
                 rdpReconnectTasks[profileID] = nil
@@ -6013,7 +6046,6 @@ final class AppModel: NSObject, ObservableObject {
         displayStatus: RDPDisplayStatus? = nil
     ) {
         guard let runtime = managedSessions[profileID] else { return }
-        runtime.disconnectRequested = true
         runtime.interruptionReason = interruptionReason
         runtime.displayInterruptionStatus = displayStatus
         runtime.interruption = interruption
@@ -6035,6 +6067,8 @@ final class AppModel: NSObject, ObservableObject {
             finishSession(profileID: profileID, status: process.terminationStatus)
             return
         }
+        // A click after process exit must not turn a failure into an intentional disconnect.
+        runtime.disconnectRequested = true
         let reason = interruptionReason ?? UpdateLocalization.text(ru: "Отключение запрошено пользователем", en: "Disconnect requested by the user")
         if let marker = "\n[SelectiveRemote Host] SIGTERM: \(reason)\n".data(using: .utf8) {
             try? runtime.connection.logHandle.write(contentsOf: marker)
@@ -6316,7 +6350,7 @@ final class AppModel: NSObject, ObservableObject {
     }
 
     private func checkSessionStartup(_ runtime: ManagedRDPSession) {
-        guard !runtime.desktopReadyDetected else { return }
+        guard runtime.phase == .starting else { return }
         let attributes = try? FileManager.default.attributesOfItem(
             atPath: runtime.connection.logURL.path
         )
@@ -6371,13 +6405,20 @@ final class AppModel: NSObject, ObservableObject {
         _ runtime: ManagedRDPSession,
         detectedFromWindow: Bool
     ) {
-        runtime.desktopReadyDetected = true
         runtime.phase = .connected
         if runtime.smartReconnectAttempt != nil {
             cancelRDPSmartReconnect(runtime.profileID)
             runtime.smartReconnectAttempt = nil
         }
-        sessions[runtime.profileID] = runtime.summary
+        let summary = runtime.summary
+        sessions[runtime.profileID] = summary
+        if let index = summary.connectedProfileIndex(
+            in: profiles,
+            persistsProfileState: runtime.persistsProfileState,
+            gatewayUsername: runtime.gatewayUsername
+        ) {
+            profiles[index].lastConnectedAt = Date()
+        }
 
         if detectedFromWindow,
            let marker = (
@@ -6481,6 +6522,7 @@ final class AppModel: NSObject, ObservableObject {
         }
 
         if !endedNormally,
+           runtime.phase != .disconnecting,
            let profile = profiles.first(where: { $0.id == profileID }),
            profile.autoReconnect,
            passwordStoredProfileIDs.contains(profileID.uuidString),

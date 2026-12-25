@@ -246,6 +246,32 @@ struct UpdatePublisherVerificationTests {
         #expect(confirmed.lowerBound < remove.lowerBound)
     }
 
+    @Test("A failed Community relaunch can reveal the verified installed app in Finder")
+    func communityLaunchFailureRevealsVerifiedInstalledCopy() throws {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let controller = try String(
+            contentsOf: root.appending(path: "Native/CommunityUpdateHandoff.swift"),
+            encoding: .utf8
+        )
+        #expect(controller.contains("if failed, !self.update.started() { self.showLaunchNotice(failed: true) }"))
+        #expect(controller.contains("showLaunchNotice(failed: false)"))
+        #expect(controller.contains("LaunchNotice.resolve(failed: failed, verified: update.canLaunch())"))
+        #expect(controller.contains("canRevealInstalledApp: notice.canReveal"))
+        #expect(controller.contains("action = #selector(revealInstalledApp)"))
+
+        let start = try #require(controller.range(of: "@objc private func revealInstalledApp()"))
+        let end = try #require(controller.range(of: "\n    }", range: start.upperBound..<controller.endIndex))
+        let reveal = controller[start.lowerBound..<end.upperBound]
+        let verification = try #require(reveal.range(of: "guard update.canLaunch()"))
+        let selection = try #require(reveal.range(of: "activateFileViewerSelecting([update.destination])"))
+        #expect(verification.lowerBound < selection.lowerBound)
+        #expect(reveal.contains("!diskRestored"))
+        #expect(!reveal.contains("update.previous"))
+    }
+
     @Test("Mounted update verifies both the installed trust root and candidate before install")
     func installedAndCandidatePublisherVerificationIsPresent() throws {
         let root = URL(fileURLWithPath: #filePath)

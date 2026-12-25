@@ -4,11 +4,11 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-VERSION="0.32.17"
+VERSION="0.32.19"
 # CFBundleVersion is an internal monotonically increasing identifier required
 # by macOS and the update comparator. It is deliberately not shown as part of
 # the public application version.
-BUILD_NUMBER="213"
+BUILD_NUMBER="243"
 TEST_DMG="${SELECTIVEREMOTE_TEST_DMG:-0}"
 if [[ "$TEST_DMG" != "0" ]]; then
     if [[ "$TEST_DMG" != "1" || "${SELECTIVEREMOTE_RELEASE_MODE:-}" != "community" ]]; then
@@ -817,6 +817,7 @@ chmod +x "$SESSION_BIN"
 /usr/libexec/PlistBuddy -c "Add :CFBundleVersion string $BUILD_NUMBER" "$SESSION_APP/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Add :LSMinimumSystemVersion string 14.0" "$SESSION_APP/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Add :NSHighResolutionCapable bool true" "$SESSION_APP/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Add :NSLocalNetworkUsageDescription string Selective Remote использует локальную сеть для подключения к выбранным вами компьютерам по RDP, SSH и SFTP." "$SESSION_APP/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Add :NSMicrophoneUsageDescription string Selective Remote передаёт звук с микрофона на удалённый компьютер только в профилях с включённым микрофоном." "$SESSION_APP/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Add :NSCameraUsageDescription string Selective Remote передаёт изображение с выбранной камеры на удалённый компьютер только в профилях с включённой камерой." "$SESSION_APP/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Add :NSCameraUseContinuityCameraDeviceType bool true" "$SESSION_APP/Contents/Info.plist"
@@ -839,6 +840,7 @@ if [[ "$RELEASE_VERSION" != "$VERSION" ]]; then
 fi
 /usr/libexec/PlistBuddy -c "Add :LSMinimumSystemVersion string 14.0" "$APP/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Add :NSHighResolutionCapable bool true" "$APP/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Add :NSLocalNetworkUsageDescription string Selective Remote использует локальную сеть для подключения к выбранным вами компьютерам по RDP, SSH и SFTP." "$APP/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Add :NSMicrophoneUsageDescription string Selective Remote передаёт звук с микрофона на удалённый компьютер только после запуска профиля с включённым микрофоном." "$APP/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Add :NSCameraUsageDescription string Selective Remote показывает доступные камеры для выбора в профиле; захват выполняет только «Selective Remote Session» после подключения." "$APP/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Add :NSCameraUseContinuityCameraDeviceType bool true" "$APP/Contents/Info.plist"
@@ -892,6 +894,14 @@ verify_capture_privacy_metadata() {
     local plist="$bundle/Contents/Info.plist"
 
     /usr/bin/plutil -lint "$plist" >/dev/null
+    require_nonempty_plist_string "$plist" "NSLocalNetworkUsageDescription" "$bundle_name"
+    local language
+    for language in en ru; do
+        require_nonempty_plist_string \
+            "$bundle/Contents/Resources/$language.lproj/InfoPlist.strings" \
+            "NSLocalNetworkUsageDescription" \
+            "$bundle_name ($language)"
+    done
     require_nonempty_plist_string \
         "$plist" \
         "NSMicrophoneUsageDescription" \

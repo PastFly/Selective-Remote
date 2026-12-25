@@ -46,6 +46,10 @@ enum SFTPTransferPhase: String, Sendable {
     var isTerminal: Bool {
         self == .completed || self == .failed || self == .cancelled
     }
+
+    var isInFlight: Bool {
+        self == .running || self == .paused
+    }
 }
 
 enum SFTPTransferPollPolicy {
@@ -241,8 +245,35 @@ private final class SFTPTransferOperationState: @unchecked Sendable {
     }
 }
 
+// Use the destination volume's rules, even when a queued file does not exist yet.
+struct SFTPLocalReservations {
+    private let caseSensitive: Bool
+    private let paths: Set<String>
+
+    init(directory: URL, paths: [String]) {
+        let volume = try? directory.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey])
+        let sensitive = volume?.volumeSupportsCaseSensitiveNames == true
+        caseSensitive = sensitive
+        self.paths = Set(paths.map {
+            Self.key(URL(fileURLWithPath: $0, isDirectory: false), caseSensitive: sensitive)
+        })
+    }
+
+    func contains(_ url: URL) -> Bool {
+        paths.contains(Self.key(url, caseSensitive: caseSensitive))
+    }
+
+    private static func key(_ url: URL, caseSensitive: Bool) -> String {
+        let path = url.standardizedFileURL.path
+        return caseSensitive ? path : path.folding(options: .caseInsensitive, locale: nil)
+    }
+}
+
 struct SFTPTransferRequest: @unchecked Sendable {
+    typealias RemoteTarget = (profileID: UUID, directory: String, name: String)
+
     let item: SFTPTransferItem
+    var remoteTarget: RemoteTarget? = nil
     let operation: @Sendable (_ resume: Bool, _ control: SFTPProcessControl) throws -> Void
     let progressProbe: @Sendable () -> Int64?
     let completion: @MainActor @Sendable () -> Void
@@ -252,10 +283,22 @@ struct SFTPTransferRequest: @unchecked Sendable {
 final class SFTPTransferQueue: ObservableObject {
     @Published private(set) var items: [SFTPTransferItem] = []
     @Published var conflictPolicy: SFTPConflictPolicy = .rename
+    let completedDownloads = PassthroughSubject<URL, Never>()
+    let completedRemoteWrites = PassthroughSubject<(id: UUID, target: SFTPTransferRequest.RemoteTarget), Never>()
 
     private var requests: [UUID: SFTPTransferRequest] = [:]
     private var controls: [UUID: SFTPProcessControl] = [:]
     private var worker: Task<Void, Never>?
+    private var startedRequests: Set<UUID> = []
+    // A panel owns a queue, but the same destination can be visible in another tab.
+    private static let queues = NSHashTable<SFTPTransferQueue>.weakObjects()
+    private var superseded: Set<UUID> = []
+    private var executing: SFTPTransferRequest?
+    var remoteProfileID: UUID?
+
+    init() {
+        Self.queues.add(self)
+    }
 
     var activeCount: Int {
         items.filter { !$0.phase.isTerminal }.count
@@ -265,7 +308,83 @@ final class SFTPTransferQueue: ObservableObject {
         items.filter { $0.phase == .completed }.count
     }
 
+    private var pendingRequests: [SFTPTransferRequest] {
+        Self.queues.allObjects.flatMap { queue in
+            var pending = queue.items.compactMap { $0.phase.isTerminal ? nil : queue.requests[$0.id] }
+            // Another worker can still be stopping after Cancel or Clear finished.
+            if queue !== self, let executing = queue.executing,
+               !pending.contains(where: { $0.item.id == executing.item.id }) {
+                pending.append(executing)
+            }
+            return pending
+        }
+    }
+
+    func pendingDownloads(in directory: URL) -> SFTPLocalReservations {
+        SFTPLocalReservations(directory: directory, paths: pendingRequests.compactMap {
+            $0.item.direction == .download ? $0.item.destination : nil
+        })
+    }
+
+    func pendingRemoteNames(for profileID: UUID, in directory: String) -> Set<String> {
+        let key = SFTPService.remoteDirectoryKey(directory)
+        return Set(pendingRequests.compactMap { request in
+            guard let target = request.remoteTarget,
+                  target.profileID == profileID, target.directory == key else { return nil }
+            return target.name
+        })
+    }
+
+    // Remember reuse on the old request. The newer queue can be cleared or closed
+    // before the user retries, even after it has written a different partial file.
+    private func claimDestination(for request: SFTPTransferRequest) -> Bool {
+        let matches: (SFTPTransferRequest) -> Bool
+        if request.item.direction == .download {
+            let url = URL(fileURLWithPath: request.item.destination, isDirectory: false)
+            let target = SFTPLocalReservations(directory: url.deletingLastPathComponent(), paths: [url.path])
+            matches = { other in
+                other.item.direction == .download &&
+                    target.contains(URL(fileURLWithPath: other.item.destination, isDirectory: false))
+            }
+        } else if let target = request.remoteTarget {
+            matches = { other in other.remoteTarget.map { $0 == target } ?? false }
+        } else {
+            return true
+        }
+        // Replace can overwrite an existing file, but cannot preempt another
+        // worker. Check before invalidating any earlier retry, even after Clear.
+        let queues = Self.queues.allObjects
+        for queue in queues where queue !== self {
+            if let executing = queue.executing, matches(executing) { return false }
+            for item in queue.items where !item.phase.isTerminal {
+                if let pending = queue.requests[item.id], matches(pending) { return false }
+            }
+        }
+        for queue in queues {
+            for (id, older) in queue.requests where matches(older) {
+                queue.superseded.insert(id)
+            }
+        }
+        return true
+    }
+
     func enqueue(_ request: SFTPTransferRequest) {
+        // Only the reservation travels under a shared key. The worker and UI retain the original path.
+        var request = request
+        if let directory = request.remoteTarget?.directory {
+            request.remoteTarget?.directory = SFTPService.remoteDirectoryKey(directory)
+        }
+        guard claimDestination(for: request) else {
+            var blocked = request.item
+            blocked.phase = .failed
+            blocked.errorMessage = UpdateLocalization.text(
+                ru: "В другой вкладке идёт передача по этому пути. Дождитесь её завершения и выберите файл заново.",
+                en: "Another tab is transferring to this path. Wait for it to finish, then select the file again."
+            )
+            superseded.insert(blocked.id)
+            items.append(blocked)
+            return
+        }
         requests[request.item.id] = request
         items.append(request.item)
         startWorkerIfNeeded()
@@ -290,16 +409,31 @@ final class SFTPTransferQueue: ObservableObject {
         items[index].errorMessage = nil
     }
 
+    private func destinationReused(at index: Int) -> Bool {
+        let item = items[index]
+        if superseded.contains(item.id) { return true }
+        if item.direction == .download {
+            let target = URL(fileURLWithPath: item.destination, isDirectory: false)
+            return pendingDownloads(in: target.deletingLastPathComponent()).contains(target)
+        }
+        guard let target = requests[item.id]?.remoteTarget else { return false }
+        return pendingRemoteNames(for: target.profileID, in: target.directory).contains(target.name)
+    }
+
     func retry(_ id: UUID) {
         guard let index = index(of: id),
               items[index].phase == .failed || items[index].phase == .cancelled
         else { return }
+        guard !destinationReused(at: index) else {
+            items[index].errorMessage = UpdateLocalization.text(
+                ru: "Путь занят другой передачей. Выберите новое имя.",
+                en: "Another transfer used this path. Choose a new name."
+            )
+            return
+        }
         items[index].phase = .queued
         items[index].errorMessage = nil
         items[index].bytesPerSecond = 0
-        // Mark the next attempt as resumable. OpenSSH reget/reput also work
-        // when the partial target is empty, while preserving completed bytes.
-        items[index].transferredBytes = max(1, items[index].transferredBytes)
         startWorkerIfNeeded()
     }
 
@@ -320,6 +454,8 @@ final class SFTPTransferQueue: ObservableObject {
         let finished = Set(items.filter { $0.phase.isTerminal }.map(\.id))
         items.removeAll { finished.contains($0.id) }
         for id in finished {
+            startedRequests.remove(id)
+            superseded.remove(id)
             requests.removeValue(forKey: id)
             controls.removeValue(forKey: id)
         }
@@ -337,9 +473,11 @@ final class SFTPTransferQueue: ObservableObject {
         defer { worker = nil }
         while let next = items.first(where: { $0.phase == .queued })?.id {
             guard let request = requests[next], let itemIndex = index(of: next) else { continue }
-            let isResume = items[itemIndex].transferredBytes > 0
+            // A cancelled queue entry that never ran owns no partial file.
+            let isResume = !startedRequests.insert(next).inserted || items[itemIndex].transferredBytes > 0
             let control = SFTPProcessControl()
             controls[next] = control
+            executing = request
             items[itemIndex].phase = .running
             items[itemIndex].errorMessage = nil
             let started = Date()
@@ -370,24 +508,30 @@ final class SFTPTransferQueue: ObservableObject {
                 try? await Task.sleep(for: .milliseconds(delay))
             }
 
-            do {
-                try await operation.value
-                guard let current = index(of: next), items[current].phase != .cancelled else {
-                    controls.removeValue(forKey: next)
-                    continue
-                }
+            let result = await operation.result
+            executing = nil
+            controls.removeValue(forKey: next)
+            // Cancel → Retry can requeue the same ID while the old process is exiting.
+            // Only the serial worker can move that retry from queued to running.
+            guard let current = index(of: next), items[current].phase.isInFlight else { continue }
+            switch result {
+            case .success:
                 updateProgress(next, request: request, started: started, measured: nil, completed: true)
                 items[current].phase = .completed
                 items[current].errorMessage = nil
-                request.completion()
-            } catch {
-                guard let current = index(of: next) else { continue }
-                if items[current].phase != .cancelled {
-                    items[current].phase = .failed
-                    items[current].errorMessage = error.localizedDescription
+                if let target = request.remoteTarget {
+                    for queue in Self.queues.allObjects where queue === self || queue.remoteProfileID == target.profileID {
+                        queue.completedRemoteWrites.send((next, target))
+                    }
                 }
+                request.completion()
+                if request.item.direction == .download {
+                    completedDownloads.send(URL(fileURLWithPath: request.item.destination, isDirectory: false))
+                }
+            case .failure(let error):
+                items[current].phase = .failed
+                items[current].errorMessage = error.localizedDescription
             }
-            controls.removeValue(forKey: next)
         }
     }
 
@@ -398,7 +542,7 @@ final class SFTPTransferQueue: ObservableObject {
         measured: Int64?,
         completed: Bool = false
     ) {
-        guard let index = index(of: id) else { return }
+        guard let index = index(of: id), items[index].phase.isInFlight else { return }
         let measured = measured ?? items[index].transferredBytes
         if completed, let total = items[index].totalBytes {
             items[index].transferredBytes = total

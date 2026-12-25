@@ -36,11 +36,19 @@ struct AppHelpView: View {
             )
         ),
         .init(
+            title: UpdateLocalization.text(ru: "Рабочие наборы", en: "Worksets"),
+            systemImage: "square.stack.3d.up",
+            text: UpdateLocalization.text(
+                ru: "Объединяйте профили RDP, SSH и SFTP в локальные наборы. Нажмите ⌘K, введите название и выберите набор стрелками. Return покажет состав. Каждое подключение запускается отдельно.",
+                en: "Group RDP, SSH and SFTP profiles into local worksets. Press ⌘K, enter a name and select a workset with the arrow keys. Return shows its contents. Start each connection individually."
+            )
+        ),
+        .init(
             title: MainArea.terminal.title,
             systemImage: "terminal",
             text: UpdateLocalization.text(
-                ru: "Терминал поддерживает независимые вкладки и несколько панелей. ⌘K открывает палитру действий. Групповой ввод включайте только когда нужно отправлять одну команду в несколько активных панелей.",
-                en: "The terminal supports independent tabs and multiple panes. ⌘K opens the command palette. Enable broadcast input only when the same command must be sent to several active panes."
+                ru: "Терминал поддерживает независимые вкладки и несколько панелей. Групповой ввод включайте только когда нужно отправлять одну команду в несколько активных панелей.",
+                en: "The terminal supports independent tabs and multiple panes. Enable broadcast input only when the same command must be sent to several active panes."
             )
         ),
         .init(
@@ -184,7 +192,12 @@ struct AppHelpView: View {
 
                 GroupBox("Полезные сочетания клавиш") {
                     Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 9) {
-                        GridRow { Text("⌘K").monospaced(); Text("Quick Connect") }
+                        GridRow {
+                            Text("⌘K").monospaced()
+                            Text(UpdateLocalization.text(
+                                ru: "Быстрое подключение и рабочие наборы", en: "Quick Connect and Worksets"
+                            ))
+                        }
                         GridRow { Text("⇧⌘K").monospaced(); Text("Палитра действий терминала") }
                         GridRow { Text("Esc").monospaced(); Text("Закрыть диагностику и вспомогательные окна") }
                         GridRow { Text("⌘W").monospaced(); Text("Закрыть активное окно") }

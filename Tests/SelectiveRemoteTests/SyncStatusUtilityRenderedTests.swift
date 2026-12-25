@@ -9,13 +9,15 @@ struct SyncStatusUtilityRenderedTests {
     @Test("RU/EN, Light/Graphite, narrow/normal/wide render each attention state")
     func matrix() throws {
         let output = ProcessInfo.processInfo.environment["SR_CAPTURE_SYNC_STATUS_MATRIX"]
-        let states: [(String, SyncLifecycle)] = [
-            ("synced", .synced), ("syncing", .syncing), ("unknown", .unknown), ("setup", .setupRequired),
-            ("initialImport", .initialDownloadRequired), ("error", .error), ("conflict", .conflict), ("failClosed", .security),
-            ("signedOut", .signedOut), ("offline", .offline),
+        let states: [(String, SyncLifecycle, Bool)] = [
+            ("synced", .synced, false), ("syncing", .syncing, false), ("retry", .syncing, true),
+            ("unknown", .unknown, false), ("setup", .setupRequired, false),
+            ("initialImport", .initialDownloadRequired, false), ("error", .error, true),
+            ("conflict", .conflict, true), ("failClosed", .security, true),
+            ("signedOut", .signedOut, false), ("offline", .offline, false),
         ]
         var syncedPixels: [String: Set<Int>] = [:]
-        for (name, lifecycle) in states {
+        for (name, lifecycle, expectRed) in states {
             for english in [false, true] {
                 for scheme in [ColorScheme.light, .dark] {
                     for width in [220, 280, 360] {
@@ -27,6 +29,7 @@ struct SyncStatusUtilityRenderedTests {
                             .buttonStyle(.borderless)
                             CloudSyncMenu(
                                 lifecycle: lifecycle,
+                                hasSyncFailure: expectRed,
                                 english: english,
                                 cloudSessionAvailable: lifecycle != .signedOut,
                                 onCloud: {},
@@ -53,27 +56,32 @@ struct SyncStatusUtilityRenderedTests {
                             colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
                         ))
                         hosting.cacheDisplay(in: hosting.bounds, to: bitmap)
-                        let background = try #require(bitmap.colorAt(x: width - 12, y: 24)?.usingColorSpace(.deviceRGB))
                         var cloudPixels: Set<Int> = []
+                        var failurePixels: Set<Int> = []
                         for x in 32..<76 {
                             for y in 12..<36 {
                                 guard let pixel = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else {
                                     continue
                                 }
-                                let contrast = abs(pixel.redComponent - background.redComponent)
-                                    + abs(pixel.greenComponent - background.greenComponent)
-                                    + abs(pixel.blueComponent - background.blueComponent)
-                                if contrast > 0.3 {
+                                let r = pixel.redComponent, g = pixel.greenComponent, b = pixel.blueComponent
+                                if g > r + 0.18 && g > b + 0.12 {
                                     cloudPixels.insert(y * width + x)
+                                }
+                                if r > g + 0.18 && r > b + 0.12 {
+                                    failurePixels.insert(y * width + x)
                                 }
                             }
                         }
                         let variant = "\(english)-\(scheme)-\(width)"
-                        #expect(cloudPixels.count > 20, "\(name), \(variant)")
-                        if lifecycle == .synced {
-                            syncedPixels[variant] = cloudPixels
+                        if expectRed {
+                            #expect(failurePixels.count > 5 && cloudPixels.isEmpty, "\(name), \(variant)")
                         } else {
-                            #expect(cloudPixels != syncedPixels[variant], "\(name) matches Synced, \(variant)")
+                            #expect(cloudPixels.count > 5 && failurePixels.isEmpty, "\(name), \(variant)")
+                            if lifecycle == .synced {
+                                syncedPixels[variant] = cloudPixels
+                            } else {
+                                #expect(cloudPixels == syncedPixels[variant], "\(name) differs from Synced, \(variant)")
+                            }
                         }
                         if let output {
                             let filename = "\(name)-\(english ? "en" : "ru")-\(scheme == .dark ? "graphite" : "light")-\(width).png"
@@ -82,6 +90,27 @@ struct SyncStatusUtilityRenderedTests {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    @Test("The whole Cloud icon hits the menu, including the edges on either side of the glyph")
+    func menuHitArea() throws {
+        let host = NSHostingView(rootView: CloudSyncMenu(
+            lifecycle: .synced, hasSyncFailure: false, english: false,
+            cloudSessionAvailable: true, onCloud: {}, onSync: {}
+        ))
+        let rect = NSRect(origin: .zero, size: host.fittingSize)
+        let window = NSWindow(contentRect: rect, styleMask: .borderless, backing: .buffered, defer: false)
+        window.contentView = host
+        window.layoutIfNeeded()
+        host.layoutSubtreeIfNeeded()
+        let menu = try #require(host.hitTest(NSPoint(x: rect.midX, y: rect.midY)) as? NSButton)
+        #expect(menu.image?.accessibilityDescription == "Cloud")
+        for x in [rect.minX + 1, rect.maxX - 1] {
+            for y in [rect.minY + 1, rect.maxY - 1] {
+                let hitsMenu = host.hitTest(NSPoint(x: x, y: y)) === menu
+                #expect(hitsMenu, "Missed Cloud at \(x), \(y)")
             }
         }
     }
@@ -97,6 +126,7 @@ struct SyncStatusUtilityRenderedTests {
             for lifecycle in states {
                 let size = NSHostingView(rootView: CloudSyncMenu(
                     lifecycle: lifecycle,
+                    hasSyncFailure: lifecycle.isFailure,
                     english: english,
                     cloudSessionAvailable: lifecycle != .signedOut,
                     onCloud: {},

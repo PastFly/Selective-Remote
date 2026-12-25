@@ -9,11 +9,14 @@ enum QuickConnectAction {
 struct QuickConnectView: View {
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var model: AppModel
+    @ObservedObject var worksets: WorksetStore
 
     let onOpenProfile: (UUID, QuickConnectAction) -> Void
     let onOpenSSH: (QuickConnectSSHRequest) -> Void
 
     @State private var query = ""
+    @State private var highlightedWorksetID: UUID?
+    @FocusState private var searchFocused: Bool
     @State private var configHosts: [SSHConfigHost] = []
     @State private var recentTargets: [QuickConnectRecentTarget] = []
     @State private var authenticationMode: SSHAuthenticationMode = .automatic
@@ -23,8 +26,8 @@ struct QuickConnectView: View {
     @State private var saveAsProfile = false
     @State private var profileName = ""
 
-    private var parsedTarget: QuickConnectTarget? {
-        QuickConnectParser.parse(query)
+    private var search: QuickConnectWorksetSearch {
+        QuickConnectWorksetSearch(query: query, worksets: worksets.ordered)
     }
 
     private var sshProfiles: [ConnectionProfile] {
@@ -86,53 +89,26 @@ struct QuickConnectView: View {
         authenticationMode == .key || authenticationMode == .touchIDKey
     }
 
-    private var canDirectConnect: Bool {
-        parsedTarget != nil && (!requiresIdentity || identityID != nil)
-    }
-
     var body: some View {
+        let results = search
         VStack(spacing: 0) {
-            searchHeader
+            searchHeader(results)
             Divider()
-
-            List {
-                if let target = parsedTarget {
-                    directConnectionSection(target)
-                }
-
-                if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                   !recentTargets.isEmpty {
-                    recentSection
-                }
-
-                if !matchingProfiles.isEmpty {
-                    profilesSection
-                }
-
-                if !matchingConfigHosts.isEmpty {
-                    configSection
-                }
-
-                if parsedTarget == nil,
-                   matchingProfiles.isEmpty,
-                   matchingConfigHosts.isEmpty {
-                    ContentUnavailableView(
-                        "Ничего не найдено",
-                        systemImage: "magnifyingglass",
-                        description: Text("Введите user@host, ssh user@host -p 2222, hostname или имя профиля.")
-                    )
-                    .frame(minHeight: 220)
-                }
+            ScrollViewReader { reader in
+                resultsList(results)
+                    .onChange(of: results.highlightedID(highlightedWorksetID)) { _, id in
+                        if let id { reader.scrollTo(id) }
+                    }
             }
-            .listStyle(.inset)
-
             footer
         }
-        .frame(width: 820, height: 690)
+        .frame(minWidth: 540, idealWidth: 780, minHeight: 400, idealHeight: 620)
         .onAppear {
+            searchFocused = true
             configHosts = NativeCloudWorkspace.current.isLegacy ? SSHConfigService.loadHosts() : []
             recentTargets = QuickConnectRecentStore.load()
         }
+        .onChange(of: query) { _, _ in highlightedWorksetID = nil }
         .onChange(of: authenticationMode) { _, mode in
             if mode == .touchIDKey,
                let identityID,
@@ -144,24 +120,83 @@ struct QuickConnectView: View {
                 password = ""
             }
         }
-        .onChange(of: parsedTarget?.destination) { _, destination in
+        .onChange(of: results.directTarget?.destination) { _, destination in
             if saveAsProfile && profileName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 profileName = destination ?? ""
             }
         }
     }
 
-    private var searchHeader: some View {
+    private func resultsList(_ results: QuickConnectWorksetSearch) -> some View {
+        let isEmpty = query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let showRecent = isEmpty && !recentTargets.isEmpty
+        let selectedID = results.highlightedID(highlightedWorksetID)
+        return List {
+            if let target = results.directTarget { directConnectionSection(target) }
+            if !results.matches.isEmpty {
+                Section {
+                    ForEach(results.matches) { item in
+                        worksetButton(item, selected: selectedID == item.id)
+                    }
+                } header: {
+                    HStack {
+                        Text(UpdateLocalization.text(ru: "Рабочие наборы", en: "Worksets"))
+                        Spacer()
+                        Text(UpdateLocalization.text(ru: "↑↓ Выбрать · ↩ Открыть", en: "↑↓ Select · ↩ Open"))
+                            .font(.caption)
+                    }
+                }
+            }
+            if showRecent { recentSection }
+            if !matchingProfiles.isEmpty { profilesSection }
+            if !matchingConfigHosts.isEmpty { configSection }
+            if results.matches.isEmpty, results.directTarget == nil, !showRecent,
+               matchingProfiles.isEmpty, matchingConfigHosts.isEmpty {
+                ContentUnavailableView(
+                    isEmpty
+                        ? UpdateLocalization.text(ru: "Нет сохранённых подключений", en: "No saved connections")
+                        : UpdateLocalization.text(ru: "Ничего не найдено", en: "No results"),
+                    systemImage: "magnifyingglass",
+                    description: Text(isEmpty
+                        ? UpdateLocalization.text(
+                            ru: "Введите адрес SSH, например user@host:2222, или добавьте профили в разделе «Хосты».",
+                            en: "Enter an SSH address such as user@host:2222, or add profiles in Hosts."
+                        )
+                        : UpdateLocalization.text(
+                            ru: "Введите название набора, имя профиля или адрес SSH, например user@host:2222.",
+                            en: "Enter a workset name, profile name or SSH address such as user@host:2222."
+                        ))
+                )
+                .frame(minHeight: 180)
+            }
+        }
+        .listStyle(.inset)
+    }
+
+    private func searchHeader(_ results: QuickConnectWorksetSearch) -> some View {
         HStack(spacing: 10) {
             Image(systemName: "bolt.fill")
                 .foregroundStyle(Color.accentColor)
-            TextField("user@host · user@host:port · ssh user@host -p 2222", text: $query)
+            TextField(UpdateLocalization.text(
+                ru: "Набор, профиль или user@host:порт", en: "Workset, profile or user@host:port"
+            ), text: $query)
                 .textFieldStyle(.plain)
                 .font(.title3)
+                .focused($searchFocused)
+                .accessibilityIdentifier("quickConnect.search")
+                .onKeyPress(.downArrow) { moveWorksetSelection(results, by: 1) }
+                .onKeyPress(.upArrow) { moveWorksetSelection(results, by: -1) }
+                .onSubmit {
+                    if let id = results.highlightedID(highlightedWorksetID) { openWorkset(id) }
+                }
             if !query.isEmpty {
-                Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }
+                Button {
+                    query = ""
+                    searchFocused = true
+                } label: { Image(systemName: "xmark.circle.fill") }
                     .buttonStyle(.plain)
                     .foregroundStyle(.secondary)
+                    .accessibilityLabel(UpdateLocalization.text(ru: "Очистить поиск", en: "Clear search"))
             }
         }
         .padding(.horizontal, 18)
@@ -169,9 +204,62 @@ struct QuickConnectView: View {
         .background(.regularMaterial)
     }
 
+    private func moveWorksetSelection(_ results: QuickConnectWorksetSearch, by offset: Int) -> KeyPress.Result {
+        guard let next = results.moving(from: highlightedWorksetID, by: offset) else { return .ignored }
+        highlightedWorksetID = next
+        return .handled
+    }
+
+    private func openWorkset(_ id: UUID) {
+        guard search.matches.contains(where: { $0.id == id }) else { return }
+        dismiss()
+        model.showWorkset(id)
+    }
+
+    private func worksetButton(_ item: Workset, selected: Bool) -> some View {
+        let counts = Dictionary(grouping: item.entries, by: \.kind).mapValues(\.count)
+        return Button { openWorkset(item.id) } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "square.stack.3d.up")
+                    .foregroundStyle(Color.accentColor)
+                    .frame(width: 24)
+                Text(item.name).fontWeight(.medium).lineLimit(1)
+                if item.isFavorite {
+                    Image(systemName: "star.fill").font(.caption).foregroundStyle(.orange)
+                        .accessibilityLabel(UpdateLocalization.text(ru: "Избранное", en: "Favorite"))
+                }
+                Spacer()
+                ForEach(WorksetKind.allCases, id: \.self) { kind in
+                    if let count = counts[kind] {
+                        HStack(spacing: 4) {
+                            Image(systemName: kind.systemImage).accessibilityHidden(true)
+                            Text("\(kind.title) \(count)")
+                        }
+                        .font(.callout.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .fixedSize()
+                    }
+                }
+                Image(systemName: selected ? "return" : "chevron.right")
+                    .foregroundStyle(.secondary).frame(width: 18).accessibilityHidden(true)
+            }
+            .padding(8)
+            .background(Color.accentColor.opacity(selected ? 0.14 : 0), in: RoundedRectangle(cornerRadius: 7))
+            .contentShape(Rectangle())
+        }
+        .id(item.id)
+        .buttonStyle(.plain)
+        .listRowSeparator(.hidden)
+        .accessibilityIdentifier("quickConnect.workset.\(item.id.uuidString)")
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityHint(UpdateLocalization.text(
+            ru: "Показать состав набора без подключения", en: "Preview this workset without connecting"
+        ))
+    }
+
     @ViewBuilder
     private func directConnectionSection(_ target: QuickConnectTarget) -> some View {
-        Section("Быстрое SSH-подключение") {
+        Section(UpdateLocalization.text(ru: "Быстрое SSH-подключение", en: "Quick SSH connection")) {
             VStack(alignment: .leading, spacing: 14) {
                 HStack(spacing: 12) {
                     Image(systemName: "terminal.fill")
@@ -180,20 +268,24 @@ struct QuickConnectView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(target.destination)
                             .font(.headline.monospaced())
-                        Text("Временное подключение через системный /usr/bin/ssh")
+                        Text(UpdateLocalization.text(
+                            ru: "Временное подключение через системный /usr/bin/ssh",
+                            en: "Temporary connection using /usr/bin/ssh"
+                        ))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
-                    Button("Подключиться") { connectDirect(target) }
+                    Button(UpdateLocalization.text(ru: "Подключиться", en: "Connect")) { connectDirect(target) }
                         .buttonStyle(.borderedProminent)
-                        .disabled(!canDirectConnect)
+                        .disabled(requiresIdentity && identityID == nil)
                 }
 
                 Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 10) {
                     GridRow {
-                        Text("Аутентификация").foregroundStyle(.secondary)
-                        Picker("Аутентификация", selection: $authenticationMode) {
+                        let authLabel = UpdateLocalization.text(ru: "Аутентификация", en: "Authentication")
+                        Text(authLabel).foregroundStyle(.secondary)
+                        Picker(authLabel, selection: $authenticationMode) {
                             ForEach(SSHAuthenticationMode.allCases) { mode in
                                 Text(mode.title).tag(mode)
                             }
@@ -208,7 +300,9 @@ struct QuickConnectView: View {
                             Text(authenticationMode == .touchIDKey ? "Touch ID Key" : "SSH ID")
                                 .foregroundStyle(.secondary)
                             Picker("SSH ID", selection: $identityID) {
-                                Text(authenticationMode == .automatic ? "По умолчанию" : "Не выбран")
+                                Text(authenticationMode == .automatic
+                                    ? UpdateLocalization.text(ru: "По умолчанию", en: "Default")
+                                    : UpdateLocalization.text(ru: "Не выбран", en: "None"))
                                     .tag(Optional<UUID>.none)
                                 ForEach(availableIdentityKeys) { key in
                                     Text(key.name).tag(Optional(key.id))
@@ -222,9 +316,11 @@ struct QuickConnectView: View {
 
                     if authenticationMode == .password || authenticationMode == .automatic {
                         GridRow {
-                            Text("Пароль").foregroundStyle(.secondary)
+                            Text(UpdateLocalization.text(ru: "Пароль", en: "Password")).foregroundStyle(.secondary)
                             SecureField(
-                                authenticationMode == .automatic ? "Необязательно" : "SSH password",
+                                authenticationMode == .automatic
+                                    ? UpdateLocalization.text(ru: "Необязательно", en: "Optional")
+                                    : UpdateLocalization.text(ru: "Пароль SSH", en: "SSH password"),
                                 text: $password
                             )
                             .textFieldStyle(.roundedBorder)
@@ -235,7 +331,8 @@ struct QuickConnectView: View {
                     GridRow {
                         Text("Jump Host").foregroundStyle(.secondary)
                         Picker("Jump Host", selection: $jumpHostProfileID) {
-                            Text("Прямое подключение").tag(Optional<UUID>.none)
+                            Text(UpdateLocalization.text(ru: "Прямое подключение", en: "Direct connection"))
+                                .tag(Optional<UUID>.none)
                             ForEach(sshProfiles) { profile in
                                 Text(profile.friendlyName).tag(Optional(profile.id))
                             }
@@ -248,19 +345,25 @@ struct QuickConnectView: View {
 
                 Divider()
 
-                Toggle("Сохранить как SSH-профиль", isOn: $saveAsProfile)
+                Toggle(UpdateLocalization.text(ru: "Сохранить как SSH-профиль", en: "Save as SSH profile"), isOn: $saveAsProfile)
                 if saveAsProfile {
-                    TextField("Название профиля", text: $profileName)
+                    TextField(UpdateLocalization.text(ru: "Название профиля", en: "Profile name"), text: $profileName)
                         .textFieldStyle(.roundedBorder)
                         .frame(maxWidth: 420)
                 } else {
-                    Text("Пароль временного подключения хранится только в macOS Keychain на время SSH-сессии и удаляется после её завершения.")
+                    Text(UpdateLocalization.text(
+                        ru: "Пароль временного подключения хранится только в macOS Keychain на время SSH-сессии и удаляется после её завершения.",
+                        en: "The temporary password stays in macOS Keychain for this SSH session and is removed when it ends."
+                    ))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
 
                 if requiresIdentity && identityID == nil {
-                    Label("Для выбранного способа входа требуется SSH ID.", systemImage: "exclamationmark.triangle")
+                    Label(UpdateLocalization.text(
+                        ru: "Для выбранного способа входа требуется SSH ID.",
+                        en: "This authentication method requires an SSH ID."
+                    ), systemImage: "exclamationmark.triangle")
                         .font(.caption)
                         .foregroundStyle(.orange)
                 }
@@ -270,7 +373,7 @@ struct QuickConnectView: View {
     }
 
     private var recentSection: some View {
-        Section("Недавние адреса") {
+        Section(UpdateLocalization.text(ru: "Недавние адреса", en: "Recent addresses")) {
             ForEach(recentTargets) { recent in
                 Button {
                     query = recent.target.destination
@@ -293,7 +396,7 @@ struct QuickConnectView: View {
     }
 
     private var profilesSection: some View {
-        Section("Подключения") {
+        Section(UpdateLocalization.text(ru: "Подключения", en: "Connections")) {
             ForEach(matchingProfiles) { profile in
                 HStack(spacing: 12) {
                     Image(systemName: profile.connectionType.systemImage)
@@ -358,7 +461,7 @@ struct QuickConnectView: View {
                         }
                     }
                     Spacer()
-                    Button("Импортировать и открыть") {
+                    Button(UpdateLocalization.text(ru: "Импортировать и открыть", en: "Import and open")) {
                         if let id = model.importSSHConfigHost(host) {
                             open(id, .terminal)
                         }
@@ -372,20 +475,21 @@ struct QuickConnectView: View {
 
     private var footer: some View {
         HStack {
-            Text("⌘K · Quick Connect")
+            Text(UpdateLocalization.text(ru: "⌘K · Быстрое подключение", en: "⌘K · Quick Connect"))
                 .font(.caption.monospaced())
                 .foregroundStyle(.secondary)
             Spacer()
-            Text("Пароли не сохраняются в истории")
+            Text(UpdateLocalization.text(ru: "Пароли не сохраняются в истории", en: "Passwords are excluded from history"))
                 .font(.caption)
                 .foregroundStyle(.secondary)
-            Button("Закрыть") { dismiss() }
+            Button(UpdateLocalization.text(ru: "Закрыть", en: "Close")) { dismiss() }
                 .keyboardShortcut(.cancelAction)
         }
         .padding(14)
     }
 
     private func connectDirect(_ target: QuickConnectTarget) {
+        guard search.directTarget == target else { return }
         QuickConnectRecentStore.record(target)
         recentTargets = QuickConnectRecentStore.load()
         let request = QuickConnectSSHRequest(

@@ -128,6 +128,7 @@ struct NotificationCenterRenderedTests {
                                 .joined(separator: " ")
                             let heading = english ? "Devices awaiting review" : "Устройства ожидают проверки"
                             if state == "grouped" {
+                                #expect(text.contains(english ? "Security" : "Безопасность"), "\(name) has a clipped filter")
                                 #expect(text.components(separatedBy: heading).count == 2, "\(text)")
                                 #expect(text.contains(english ? "Pending requests: 2" : "Запросов на проверку: 2"), "\(text)")
                                 #expect(text.contains(english ? "Clear Notifications" : "Очистить уведомления"), "\(text)")
