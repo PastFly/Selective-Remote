@@ -163,6 +163,13 @@ enum NativeStorageMigration {
         for target in targets where existing[target] != nil && restored[target] == nil {
             throw MigrationError.unsafeRestore
         }
+        // This optional, versioned collection is new to Worksets. Older
+        // backups omit it and must leave the destination's sets untouched.
+        let worksets = WorksetArchive.storageKey
+        if let incoming = values[worksets] {
+            try validateWorksets(incoming, replacing: existing[worksets])
+            restored[worksets] = incoming
+        }
         let legacyProfile = newKey(for: "SelectiveRemote.connectionProfile.v1")!
         let profiles = newKey(for: "SelectiveRemote.connectionProfiles.v2")!
         if restored[legacyProfile] != nil && restored[profiles] == nil { throw MigrationError.unsafeRestore }
@@ -173,7 +180,8 @@ enum NativeStorageMigration {
                   Set(current).isSubset(of: Set(after)) else { throw MigrationError.unsafeRestore }
         }
         for (key, value) in values where key.hasPrefix(prefix) {
-            if legacyKeys.contains(key) || targets.contains(key) || ignoredBackupMetadata.contains(key) || key == snapshotKey || key == markerKey || key == restoreJournalKey || key == snippetJournalKey { continue }
+            if key == worksets || legacyKeys.contains(key) || targets.contains(key) || ignoredBackupMetadata.contains(key)
+                || key == snapshotKey || key == markerKey || key == restoreJournalKey || key == snippetJournalKey { continue }
             guard let current = existing[key], equal(current, value) else { throw MigrationError.unsafeRestore }
         }
         return restored
@@ -257,17 +265,30 @@ enum NativeStorageMigration {
         return values
     }
 
+    private static func validateWorksets(_ incoming: Any, replacing current: Any?) throws {
+        guard WorksetArchive.canRestore(incoming), current.map(WorksetArchive.canRestore) ?? true
+        else { throw MigrationError.unsafeRestore }
+    }
+
     static func applyRestore(_ restored: [String: Any], to defaults: any NativePreferencesAccess) throws {
-        let allowed = Set(versionedKeys)
+        let worksets = WorksetArchive.storageKey
+        let allowed = Set(versionedKeys + [worksets])
         guard defaults.object(forKey: restoreJournalKey) == nil,
               restored.keys.allSatisfy({ allowed.contains($0) }) else { throw MigrationError.inconsistentCheckpoint }
         var before: [String: Any] = [:]
         for key in versionedKeys { if let value = defaults.object(forKey: key) { before[key] = value } }
+        if let incoming = restored[worksets] {
+            let current = defaults.object(forKey: worksets)
+            try validateWorksets(incoming, replacing: current)
+            // The journal distinguishes no change (missing key), a newly
+            // created store (empty array), and a replaced store (one item).
+            before[worksets] = current.map { [$0] } ?? []
+        }
         let journal = try encodeEnvelope(before)
         defaults.set(journal, forKey: restoreJournalKey)
         guard defaults.synchronize(), defaults.object(forKey: restoreJournalKey) as? Data == journal else { throw MigrationError.incompleteWrite }
         do {
-            try writeVersioned(restored, to: defaults)
+            try writeCollections(restored, includingWorksets: restored[worksets] != nil, to: defaults)
             defaults.set(nil, forKey: restoreJournalKey)
             guard defaults.synchronize(), defaults.object(forKey: restoreJournalKey) == nil else { throw MigrationError.incompleteWrite }
         } catch {
@@ -318,18 +339,29 @@ enum NativeStorageMigration {
     private static func recoverPendingRestore(_ defaults: any NativePreferencesAccess) throws {
         guard let entry = defaults.object(forKey: restoreJournalKey) else { return }
         guard let data = entry as? Data else { throw MigrationError.inconsistentCheckpoint }
-        let before = try decodeEnvelope(data)
+        var before = try decodeEnvelope(data)
+        let key = WorksetArchive.storageKey
+        let worksets = before.removeValue(forKey: key)
         let allowed = Set(versionedKeys)
         guard before.keys.allSatisfy({ allowed.contains($0) }) else { throw MigrationError.inconsistentCheckpoint }
-        try writeVersioned(before, to: defaults)
+        if let worksets {
+            guard let prior = worksets as? [Data], prior.count <= 1,
+                  prior.allSatisfy(WorksetArchive.canRestore)
+            else { throw MigrationError.inconsistentCheckpoint }
+            before[key] = prior.first
+        }
+        try writeCollections(before, includingWorksets: worksets != nil, to: defaults)
         defaults.set(nil, forKey: restoreJournalKey)
         guard defaults.synchronize(), defaults.object(forKey: restoreJournalKey) == nil else { throw MigrationError.incompleteWrite }
     }
 
-    private static func writeVersioned(_ values: [String: Any], to defaults: any NativePreferencesAccess) throws {
-        for key in versionedKeys { defaults.set(values[key], forKey: key) }
+    private static func writeCollections(
+        _ values: [String: Any], includingWorksets: Bool, to defaults: any NativePreferencesAccess
+    ) throws {
+        let keys = includingWorksets ? versionedKeys + [WorksetArchive.storageKey] : versionedKeys
+        for key in keys { defaults.set(values[key], forKey: key) }
         guard defaults.synchronize() else { throw MigrationError.incompleteWrite }
-        for key in versionedKeys {
+        for key in keys {
             let expected = values[key], actual = defaults.object(forKey: key)
             guard expected == nil ? actual == nil : (actual != nil && equal(expected!, actual!)) else { throw MigrationError.incompleteWrite }
         }

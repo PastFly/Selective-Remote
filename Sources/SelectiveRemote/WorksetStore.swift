@@ -1,26 +1,7 @@
 import Combine
 import Foundation
 
-enum WorksetKind: String, CaseIterable, Codable, Sendable {
-    case rdp, ssh, sftp
-
-    var title: String { rawValue.uppercased() }
-
-    var systemImage: String {
-        switch self {
-        case .rdp: "desktopcomputer"
-        case .ssh: "terminal"
-        case .sftp: "folder"
-        }
-    }
-}
-
-/// SFTP and SSH can intentionally reference the same profile, but are distinct actions.
-struct WorksetEntry: Identifiable, Hashable, Codable, Sendable {
-    let profileID: UUID
-    let kind: WorksetKind
-    var id: Self { self }
-
+extension WorksetEntry {
     func resolve(in profiles: [ConnectionProfile]) -> ConnectionProfile? {
         let matches = profiles.lazy.filter { $0.id == profileID }
         guard let profile = matches.first, matches.dropFirst().isEmpty,
@@ -29,27 +10,7 @@ struct WorksetEntry: Identifiable, Hashable, Codable, Sendable {
     }
 }
 
-struct Workset: Identifiable, Codable, Equatable, Sendable {
-    let id: UUID
-    var name: String
-    var entries: [WorksetEntry]
-    var isFavorite: Bool
-
-    init(id: UUID = UUID(), name: String, entries: [WorksetEntry], isFavorite: Bool = false) {
-        self.id = id
-        self.name = name
-        self.entries = entries
-        self.isFavorite = isFavorite
-    }
-}
-
-enum WorksetSort: String, Codable, CaseIterable, Sendable {
-    case manual, name, favorites
-}
-
-enum WorksetError: LocalizedError, Equatable {
-    case invalidName, duplicateName, empty, duplicateEntry, notFound, unreadable
-
+extension WorksetError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .invalidName:
@@ -73,27 +34,17 @@ enum WorksetError: LocalizedError, Equatable {
 
 @MainActor
 final class WorksetStore: ObservableObject {
-    static let storageKey = "SelectiveRemote.worksets.v1"
-    static let maximumNameLength = 80
-
-    /// Kept in the current local workspace, separate from profiles and synced Vault records.
-    private struct Archive: Codable {
-        var version = 1
-        var items: [Workset] = []
-        var selectedID: UUID?
-        var sortOrder: WorksetSort = .manual
-    }
+    static let storageKey = WorksetArchive.storageKey
+    static let maximumNameLength = WorksetArchive.maximumNameLength
 
     private let defaults: UserDefaults
-    @Published private var state = Archive()
+    @Published private var state = WorksetArchive()
     @Published private(set) var isReadOnly = false
 
     init(defaults: UserDefaults) {
         self.defaults = defaults
         guard let saved = defaults.object(forKey: Self.storageKey) else { return }
-        guard let data = saved as? Data,
-              let archive = try? JSONDecoder().decode(Archive.self, from: data),
-              archive.version == 1, Self.isValid(archive) else {
+        guard let archive = WorksetArchive.decode(saved) else {
             isReadOnly = true
             return
         }
@@ -129,7 +80,7 @@ final class WorksetStore: ObservableObject {
     func save(id: UUID?, name: String, entries: [WorksetEntry]) throws -> UUID {
         guard !isReadOnly else { throw WorksetError.unreadable }
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        try Self.validate(name: name, entries: entries)
+        try WorksetArchive.validate(name: name, entries: entries)
         guard !items.contains(where: { $0.id != id && $0.name.lowercased() == name.lowercased() }) else {
             throw WorksetError.duplicateName
         }
@@ -188,27 +139,7 @@ final class WorksetStore: ObservableObject {
         }
     }
 
-    private static func validate(name: String, entries: [WorksetEntry]) throws {
-        guard !name.isEmpty, name.count <= maximumNameLength,
-              name.rangeOfCharacter(from: .controlCharacters.union(.newlines)) == nil else {
-            throw WorksetError.invalidName
-        }
-        guard !entries.isEmpty else { throw WorksetError.empty }
-        guard Set(entries).count == entries.count else { throw WorksetError.duplicateEntry }
-    }
-
-    private static func isValid(_ archive: Archive) -> Bool {
-        var ids = Set<UUID>()
-        var names = Set<String>()
-        for item in archive.items {
-            guard ids.insert(item.id).inserted, names.insert(item.name.lowercased()).inserted,
-                  item.name == item.name.trimmingCharacters(in: .whitespacesAndNewlines),
-                  (try? validate(name: item.name, entries: item.entries)) != nil else { return false }
-        }
-        return archive.selectedID.map(ids.contains) ?? ids.isEmpty
-    }
-
-    private func update(_ change: (inout Archive) -> Void) {
+    private func update(_ change: (inout WorksetArchive) -> Void) {
         guard !isReadOnly else { return }
         var next = state
         change(&next)
