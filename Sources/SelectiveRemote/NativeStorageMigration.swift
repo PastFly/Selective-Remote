@@ -179,12 +179,34 @@ enum NativeStorageMigration {
             guard let current = before as? [String], let after = restored[target] as? [String],
                   Set(current).isSubset(of: Set(after)) else { throw MigrationError.unsafeRestore }
         }
+        // Migration checkpoints stay local. The envelope's plist key order can
+        // vary across launches, even for an empty workspace. Check both seals
+        // independently and require identical workspace IDs and bytes.
+        if values[workspaceSnapshotKey] != nil || values[workspaceMarkerKey] != nil {
+            guard try workspaceCheckpoint(values) == workspaceCheckpoint(existing)
+            else { throw MigrationError.unsafeRestore }
+        }
         for (key, value) in values where key.hasPrefix(prefix) {
+            if key == workspaceSnapshotKey || key == workspaceMarkerKey { continue }
             if key == worksets || legacyKeys.contains(key) || targets.contains(key) || ignoredBackupMetadata.contains(key)
                 || key == snapshotKey || key == markerKey || key == restoreJournalKey || key == snippetJournalKey { continue }
             guard let current = existing[key], equal(current, value) else { throw MigrationError.unsafeRestore }
         }
         return restored
+    }
+
+    private static func workspaceCheckpoint(_ values: [String: Any]) throws -> [String: Data] {
+        guard let bytes = values[workspaceSnapshotKey] as? Data,
+              values[workspaceMarkerKey] as? String == "complete:" + digest(bytes),
+              let snapshot = (try? decodeEnvelope(bytes)) as? [String: Data]
+        else { throw MigrationError.unsafeRestore }
+        for (key, data) in snapshot {
+            guard let id = UUID(uuidString: String(key.dropFirst(workspacePrefix.count))),
+                  key == workspacePrefix + id.uuidString,
+                  (try? JSONSerialization.jsonObject(with: data)) is [String: Any]
+            else { throw MigrationError.unsafeRestore }
+        }
+        return snapshot
     }
 
     static func prepare(_ defaults: any NativePreferencesAccess) throws {
