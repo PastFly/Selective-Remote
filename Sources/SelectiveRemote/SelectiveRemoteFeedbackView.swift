@@ -62,6 +62,18 @@ struct SelectiveRemoteFeedbackDraft {
         return fields.map { "\($0.label) · \($0.value)" }.joined(separator: "\n")
     }
 
+    var confirmationMessage: String {
+        let details = kind == .idea
+            ? UpdateLocalization.text(ru: "Вставьте скопированный текст в форму идеи.",
+                                      en: "Paste your copied draft into the idea form.")
+            : (previewText ?? "")
+        let next = UpdateLocalization.text(
+            ru: "GitHub может попросить вас войти. Публикация произойдёт только после отправки формы на GitHub.",
+            en: "GitHub may ask you to sign in. Nothing is published until you submit the form on GitHub."
+        )
+        return details + "\n\n" + next
+    }
+
     @discardableResult
     func openForm(confirmed: Bool, using open: (URL) -> Void) -> Bool {
         guard confirmed else { return false }
@@ -83,13 +95,20 @@ final class SelectiveRemoteFeedbackIdeaDraft: ObservableObject {
     @Published var text = ""
 }
 
+// The language switch recreates the SwiftUI subtree. Keep the opt-in alive
+// for this presentation only, never for the next report.
+@MainActor
+final class SelectiveRemoteFeedbackReport: ObservableObject {
+    @Published var errorCode: SelectiveRemoteFeedbackErrorCode?
+}
+
 struct SelectiveRemoteFeedbackView: View {
     let kind: SelectiveRemoteFeedbackKind
     @ObservedObject var ideaDraft: SelectiveRemoteFeedbackIdeaDraft
+    @ObservedObject var report: SelectiveRemoteFeedbackReport
     let onClose: @MainActor () -> Void
 
     @Environment(\.openURL) private var openURL
-    @State private var errorCode: SelectiveRemoteFeedbackErrorCode?
     @State private var reviewedDraft: SelectiveRemoteFeedbackDraft?
     @State private var confirming = false
     @State private var couldNotOpenBrowser = false
@@ -101,7 +120,7 @@ struct SelectiveRemoteFeedbackView: View {
             kind: kind,
             version: "\(AppBuildInfo.version) (\(AppBuildInfo.build))",
             macOS: "\(os.majorVersion).\(os.minorVersion).\(os.patchVersion)",
-            errorCode: errorCode,
+            errorCode: report.errorCode,
             ideaText: kind == .idea ? ideaDraft.text : ""
         )
     }
@@ -121,8 +140,8 @@ struct SelectiveRemoteFeedbackView: View {
         let currentDraft = draft
         VStack(alignment: .leading, spacing: 14) {
             if kind == .bug {
-                Picker(UpdateLocalization.text(ru: "Код ошибки FreeRDP", en: "FreeRDP Error Code"),
-                       selection: $errorCode) {
+                Picker(UpdateLocalization.text(ru: "Код FreeRDP", en: "FreeRDP Code"),
+                       selection: $report.errorCode) {
                     Text(UpdateLocalization.text(ru: "Без кода", en: "No Code"))
                         .tag(SelectiveRemoteFeedbackErrorCode?.none)
                     ForEach(SelectiveRemoteFeedbackErrorCode.allCases, id: \.self) { code in
@@ -222,12 +241,7 @@ struct SelectiveRemoteFeedbackView: View {
             }
             Button(UpdateLocalization.text(ru: "Отмена", en: "Cancel"), role: .cancel) {}
         } message: { reviewed in
-            if reviewed.kind == .idea {
-                Text(UpdateLocalization.text(ru: "Откроется шаблон идеи. Вставьте скопированный текст в форму.",
-                                              en: "The idea template will open. Paste your draft into the form."))
-            } else if let preview = reviewed.previewText {
-                Text(preview)
-            }
+            Text(reviewed.confirmationMessage)
         }
         .alert(UpdateLocalization.text(ru: "Не удалось открыть браузер", en: "Could Not Open the Browser"),
                isPresented: $couldNotOpenBrowser) {

@@ -5,6 +5,45 @@ import Testing
 @Suite("Sync presentation")
 @MainActor
 struct SyncPresentationTests {
+    @Test("A retry is not a recovery and each scope clears only its own failure")
+    func cloudIndicatorRecovery() {
+        let store = SyncPresentationStore()
+        store.begin(.personal)
+        store.recordPersonalPending()
+        store.recordTeamReport(.init())
+        #expect(!store.hasUnresolvedFailure)
+
+        store.recordPersonalFailure(.transientFailure)
+        for _ in 0..<3 {
+            store.begin(.personal)
+            #expect(store.aggregate == .syncing)
+            #expect(store.hasUnresolvedFailure)
+            store.recordPersonalFailure(.transientFailure)
+        }
+        store.recordPersonalPending()
+        store.recordPersonalUnknown()
+        #expect(store.hasUnresolvedFailure)
+        store.recordTeamReport(.init(scannedVaults: 1, pendingWrappers: 1))
+        let token = UUID()
+        store.beginTeamCycle(token: token)
+        store.recordPersonalSuccess(revision: 2)
+        #expect(store.hasUnresolvedFailure)
+        store.completeTeamCycle(.init(), token: token)
+        #expect(store.hasUnresolvedFailure)
+        store.recordTeamReport(.init(scannedVaults: 1, synchronizedVaults: 1))
+        #expect(!store.hasUnresolvedFailure)
+
+        store.recordPersonalFailure(.conflict)
+        store.begin(.personal)
+        #expect(store.hasUnresolvedFailure)
+        store.setPrerequisite(.personal, lifecycle: .disabled)
+        #expect(!store.hasUnresolvedFailure)
+        store.recordTeamFailure()
+        store.begin(.team)
+        store.invalidateSession()
+        #expect(!store.hasUnresolvedFailure)
+    }
+
     @Test("An unconfirmed session cleanup remains visible across account changes")
     func cleanupWarningSurvivesAccountChanges() {
         let store = SyncPresentationStore()

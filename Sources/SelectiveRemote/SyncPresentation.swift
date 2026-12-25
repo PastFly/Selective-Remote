@@ -10,6 +10,10 @@ enum SyncLifecycle: Equatable, Sendable {
     case security, error, conflict, offline, syncing, pending, synced, unknown
     case signedOut, locked, disabled, setupRequired, initialDownloadRequired
 
+    var isFailure: Bool {
+        self == .security || self == .error || self == .conflict
+    }
+
     var priority: Int {
         switch self {
         case .security: 7
@@ -96,12 +100,13 @@ struct SyncScopeSnapshot: Equatable, Sendable {
     let pendingLocalChanges: Bool?
     let materialization: SyncMaterialization
     let checkedVaultCount: Int?
+    let hasUnresolvedFailure: Bool
 
     init(scope: SyncScope, lifecycle: SyncLifecycle, issue: SyncIssue?,
          lastConfirmedAt: Date?, appliedRevision: Int?,
          observedRemoteRevision: Int?, observedAt: Date?,
          pendingLocalChanges: Bool?, materialization: SyncMaterialization,
-         checkedVaultCount: Int? = nil) {
+         checkedVaultCount: Int? = nil, previousFailure: Bool = false) {
         self.scope = scope
         self.lifecycle = lifecycle
         self.issue = issue
@@ -112,6 +117,14 @@ struct SyncScopeSnapshot: Equatable, Sendable {
         self.pendingLocalChanges = pendingLocalChanges
         self.materialization = materialization
         self.checkedVaultCount = checkedVaultCount
+        // A check in progress isn't evidence of recovery. Keep this cue local
+        // to the affected scope without changing its lifecycle or notifications.
+        switch lifecycle {
+        case .syncing, .pending, .unknown, .offline:
+            hasUnresolvedFailure = previousFailure
+        default:
+            hasUnresolvedFailure = lifecycle.isFailure
+        }
     }
 
     static func unknown(_ scope: SyncScope) -> Self {
@@ -147,9 +160,11 @@ final class SyncPresentationStore: ObservableObject {
     func reportUnconfirmedSessionCleanup() { unconfirmedSessionCleanup = true }
     func acknowledgeUnconfirmedSessionCleanup() { unconfirmedSessionCleanup = false }
 
+    var hasUnresolvedFailure: Bool { personal.hasUnresolvedFailure || team.hasUnresolvedFailure }
+
     var aggregate: SyncLifecycle {
         let scopes = [personal.lifecycle, team.lifecycle]
-        if let urgent = scopes.filter({ [.security, .error, .conflict].contains($0) })
+        if let urgent = scopes.filter(\.isFailure)
             .max(by: { $0.priority < $1.priority }) { return urgent }
         for prerequisite in [SyncLifecycle.locked, .signedOut, .setupRequired, .initialDownloadRequired, .disabled] {
             if scopes.contains(prerequisite) { return prerequisite }
@@ -327,7 +342,8 @@ final class SyncPresentationStore: ObservableObject {
                      pendingLocalChanges: lifecycle == .synced ? false : nil,
                      materialization: report.pendingWrappers > 0 || report.rotations > 0
                         ? .hiddenFailClosed : lifecycle == .synced ? .confirmed : .unknown,
-                     checkedVaultCount: report.scannedVaults > 0 ? report.scannedVaults : nil)
+                     checkedVaultCount: report.scannedVaults > 0 ? report.scannedVaults : nil,
+                     previousFailure: team.hasUnresolvedFailure)
     }
 
     func recordTeamFailure(_ issue: SyncIssue = .unknownFailure) {
@@ -364,7 +380,8 @@ final class SyncPresentationStore: ObservableObject {
                                      observedRemoteRevision: old.observedRemoteRevision,
                                      observedAt: Date(), pendingLocalChanges: pending,
                                      materialization: old.materialization,
-                                     checkedVaultCount: old.checkedVaultCount)
+                                     checkedVaultCount: old.checkedVaultCount,
+                                     previousFailure: old.hasUnresolvedFailure)
         if scope == .personal { personal = next } else { team = next }
     }
 }

@@ -5,6 +5,7 @@ struct AppSettingsView: View {
     @ObservedObject var model: AppModel
     @ObservedObject var appearance: AppAppearanceStore
     @ObservedObject var appLock: AppLockStore
+    let showFeedback: (SelectiveRemoteFeedbackKind) -> Void
     @AppStorage("SelectiveRemote.settings.selected-tab.v1", store: NativeCloudWorkspace.current.defaults) private var selectedTab = "appearance"
     @AppStorage("SelectiveRemote.sidebar-host-quick-access-visible.v1", store: NativeCloudWorkspace.current.defaults)
     private var showsHostShelf = true
@@ -48,6 +49,20 @@ struct AppSettingsView: View {
             BackupSettingsView(model: model)
                 .tabItem { Label(language.localized("settings.tab.backup"), systemImage: "externaldrive.badge.timemachine") }
                 .tag("backup")
+
+            Form {
+                Section {
+                    Button(SelectiveRemoteFeedbackKind.bug.title, systemImage: "exclamationmark.bubble") {
+                        showFeedback(.bug)
+                    }
+                    Button(SelectiveRemoteFeedbackKind.idea.title, systemImage: "lightbulb") {
+                        showFeedback(.idea)
+                    }
+                }
+            }
+            .formStyle(.grouped)
+            .tabItem { Label(UpdateLocalization.text(ru: "Помощь", en: "Help"), systemImage: "questionmark.circle") }
+            .tag("help")
         }
         .id(language.selection)
         .frame(minWidth: 760, idealWidth: 820, minHeight: 600, idealHeight: 680)
@@ -67,6 +82,8 @@ private struct UpdateSettingsView: View {
 
     var body: some View {
         Form {
+            if model.availableUpdateVersion != nil { actions }
+
             Section("Версия приложения") {
                 LabeledContent("Установлено") {
                     Text(installedVersionText).monospacedDigit()
@@ -152,26 +169,28 @@ private struct UpdateSettingsView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            Section("Действия") {
-                HStack {
-                    Button("Проверить сейчас", systemImage: "arrow.clockwise") {
-                        model.checkForUpdatesFromSettings()
-                    }
-                    .disabled(model.isCheckingForUpdates)
-                    Spacer()
-                    if model.availableUpdateManifest != nil {
-                        Button("Что нового") { model.openAvailableReleaseNotes() }
-                    } else {
-                        Button("История версий") { model.openInstalledReleaseNotes() }
-                    }
-                }
-                if model.availableUpdateVersion != nil {
-                    UpdateExperiencePopover(model: model)
-                        .frame(maxWidth: .infinity)
-                }
-            }
+            if model.availableUpdateVersion == nil { actions }
         }
         .formStyle(.grouped)
+    }
+
+    private var actions: some View {
+        Section(UpdateLocalization.text(ru: "Действия", en: "Actions")) {
+            HStack {
+                Button(UpdateLocalization.text(ru: "Проверить сейчас", en: "Check Now"), systemImage: "arrow.clockwise") {
+                    model.checkForUpdatesFromSettings()
+                }
+                .disabled(model.isCheckingForUpdates)
+                Spacer()
+                if model.availableUpdateManifest == nil {
+                    Button(UpdateLocalization.text(ru: "История версий", en: "Version History")) { model.openInstalledReleaseNotes() }
+                }
+            }
+            if model.availableUpdateVersion != nil {
+                UpdateExperiencePopover(model: model)
+                    .frame(maxWidth: .infinity)
+            }
+        }
     }
 
     private var installedVersionText: String {

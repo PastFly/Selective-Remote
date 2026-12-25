@@ -334,6 +334,7 @@ struct ConnectionCenterView: View {
     let onReconnect: (ConnectionCenterSource) -> Void
     let onDisconnect: (ConnectionCenterSource) -> Void
     let onRefresh: () -> Void
+    let openWorksets: () -> Void
 
     @State private var selectedItemID: String?
     @State private var filter = ConnectionCenterPreferences.restoredTypeFilter()
@@ -471,16 +472,26 @@ struct ConnectionCenterView: View {
                     en: "Connection Center"
                 ))
                     .font(.system(size: 30, weight: .bold, design: .rounded))
-                Text("Единое состояние активных RDP, SSH, SFTP и Forwarding-подключений")
+                Text(UpdateLocalization.text(
+                    ru: "Активные сеансы RDP, SSH, SFTP и туннели",
+                    en: "Active RDP, SSH and SFTP sessions and tunnels"
+                ))
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer()
+            Button(action: openWorksets) {
+                Label(MainArea.worksets.title, systemImage: MainArea.worksets.systemImage)
+                    .labelStyle(.iconOnly)
+            }
+            .help(MainArea.worksets.title)
+            .accessibilityIdentifier("connection-center.worksets")
             Button(action: onRefresh) {
                 Image(systemName: "arrow.clockwise")
             }
-            .help("Обновить runtime state")
+            .help(UpdateLocalization.text(ru: "Обновить состояние сеансов", en: "Refresh session status"))
+            .accessibilityLabel(UpdateLocalization.text(ru: "Обновить состояние сеансов", en: "Refresh session status"))
         }
     }
 

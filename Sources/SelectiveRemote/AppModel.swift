@@ -240,6 +240,15 @@ enum RDPSessionPhase: String, Equatable {
     case starting = "Запускается"
     case connected = "Подключено"
     case disconnecting = "Отключается"
+
+    func localizedTitle(english: Bool = UpdateLocalization.usesEnglish) -> String {
+        guard english else { return rawValue }
+        return switch self {
+        case .starting: "Starting"
+        case .connected: "Connected"
+        case .disconnecting: "Disconnecting"
+        }
+    }
 }
 
 enum RDPSessionInterruption: Equatable {
@@ -367,6 +376,15 @@ final class AppModel: NSObject, ObservableObject {
     @Published var proxyPassword = ""
     @Published var searchText = ""
     @Published var quickConnectPresented = false
+    let worksets = WorksetStore(defaults: NativeCloudWorkspace.current.defaults)
+    @Published var requestedWorksetID: UUID?
+
+    func showWorkset(_ id: UUID) {
+        guard worksets.items.contains(where: { $0.id == id }) else { return }
+        worksets.select(id)
+        requestedWorksetID = id
+    }
+
     @Published var profileSortMode: ProfileSortMode {
         didSet { workspaceDefaults.set(profileSortMode.rawValue, forKey: sortModeKey) }
     }
@@ -2159,11 +2177,7 @@ final class AppModel: NSObject, ObservableObject {
     func selectProfile(_ id: UUID) {
         selectedProfileID = id
         if let session = sessions[id] {
-            statusMessage = switch session.phase {
-            case .starting: UpdateLocalization.text(ru: "Запускается", en: "Starting")
-            case .connected: UpdateLocalization.text(ru: "Подключено", en: "Connected")
-            case .disconnecting: UpdateLocalization.text(ru: "Отключается", en: "Disconnecting")
-            }
+            statusMessage = session.phase.localizedTitle()
         } else if let profile = profiles.first(where: { $0.id == id }) {
             statusMessage = UpdateLocalization.text(ru: "\(profile.connectionType.title)-профиль выбран", en: "\(profile.connectionType.title) profile selected")
         }

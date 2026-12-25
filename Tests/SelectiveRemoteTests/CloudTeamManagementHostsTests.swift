@@ -64,13 +64,24 @@ struct CloudTeamManagementHostsTests {
         #expect(!jump.matchesSearch("rdp"))
     }
 
-    private func host(_ name: String, teamID: UUID, vaultID: UUID) -> SelectiveRemoteTeamHost {
+    @Test("The directory identifies same-named hosts by Vault and keeps folder context in search")
+    func directoryContext() {
+        let teamID = UUID()
+        let north = host("Relay", teamID: teamID, vaultID: UUID(), vaultName: "North")
+        let south = host("Relay", teamID: teamID, vaultID: UUID(), vaultName: "South")
+        #expect(north.directoryContext(showsFolder: false) == "North")
+        #expect(south.directoryContext(showsFolder: false) == "South")
+        #expect(north.directoryContext(showsFolder: true) == "North · Ops/Bastions")
+        #expect(south.directoryContext(showsFolder: true) == "South · Ops/Bastions")
+    }
+
+    private func host(_ name: String, teamID: UUID, vaultID: UUID, vaultName: String = "Operations") -> SelectiveRemoteTeamHost {
         var profile = ConnectionProfile(connectionType: .ssh)
         profile.friendlyName = name
         profile.group = "Ops/Bastions"
         profile.host = "qa.example.invalid"
         return .init(id: UUID(), recordID: UUID(), teamID: teamID, teamName: "Platform",
-                     role: .viewer, vaultID: vaultID, vaultName: "Operations", revision: 1,
+                     role: .viewer, vaultID: vaultID, vaultName: vaultName, revision: 1,
                      keyGeneration: 1, modifiedAt: "2026-12-18T00:00:00Z", address: profile.host,
                      profile: profile, credentials: .empty)
     }

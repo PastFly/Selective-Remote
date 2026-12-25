@@ -69,5 +69,6 @@ with tempfile.TemporaryDirectory(prefix='sr-native-collections-', dir='/private/
     (work / 'main.swift').write_text(main)
     env = dict(os.environ, CLANG_MODULE_CACHE_PATH=str(work / 'cache'))
     subprocess.run(['swiftc', '-module-cache-path', str(work / 'cache'), '-o', str(work / 'fixture'), str(work / 'main.swift'),
-                    str(repo / 'Sources/SelectiveRemote/NativeStorageMigration.swift')], check=True, env=env)
+                    str(repo / 'Sources/SelectiveRemote/NativeStorageMigration.swift'),
+                    str(repo / 'Sources/SelectiveRemote/WorksetArchive.swift')], check=True, env=env)
     raise SystemExit(subprocess.run([str(work / 'fixture')], env=env).returncode)

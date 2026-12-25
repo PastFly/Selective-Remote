@@ -5,6 +5,7 @@ struct SelectiveRemoteWorkspaceActions: View {
     // Connection Center also observes pane changes independently of the app model.
     @ObservedObject var sftpWorkspace: SFTPWorkspaceModel
     let compact: Bool
+    let openWorksets: () -> Void
     let openConnectionCenter: () -> Void
 
     var body: some View {
@@ -38,6 +39,13 @@ struct SelectiveRemoteWorkspaceActions: View {
             .help("\(quickTitle) (⌘K)")
             .accessibilityLabel(quickTitle)
             .accessibilityIdentifier("workspace.toolbar.quick-connect")
+
+            Button(action: openWorksets) {
+                Label(MainArea.worksets.title, systemImage: MainArea.worksets.systemImage)
+            }
+            .help(MainArea.worksets.title)
+            .accessibilityLabel(MainArea.worksets.title)
+            .accessibilityIdentifier("workspace.toolbar.worksets")
 
             Button(action: openConnectionCenter) {
                 Label("\(sessionsTitle) · \(count)", systemImage: "rectangle.stack")

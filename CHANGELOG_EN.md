@@ -1,3 +1,27 @@
+## 0.32.19
+
+Changes since Community 0.32.18-beta.1 (228).
+
+- Group RDP, SSH and SFTP profiles into a workset for a task. Rename, duplicate, star or remove it without deleting profiles. Find a workset with ⌘K, preview its contents and choose each connection yourself.
+- Renaming a profile updates every workset that uses it. A deleted profile appears as unavailable. Choose its replacement in the editor. A new host with the same name never takes its place automatically.
+- Quick Connect keeps an explicit SSH destination such as user@host:2222 visible even when it matches a workset name. Use the arrow keys and Return to preview a workset. Use the separate Connect button to start SSH.
+- SFTP opens the intended pane in a narrow window. Connection Center shows which RDP sessions are active.
+- Encrypted backups include local worksets, their order and the current selection. Offline restore validates the format and identifiers. Older backups without worksets leave existing sets intact. In-app restore remains unavailable until writes can be safely paused.
+- Personal Vault preserves custom RDP ports. Independent edits to a name and port can be combined. If two clients change the same field, keep a copy of your edits, compare the record on Mac and the web, then retry sync.
+- Community requires macOS 15 or later on Apple silicon. The package is signed ad hoc without Apple notarization. macOS may block launch. Cloud web changes ship separately.
+
+## 0.32.18
+
+- Once the Windows desktop is open, disconnecting from RDP or signing out of Windows no longer triggers a false connection error.
+- Fixed RDP display selection for two identical monitors stacked vertically. The upper and lower displays now follow the same order as the display picker.
+- Click anywhere on the Cloud icon to open its menu. After a sync error, the indicator stays red until a new check confirms recovery.
+- All four notification filters fit on two rows in narrow windows.
+- Report a bug or suggest an idea from Settings → Help. Switching languages keeps the selected FreeRDP code in an open report.
+- Each team host now shows its Vault name, and search results also show its folder. Press Return to open the selected entry in Hosts. In the search field, Return opens the only match.
+- For signed updates that support in-app installation, the Install button now appears at the top of Settings → Updates.
+- If an update takes time to open or fails to launch, the helper shows its startup status. You can locate the verified copy in Applications and restore the previous version when it is safe to do so.
+- This Community build is not notarized by Apple. macOS may block launch. The 0.32.17 helper handles the first update from that version. The new recovery actions apply to subsequent updates from 0.32.18.
+
 ## 0.32.17
 
 - Team Management opens in a separate, resizable window. Its Hosts tab shows folders and connections for the selected team. Search for a host and open it in the main window.
