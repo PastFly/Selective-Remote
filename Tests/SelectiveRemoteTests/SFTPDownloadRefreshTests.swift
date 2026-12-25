@@ -81,6 +81,52 @@ func sftpDownloadRefreshKeepsSelection() async throws {
     #expect(local.sortDirection == .descending)
 }
 
+@Test("Download refresh keeps the latest selection during transfer and overlapping listings")
+@MainActor
+func sftpDownloadRefreshTracksSelectionInFlight() async throws {
+    let root = try temporarySFTPFolder()
+    defer { try? FileManager.default.removeItem(at: root) }
+    for name in ["a.bin", "b.bin", "hidden.txt"] {
+        try Data([0]).write(to: root.appendingPathComponent(name))
+    }
+    let tab = SFTPWorkspaceTab(leftKind: .local, rightKind: .remote)
+    let local = tab.left.session.local
+    let transfers = tab.right.session.transfers
+    local.navigate(to: root)
+    try await waitForSFTPRefresh { !local.isBusy }
+    let a = try #require(local.entries.first(where: { $0.name == "a.bin" })?.id)
+    let b = try #require(local.entries.first(where: { $0.name == "b.bin" })?.id)
+    local.selectedEntryIDs = [a]
+    let release = DispatchSemaphore(value: 0)
+    defer { release.signal() }
+    let file = root.appendingPathComponent("fixture.bin")
+    transfers.enqueue(queuedDownload(file) { _ in
+        guard release.wait(timeout: .now() + 5) == .success else { throw CocoaError(.fileWriteUnknown) }
+        return true
+    })
+    try await waitForSFTPRefresh { transfers.items.first?.phase == .running }
+    local.selectedEntryIDs = [b]
+    local.filterText = ".bin"
+    local.sortDirection = .descending
+    release.signal()
+    try await waitForSFTPRefresh { transfers.completedCount == 1 && !local.isBusy }
+    #expect(local.entries.map(\.name) == ["fixture.bin", "b.bin", "a.bin"])
+    #expect(local.selectedEntryIDs == [b])
+    #expect(local.filterText == ".bin")
+    #expect(local.sortDirection == .descending)
+
+    // Start both reads and change selection on the same actor turn, before either can apply.
+    for latest in [Set([a]), Set<String>()] {
+        local.reload()
+        local.reload(preservingSelection: true)
+        try #require(local.isBusy)
+        local.selectedEntryIDs = latest
+        try await waitForSFTPRefresh { !local.isBusy }
+        #expect(local.selectedEntryIDs == latest)
+        #expect(local.entries.map(\.name) == ["fixture.bin", "b.bin", "a.bin"])
+    }
+}
+
 @Test("A download cannot navigate or refresh a different local folder")
 @MainActor
 func sftpDownloadRefreshRespectsNavigation() async throws {
@@ -116,6 +162,54 @@ func sftpDownloadRefreshRespectsNavigation() async throws {
     #expect(local.selectedEntryIDs == [selected])
 }
 
+@Test("Keep both reserves names across pending uploads and remote copies")
+@MainActor
+func sftpRemotePendingNames() throws {
+    let root = try temporarySFTPFolder()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let file = root.appendingPathComponent("fixture.bin")
+    try Data([0]).write(to: file)
+    var profile = ConnectionProfile(connectionType: .ssh)
+    profile.host = "sftp.example.invalid"
+    profile.username = "test"
+    let settings = try SSHConnectionSettings(profile: profile, identity: nil)
+    let transfers = SFTPTransferQueue()
+    let remote = SFTPBrowserModel(transfers: transfers)
+    let payload = SFTPRemoteDragPayload(
+        profileID: settings.profileID, remotePath: "/source/fixture.bin", name: "fixture.bin", isDirectory: false
+    )
+    // Three separate actions target the same directory before any transfer starts.
+    remote.upload(localURLs: [file], settings: settings)
+    remote.copyRemote(payload: payload, sourceSettings: settings, destinationSettings: settings)
+    remote.upload(localURLs: [file], settings: settings)
+    remote.upload(localURLs: [file], to: "/other", settings: settings)
+    transfers.cancelAll()
+    let marker = UpdateLocalization.text(ru: "копия", en: "copy")
+    #expect(transfers.items.map(\.destination) == [
+        "fixture.bin", "\(settings.host):fixture \(marker).bin", "fixture \(marker) 2.bin", "/other/fixture.bin"
+    ])
+    remote.upload(localURLs: [file], settings: settings)
+    transfers.cancelAll()
+    #expect(transfers.items.last?.destination == "fixture.bin")
+
+    transfers.clearFinished()
+    transfers.conflictPolicy = .skip
+    remote.upload(localURLs: [file, file], settings: settings)
+    remote.copyRemote(payload: payload, sourceSettings: settings, destinationSettings: settings)
+    remote.upload(localURLs: [file], to: "/other", settings: settings)
+    transfers.cancelAll()
+    #expect(transfers.items.map(\.destination) == ["fixture.bin", "/other/fixture.bin"])
+    let first = try #require(transfers.items.first)
+    remote.copyRemote(payload: payload, sourceSettings: settings, destinationSettings: settings)
+    defer { transfers.cancelAll() }
+    transfers.retry(first.id)
+    #expect(transfers.items.first?.phase == .cancelled)
+    #expect(transfers.items.first?.errorMessage?.isEmpty == false)
+    #expect(transfers.activeCount == 1)
+    transfers.retry(transfers.items[1].id) // A different directory is still safe.
+    #expect(transfers.items[1].phase == .queued)
+}
+
 @Test("A failed download does not alter the local list until a successful retry")
 @MainActor
 func sftpDownloadRefreshOnlyAfterSuccess() async throws {
@@ -145,6 +239,58 @@ func sftpDownloadRefreshOnlyAfterSuccess() async throws {
     #expect(local.currentDirectory == root.standardizedFileURL)
     #expect(local.filterText == ".bin")
     #expect(local.selectedEntryIDs == [selected])
+}
+
+@Test("SFTP remote conflict checks include filtered files")
+@MainActor
+func sftpRemoteConflictsRespectListing() throws {
+    let root = try temporarySFTPFolder()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let file = root.appendingPathComponent("fixture.bin")
+    try Data([0]).write(to: file)
+    var profile = ConnectionProfile(connectionType: .ssh)
+    profile.host = "sftp.example.invalid"
+    profile.username = "test"
+    let settings = try SSHConnectionSettings(profile: profile, identity: nil)
+    let transfers = SFTPTransferQueue()
+    let remote = SFTPBrowserModel(transfers: transfers)
+    let listing = ["fixture.bin", "fixture копия.bin", "fixture copy.bin"].map {
+        SFTPRemoteEntry(name: $0, isDirectory: false, isSymbolicLink: false, size: 1,
+                        permissions: "", owner: "", group: "", modifiedText: "", modificationDate: nil)
+    }
+    remote.applyListing(listing, at: "/qa")
+    remote.filterText = "fixture.bin"
+    #expect(remote.entries.map(\.name) == ["fixture.bin"])
+    let source = listing[0]
+    let payload = SFTPRemoteDragPayload(
+        profileID: settings.profileID, remotePath: "/source/fixture.bin", name: source.name, isDirectory: false
+    )
+    // Cancel each queued transfer before yielding MainActor. No transport runs.
+    for action in [
+        { remote.upload(localURLs: [file], settings: settings) },
+        { remote.copyRemote([source], from: "/source", sourceSettings: settings, destinationSettings: settings) },
+        { remote.copyRemote(payload: payload, sourceSettings: settings, destinationSettings: settings) }
+    ] {
+        action()
+        transfers.cancelAll()
+        let item = try #require(transfers.items.first)
+        #expect(item.phase == .cancelled)
+        #expect(item.destination.hasSuffix(" 2.bin"))
+        transfers.clearFinished()
+    }
+    remote.filterText = "no matches"
+    #expect(remote.entries.isEmpty)
+    transfers.conflictPolicy = .skip
+    remote.upload(localURLs: [file], settings: settings)
+    remote.copyRemote([source], from: "/source", sourceSettings: settings, destinationSettings: settings)
+    remote.copyRemote(payload: payload, sourceSettings: settings, destinationSettings: settings)
+    transfers.cancelAll()
+    #expect(transfers.items.isEmpty)
+    transfers.clearFinished()
+    transfers.conflictPolicy = .replace
+    remote.upload(localURLs: [file], settings: settings)
+    transfers.cancelAll()
+    #expect(transfers.items.map(\.destination) == ["/qa/fixture.bin"])
 }
 
 @Test("Copy, internal drag and typed drops queue downloads to the resolved local destination")
@@ -196,6 +342,47 @@ func sftpDownloadRefreshUsesResolvedDestination() async throws {
     }
     #expect(try Data(contentsOf: original) == Data([0]))
     #expect(local.entries.count == 3)
+}
+
+@Test("SFTP Keep both uses the current language for local and remote copies", arguments: [
+    ("russian", "копия"), ("english", "copy")
+])
+@MainActor
+func sftpKeepBothCopyNames(language: String, suffix: String) throws {
+    LocalizationTestLanguageLock.acquire()
+    defer { LocalizationTestLanguageLock.release() }
+    let key = "SelectiveRemote.applicationLanguage.v1"
+    let previous = UserDefaults.standard.object(forKey: key)
+    defer { UserDefaults.standard.set(previous, forKey: key) }
+
+    UserDefaults.standard.set(language, forKey: key)
+    let root = try temporarySFTPFolder()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let expected = ["fixture.bin", "fixture \(suffix).bin", "fixture \(suffix) 2.bin"]
+    let original = root.appendingPathComponent("fixture.bin")
+    let otherLanguage = root.appendingPathComponent(language == "english" ? "fixture копия.bin" : "fixture copy.bin")
+    try Data([99]).write(to: otherLanguage)
+    for (index, name) in expected.enumerated() {
+        let target = SFTPLocalBrowserModel.availableDestination(
+            directory: root, preferredName: "fixture.bin", isDirectory: false
+        )
+        #expect(target.lastPathComponent == name)
+        try Data([UInt8(index)]).write(to: target, options: .withoutOverwriting)
+    }
+    #expect(try Data(contentsOf: original) == Data([0]))
+    #expect(try Data(contentsOf: otherLanguage) == Data([99]))
+
+    var profile = ConnectionProfile(connectionType: .ssh)
+    profile.host = "sftp.example.invalid"
+    profile.username = "test"
+    let settings = try SSHConnectionSettings(profile: profile, identity: nil)
+    let transfers = SFTPTransferQueue()
+    let remote = SFTPBrowserModel(transfers: transfers)
+    // Inspect the reserved remote names before yielding MainActor. No transport runs.
+    remote.upload(localURLs: [original, original, original], settings: settings)
+    transfers.cancelAll()
+    #expect(transfers.items.allSatisfy { $0.phase == .cancelled })
+    #expect(transfers.items.map(\.destination) == expected)
 }
 
 @Test("Cancelling a download never refreshes the destination or drops its selection")
@@ -261,4 +448,114 @@ func sftpDownloadRefreshAfterImmediateRetry(lateError: Bool) async throws {
     #expect(transfers.items.first?.phase == .completed)
     #expect(local.entries.map(\.name) == ["fixture.bin"])
     #expect(try Data(contentsOf: file) == Data("synthetic download".utf8))
+}
+
+@Test("Pending downloads reserve local destinations until cancellation", arguments: [
+    SFTPConflictPolicy.rename, .skip, .replace
+])
+@MainActor
+func sftpLocalPendingDownloads(policy: SFTPConflictPolicy) throws {
+    let root = try temporarySFTPFolder()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let other = root.appendingPathComponent("other", isDirectory: true)
+    try FileManager.default.createDirectory(at: other, withIntermediateDirectories: false)
+    var profile = ConnectionProfile(connectionType: .ssh)
+    profile.host = "sftp.example.invalid"
+    profile.username = "test"
+    let settings = try SSHConnectionSettings(profile: profile, identity: nil)
+    let transfers = SFTPTransferQueue()
+    transfers.conflictPolicy = policy
+    defer { transfers.cancelAll() }
+    let browser = SFTPBrowserModel(transfers: transfers)
+    let entry = SFTPRemoteEntry(
+        name: "fixture.bin", isDirectory: false, isSymbolicLink: false, size: 1,
+        permissions: "", owner: "", group: "", modifiedText: "", modificationDate: nil
+    )
+    let payload = SFTPRemoteDragPayload(
+        profileID: settings.profileID, remotePath: "/other/fixture.bin", name: entry.name, isDirectory: false
+    )
+    // Keep Copy and drag on one actor turn. No file exists yet and no transport runs.
+    browser.download(entry, to: root, settings: settings)
+    browser.download(payload: payload, to: root, settings: settings)
+    browser.download(entry, to: root, settings: settings)
+    browser.download(entry, to: other, settings: settings)
+    let marker = UpdateLocalization.text(ru: "копия", en: "copy")
+    let names = switch policy {
+    case .rename: ["fixture.bin", "fixture \(marker).bin", "fixture \(marker) 2.bin"]
+    case .skip: ["fixture.bin"]
+    case .replace: ["fixture.bin", "fixture.bin", "fixture.bin"]
+    }
+    let expected = names.map { root.appendingPathComponent($0).path } + [other.appendingPathComponent(entry.name).path]
+    #expect(transfers.items.map(\.destination) == expected)
+    transfers.cancelAll()
+    browser.download(payload: payload, to: root, settings: settings)
+    #expect(transfers.items.filter { !$0.phase.isTerminal }.map(\.destination) == [root.appendingPathComponent(entry.name).path])
+    let first = try #require(transfers.items.first)
+    transfers.retry(first.id)
+    #expect(transfers.items.first?.phase == .cancelled)
+    #expect(transfers.items.first?.errorMessage?.isEmpty == false)
+    #expect(transfers.activeCount == 1)
+    transfers.cancelAll()
+    transfers.retry(first.id) // The newer operation may have written a partial file.
+    #expect(transfers.items.first?.phase == .cancelled)
+    #expect(transfers.activeCount == 0)
+}
+
+@Test("Pending download paths respect the destination volume's case sensitivity")
+@MainActor
+func sftpLocalPendingCase() throws {
+    let root = try temporarySFTPFolder()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let marker = root.appendingPathComponent("CaseProbe")
+    try Data([0]).write(to: marker)
+    let insensitive = FileManager.default.fileExists(atPath: root.appendingPathComponent("caseprobe").path)
+    let target = root.appendingPathComponent("case.bin")
+    let queue = SFTPTransferQueue()
+    defer { queue.cancelAll() }
+    queue.enqueue(queuedDownload(target))
+    let browser = SFTPBrowserModel(transfers: queue)
+    var profile = ConnectionProfile(connectionType: .ssh)
+    profile.host = "sftp.example.invalid"
+    profile.username = "test"
+    let settings = try SSHConnectionSettings(profile: profile, identity: nil)
+    let entry = SFTPRemoteEntry(
+        name: "CASE.bin", isDirectory: false, isSymbolicLink: false, size: 1,
+        permissions: "", owner: "", group: "", modifiedText: "", modificationDate: nil
+    )
+    queue.conflictPolicy = .skip
+    browser.download(entry, to: root, settings: settings)
+    #expect(queue.activeCount == (insensitive ? 1 : 2))
+    if !insensitive { return }
+    queue.conflictPolicy = .rename
+    browser.download(entry, to: root, settings: settings)
+    #expect(queue.activeCount == 2)
+    let last = try #require(queue.items.last)
+    #expect(last.destination.lowercased() != target.path.lowercased())
+}
+
+@Test("Retry cannot overwrite a completed download that reused the cancelled path")
+@MainActor
+func sftpRetryPreservesNewerFile() async throws {
+    let root = try temporarySFTPFolder()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let target = root.appendingPathComponent("shared.bin")
+    let queue = SFTPTransferQueue()
+    let original = queuedDownload(target)
+    queue.enqueue(original)
+    queue.cancel(original.item.id)
+    let replacement = Data("replacement".utf8)
+    let newer = queuedDownload(target) { resume in
+        guard !resume else { throw CocoaError(.fileWriteUnknown) }
+        try replacement.write(to: target, options: .withoutOverwriting)
+        return false
+    }
+    queue.enqueue(newer)
+    queue.cancel(newer.item.id)
+    queue.retry(newer.item.id)
+    try await waitForSFTPRefresh { queue.completedCount == 1 }
+    queue.retry(original.item.id)
+    try await waitForSFTPRefresh { queue.activeCount == 0 }
+    #expect(queue.items.map(\.phase) == [.cancelled, .completed])
+    #expect(queue.items.first?.errorMessage?.isEmpty == false)
+    #expect(try Data(contentsOf: target) == replacement)
 }
