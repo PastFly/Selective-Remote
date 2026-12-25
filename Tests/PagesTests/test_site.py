@@ -70,6 +70,44 @@ class SiteTests(unittest.TestCase):
                 self.assertNotIn('releases/download/v0.32', content)
                 self.assertFalse(any(a.get('http-equiv','').lower()=='refresh' for t,a in tags))
 
+    def test_manual_prerelease_keeps_stable_download_separate(self):
+        prerelease = 'https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.19-preview.243'
+        for page in PAGES:
+            with self.subTest(page=page):
+                links = self.parsed(page).links
+                alternate = [link for link in links if link[0].get('href') == prerelease]
+                self.assertEqual(len(alternate), 1)
+                attrs, label = alternate[0]
+                self.assertNotIn('download', attrs.get('class', '').split())
+                self.assertIn('0.32.19 (243)', label)
+                html = page.read_text()
+                self.assertIn(f'"downloadUrl": "{RELEASE}"', html)
+                block = html.split('<aside class="prerelease"', 1)[1].split('</aside>', 1)[0]
+                self.assertIn(prerelease, block)
+                self.assertNotIn(RELEASE, block)
+                self.assertIn('Manual install' if page == PAGES[0] else 'Установка вручную', block)
+                self.assertIn('Worksets' if page == PAGES[0] else 'Рабочие наборы', block)
+                self.assertIn('macOS', block)
+                self.assertIn('SHA-256', block)
+                self.assertIn('0.32.17 (213)', html)
+                self.assertIn('datetime="2026-12-21"', html)
+                self.assertIn('⌘K', block)
+                self.assertIn('datetime="2026-12-25"', block)
+                self.assertIn('~/Applications', block)
+                self.assertIn('from /Applications' if page == PAGES[0] else 'из /Applications', block)
+                self.assertIn('Local Network' if page == PAGES[0] else 'локальной сети', block)
+                self.assertIn('Install Stable' if page == PAGES[0] else 'Установка стабильной версии', html)
+
+    def test_manual_prerelease_explains_sftp_selection_and_retry(self):
+        for page, terms in zip(PAGES, (
+            ('SFTP', 'filter, sort order and selection', 'Keep both', 'Skip', 'other tabs', 'hidden by the filter', 'new name before retrying'),
+            ('SFTP', 'фильтр, сортировка и выделение', 'Сохранить оба', 'Пропускать', 'других вкладках', 'скрытые фильтром', 'перед повтором выберите новое имя'),
+        )):
+            with self.subTest(page=page):
+                block = page.read_text().split('<aside class="prerelease"', 1)[1].split('</aside>', 1)[0]
+                for term in terms:
+                    self.assertIn(term, block)
+
     def test_language_link_names_cover_both_visible_labels(self):
         for page in ALL_PAGES:
             with self.subTest(page=page):
