@@ -132,6 +132,7 @@ struct QuickConnectView: View {
         let showRecent = isEmpty && !recentTargets.isEmpty
         let selectedID = results.highlightedID(highlightedWorksetID)
         return List {
+            if let target = results.directTarget { directConnectionSection(target) }
             if !results.matches.isEmpty {
                 Section {
                     ForEach(results.matches) { item in
@@ -146,7 +147,6 @@ struct QuickConnectView: View {
                     }
                 }
             }
-            if let target = results.directTarget { directConnectionSection(target) }
             if showRecent { recentSection }
             if !matchingProfiles.isEmpty { profilesSection }
             if !matchingConfigHosts.isEmpty { configSection }

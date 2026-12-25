@@ -42,4 +42,35 @@ struct WorksetSearchTests {
         #expect(address.directTarget == QuickConnectTarget(username: "qa", host: "host.example", port: 2222))
         #expect(address.highlightedID(nil) == nil)
     }
+
+    @Test(arguments: [
+        "qa@host.example:2222", "ssh qa@host.example:2222", "SSH -p 2222 qa@host.example"
+    ])
+    func explicitAddressKeepsSSHAndWorksetChoices(_ address: String) {
+        let exact = Workset(name: address, entries: daily.entries)
+        let partial = Workset(name: "QA · " + address, entries: other.entries)
+        let results = QuickConnectWorksetSearch(query: "  \(address)  ", worksets: [partial, exact])
+        #expect(results.directTarget == QuickConnectTarget(username: "qa", host: "host.example", port: 2222))
+        #expect(results.matches.map(\.id) == [exact.id, partial.id])
+        #expect(results.highlightedID(nil) == nil)
+        #expect(results.moving(from: nil, by: 1) == exact.id)
+        #expect(results.highlightedID(partial.id) == partial.id)
+    }
+
+    @Test func sshCommandOverridesTitleButKeepsPlainNamePreview() {
+        let item = Workset(name: "SSH Daily", entries: daily.entries)
+        let command = QuickConnectWorksetSearch(query: "ssh daily", worksets: [item])
+        #expect(command.directTarget == QuickConnectTarget(username: "", host: "daily", port: 22))
+        #expect(command.highlightedID(nil) == nil)
+        let name = QuickConnectWorksetSearch(query: "daily", worksets: [item])
+        #expect(name.directTarget == nil)
+        #expect(name.highlightedID(nil) == item.id)
+    }
+
+    @Test func invalidAddressCannotBecomeADirectTarget() {
+        let item = Workset(name: "qa@host.example:70000", entries: daily.entries)
+        let results = QuickConnectWorksetSearch(query: item.name, worksets: [item])
+        #expect(results.directTarget == nil)
+        #expect(results.highlightedID(nil) == item.id)
+    }
 }

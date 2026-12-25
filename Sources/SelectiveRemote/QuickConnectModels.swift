@@ -111,14 +111,14 @@ enum QuickConnectParser {
 struct QuickConnectWorksetSearch {
     let matches: [Workset]
     let directTarget: QuickConnectTarget?
-    private let hasQuery: Bool
+    private let previewFirstMatch: Bool
 
     init(query: String, worksets: [Workset]) {
         let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        hasQuery = !text.isEmpty
-        guard hasQuery else {
+        guard !text.isEmpty else {
             matches = Array(worksets.prefix(5))
             directTarget = nil
+            previewFirstMatch = false
             return
         }
 
@@ -128,12 +128,15 @@ struct QuickConnectWorksetSearch {
             found.insert(match, at: 0)
         }
         matches = found
-        // A title may also be a syntactically valid SSH host. Never send a matching title to SSH.
-        directTarget = found.isEmpty ? QuickConnectParser.parse(query) : nil
+        // Only a bare hostname is ambiguous with a title. Keep explicit SSH syntax
+        // visible and require an arrow or click to choose a matching workset.
+        let target = QuickConnectParser.parse(text)
+        directTarget = !found.isEmpty && target?.host == text ? nil : target
+        previewFirstMatch = directTarget == nil
     }
 
     func highlightedID(_ selected: UUID?) -> UUID? {
-        guard let selected else { return hasQuery ? matches.first?.id : nil }
+        guard let selected else { return previewFirstMatch ? matches.first?.id : nil }
         return matches.contains(where: { $0.id == selected }) ? selected : nil
     }
 
