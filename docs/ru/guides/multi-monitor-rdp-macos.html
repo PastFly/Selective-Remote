@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>RDP на нескольких мониторах Mac — Selective Remote</title>
+<meta name="description" content="Подключите два внешних монитора к сеансу Windows и оставьте экран MacBook для macOS.">
+<link rel="canonical" href="https://pastfly.github.io/Selective-Remote/ru/guides/multi-monitor-rdp-macos.html">
+<link rel="alternate" hreflang="en" href="https://pastfly.github.io/Selective-Remote/guides/multi-monitor-rdp-macos.html">
+<link rel="alternate" hreflang="ru" href="https://pastfly.github.io/Selective-Remote/ru/guides/multi-monitor-rdp-macos.html">
+<meta property="og:type" content="article">
+<meta property="og:url" content="https://pastfly.github.io/Selective-Remote/ru/guides/multi-monitor-rdp-macos.html">
+<meta property="og:title" content="RDP на нескольких мониторах Mac — Selective Remote">
+<meta property="og:description" content="Подключите два внешних монитора к сеансу Windows и оставьте экран MacBook для macOS.">
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "name": "RDP на нескольких мониторах Mac — Selective Remote", "inLanguage": "ru", "url": "https://pastfly.github.io/Selective-Remote/ru/guides/multi-monitor-rdp-macos.html", "description": "Подключите два внешних монитора к сеансу Windows и оставьте экран MacBook для macOS."}</script>
+<link rel="icon" href="/Selective-Remote/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/Selective-Remote/site.css">
+<script src="/Selective-Remote/site.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">К содержанию</a>
+<header class="site-header">
+  <div class="wrap header-inner">
+    <a class="brand" href="/Selective-Remote/ru/">Selective Remote</a>
+    <nav class="site-nav" aria-label="Главное меню"><a href="/Selective-Remote/ru/#displays">Мониторы</a><a href="/Selective-Remote/ru/#tools">SSH &amp; SFTP</a><a href="/Selective-Remote/ru/#cloud">Cloud</a><a href="/Selective-Remote/ru/#guides">Руководства</a></nav>
+    <a class="lang" href="/Selective-Remote/guides/multi-monitor-rdp-macos.html" hreflang="en" lang="en" aria-label="English (EN)"><span>English</span><b>EN</b></a>
+    <a class="button primary download header-download" href="https://github.com/PastFly/Selective-Remote/releases/latest">Скачать с GitHub</a>
+    <button class="menu-button" type="button" aria-controls="site-menu" aria-expanded="false" aria-label="Меню">☰</button>
+  </div>
+  <nav class="menu-panel" id="site-menu" data-open="false" aria-label="Навигация"><a href="/Selective-Remote/ru/#displays">Мониторы</a><a href="/Selective-Remote/ru/#tools">SSH &amp; SFTP</a><a href="/Selective-Remote/ru/#cloud">Cloud</a><a href="/Selective-Remote/ru/#guides">Руководства</a><a href="https://github.com/PastFly/Selective-Remote">GitHub</a></nav>
+</header>
+<main id="main" tabindex="-1">
+<article class="wrap guide">
+  <a class="back" href="/Selective-Remote/ru/#guides">← Все руководства</a>
+  <h1>RDP на нескольких мониторах Mac</h1>
+  <p class="lead">Подключите два внешних монитора к сеансу Windows и оставьте экран MacBook для macOS.</p>
+  <ol class="steps">
+    <li>Подключите два внешних монитора. Mac и адаптеры должны поддерживать оба монитора при включённом экране ноутбука. Настройте расширенный рабочий стол в macOS, чтобы выбирать каждый экран отдельно.</li>
+    <li>Откройте или создайте профиль RDP. В разделе «Мониторы и качество» найдите «Физические мониторы» и нажмите «Показать номера». Сопоставьте номера с экранами на столе.</li>
+    <li>Отметьте только два внешних монитора. Откройте контекстное меню монитора, на котором нужна панель задач Windows, и нажмите «Сделать основным».</li>
+    <li>Проверьте раздел «Виртуальная схема для Windows». При ручной расстановке совместите края мониторов без перекрытия. В разделе «Масштаб и окно» выберите полноэкранный режим. Сохраните профиль и подключитесь.</li>
+  </ol>
+  <h2>Проверка результата</h2>
+  <p>Переместите окно между внешними мониторами. На встроенном экране должен остаться рабочий стол Mac. Если монитор отсутствует, проверьте дисплеи в macOS, обновите список в профиле и подключитесь заново. На стороне Windows также должна быть разрешена работа с несколькими мониторами.</p>
+  <a class="link" href="/Selective-Remote/ru/#download">Установить Selective Remote →</a>
+</article>
+</main>
+<footer class="wrap site-footer">
+  <a class="brand" href="/Selective-Remote/ru/">Selective Remote</a>
+  <a href="https://github.com/PastFly/Selective-Remote">GitHub</a>
+  <a href="https://github.com/PastFly/Selective-Remote/blob/main/LICENSE">MIT</a>
+  <a href="https://github.com/PastFly/Selective-Remote/blob/main/SUPPORT.md">Поддержать проект</a>
+  <a href="https://t.me/SelectiveRemoteApp">Telegram</a>
+  <a class="download" href="https://github.com/PastFly/Selective-Remote/releases/latest">Скачать с GitHub ↗</a>
+</footer>
+</body>
+</html>
