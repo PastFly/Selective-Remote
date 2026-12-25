@@ -559,3 +559,226 @@ func sftpRetryPreservesNewerFile() async throws {
     #expect(queue.items.first?.errorMessage?.isEmpty == false)
     #expect(try Data(contentsOf: target) == replacement)
 }
+
+@Test("A completed remote write keeps its name until the refreshed listing arrives")
+@MainActor
+func sftpCompletedRemoteBeforeListing() async throws {
+    let root = try temporarySFTPFolder()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let file = root.appendingPathComponent("fixture.bin")
+    try Data([1]).write(to: file)
+    var profile = ConnectionProfile(connectionType: .ssh)
+    profile.host = "sftp.example.invalid"
+    profile.username = "test"
+    let settings = try SSHConnectionSettings(profile: profile, identity: nil)
+    let queue = SFTPTransferQueue()
+    let remote = SFTPBrowserModel(transfers: queue)
+    remote.applyListing([], at: "/qa")
+    let stale = remote.unlistedNames(for: settings.profileID, in: "/qa")
+    // Finish the first transfer on the real worker, withholding the new listing.
+    queue.enqueue(SFTPTransferRequest(
+        item: SFTPTransferItem(
+            id: UUID(), direction: .upload, name: "fixture.bin",
+            source: "/a/fixture.bin", destination: "/qa/fixture.bin", totalBytes: 1,
+            createdAt: Date(), phase: .queued, transferredBytes: 0, bytesPerSecond: 0
+        ),
+        remoteTarget: (settings.profileID, "/qa", "fixture.bin"),
+        operation: { _, _ in }, progressProbe: { nil }, completion: {}
+    ))
+    try await waitForSFTPRefresh { queue.completedCount == 1 }
+    // Enqueue B through the same model as Copy, cancelling before any transport starts.
+    defer { queue.cancelAll() }
+    queue.conflictPolicy = .skip
+    remote.upload(localURLs: [file], settings: settings)
+    #expect(queue.activeCount == 0)
+    queue.cancelAll()
+    queue.clearFinished()
+    queue.conflictPolicy = .rename
+    remote.upload(localURLs: [file], settings: settings)
+    let marker = UpdateLocalization.text(ru: "копия", en: "copy")
+    #expect(queue.items.map(\.destination) == ["/qa/fixture \(marker).bin"])
+    queue.cancelAll()
+    queue.clearFinished()
+
+    // A response started before the write cannot release its reservation.
+    remote.applyListing([], at: "/qa", after: stale)
+    queue.conflictPolicy = .skip
+    let payload = SFTPRemoteDragPayload(
+        profileID: settings.profileID, remotePath: "/from/fixture.bin", name: "fixture.bin", isDirectory: false
+    )
+    remote.copyRemote(payload: payload, sourceSettings: settings, destinationSettings: settings)
+    #expect(queue.items.isEmpty)
+    #expect(remote.unlistedNames(for: UUID(), in: "/qa").isEmpty)
+    #expect(remote.unlistedNames(for: settings.profileID, in: "/other").isEmpty)
+    queue.conflictPolicy = .replace
+    remote.upload(localURLs: [file], settings: settings)
+    #expect(queue.items.map(\.destination) == ["/qa/fixture.bin"])
+    queue.cancelAll()
+    queue.clearFinished()
+
+    // A fresh listing after deletion makes the exact name available once more.
+    let recent = remote.unlistedNames(for: settings.profileID, in: "/qa")
+    #expect(recent.count == 1)
+    remote.applyListing([], at: "/qa", after: recent)
+    queue.conflictPolicy = .skip
+    remote.upload(localURLs: [file], settings: settings)
+    #expect(queue.items.map(\.destination) == ["/qa/fixture.bin"])
+}
+
+private func queuedRemoteWrite(for profileID: UUID) -> SFTPTransferRequest {
+    SFTPTransferRequest(
+        item: SFTPTransferItem(
+            id: UUID(), direction: .upload, name: "fixture.bin",
+            source: "/a/fixture.bin", destination: "/qa/fixture.bin", totalBytes: 1,
+            createdAt: Date(), phase: .queued, transferredBytes: 0, bytesPerSecond: 0
+        ),
+        remoteTarget: (profileID, "/qa", "fixture.bin"),
+        operation: { _, _ in }, progressProbe: { nil }, completion: {}
+    )
+}
+
+@Test("Two tabs keep remote names reserved until each pane refreshes")
+@MainActor
+func sftpTwoQueuesRemote() async throws {
+    let root = try temporarySFTPFolder()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let file = root.appendingPathComponent("fixture.bin")
+    try Data([1]).write(to: file)
+    var profile = ConnectionProfile(connectionType: .ssh)
+    profile.host = "sftp.example.invalid"
+    profile.username = "test"
+    let settings = try SSHConnectionSettings(profile: profile, identity: nil)
+    let workspace = SFTPWorkspaceModel()
+    let a = workspace.selectedTab.right
+    let b = try #require(workspace.addTab()).right
+    for pane in [a,b] {
+        pane.beginRemote(connection: .savedProfile(profile.id), title: "QA")
+        pane.session.settings = settings
+        pane.session.remote.applyListing([], at: "/qa")
+    }
+    let first = a.session.transfers
+    let second = b.session.transfers
+    try #require(first !== second)
+    defer { first.cancelAll(); second.cancelAll() }
+    let marker = UpdateLocalization.text(ru: "копия", en: "copy")
+    func checkConflict() {
+        second.conflictPolicy = .skip
+        b.session.remote.upload(localURLs: [file], settings: settings)
+        #expect(second.activeCount == 0)
+        second.cancelAll()
+        second.clearFinished()
+        second.conflictPolicy = .rename
+        b.session.remote.upload(localURLs: [file], settings: settings)
+        #expect(second.items.map(\.destination) == ["/qa/fixture \(marker).bin"])
+        second.cancelAll()
+        second.clearFinished()
+    }
+    first.enqueue(queuedRemoteWrite(for: profile.id))
+    checkConflict()
+    try await waitForSFTPRefresh { first.completedCount == 1 }
+    first.clearFinished()
+    let writes = a.session.remote.unlistedNames(for: profile.id, in: "/qa")
+    a.session.remote.applyListing([], at: "/qa", after: writes)
+    checkConflict()
+    let peerWrites = b.session.remote.unlistedNames(for: profile.id, in: "/qa")
+    b.session.remote.applyListing([], at: "/qa", after: peerWrites)
+    second.conflictPolicy = .skip
+    b.session.remote.upload(localURLs: [file], settings: settings)
+    #expect(second.items.map(\.destination) == ["/qa/fixture.bin"])
+}
+
+@Test("Retry cannot reuse a remote path completed and cleared by a second queue")
+@MainActor
+func sftpTwoQueuesRemoteRetry() async throws {
+    let first = SFTPTransferQueue()
+    let second = SFTPTransferQueue()
+    defer { first.cancelAll(); second.cancelAll() }
+    let profileID = UUID()
+    let original = queuedRemoteWrite(for: profileID)
+    first.enqueue(original)
+    first.cancel(original.item.id)
+    second.enqueue(queuedRemoteWrite(for: profileID))
+    try await waitForSFTPRefresh { second.completedCount == 1 }
+    second.clearFinished()
+    first.retry(original.item.id)
+    #expect(first.items.first?.phase == .cancelled)
+    #expect(first.items.first?.errorMessage?.isEmpty == false)
+}
+
+@Test("Two queues reserve local paths and reject a stale retry after clearing the replacement")
+@MainActor
+func sftpTwoQueuesLocal() async throws {
+    let root = try temporarySFTPFolder()
+    defer { try? FileManager.default.removeItem(at: root) }
+    var profile = ConnectionProfile(connectionType: .ssh)
+    profile.host = "sftp.example.invalid"
+    profile.username = "test"
+    let settings = try SSHConnectionSettings(profile: profile, identity: nil)
+    let first = SFTPTransferQueue()
+    let second = SFTPTransferQueue()
+    defer { first.cancelAll(); second.cancelAll() }
+    let target = root.appendingPathComponent("fixture.bin")
+    let original = queuedDownload(target)
+    first.enqueue(original)
+    let remote = SFTPBrowserModel(transfers: second)
+    let payload = SFTPRemoteDragPayload(
+        profileID: profile.id, remotePath: "/other/fixture.bin", name: "fixture.bin", isDirectory: false
+    )
+    second.conflictPolicy = .skip
+    remote.download(payload: payload, to: root, settings: settings)
+    #expect(second.activeCount == 0)
+    second.cancelAll()
+    second.clearFinished()
+    second.conflictPolicy = .rename
+    remote.download(payload: payload, to: root, settings: settings)
+    #expect(second.items.first?.destination != target.path)
+    second.cancelAll()
+    second.clearFinished()
+    first.cancel(original.item.id)
+    let replacement = Data("new".utf8)
+    second.enqueue(queuedDownload(target) { _ in
+        try replacement.write(to: target, options: .withoutOverwriting)
+        return false
+    })
+    try await waitForSFTPRefresh { second.completedCount == 1 }
+    second.clearFinished()
+    first.retry(original.item.id)
+    try await waitForSFTPRefresh { first.activeCount == 0 }
+    #expect(first.items.first?.phase == .cancelled)
+    #expect(try Data(contentsOf: target) == replacement)
+}
+
+@Test("Replace in a second tab cannot race an already queued retry")
+@MainActor
+func sftpTwoQueuesReplaceDuringRetry() async throws {
+    let root = try temporarySFTPFolder()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let path = root.appendingPathComponent("retry.bin")
+    let first = SFTPTransferQueue()
+    let second = SFTPTransferQueue()
+    defer { first.cancelAll(); second.cancelAll() }
+    second.conflictPolicy = .replace
+    let profileID = UUID()
+    let original = queuedDownload(path)
+    let upload = queuedRemoteWrite(for: profileID)
+    for request in [original, upload] {
+        first.enqueue(request)
+        first.cancel(request.item.id)
+        first.retry(request.item.id)
+    }
+    try #require(first.activeCount == 2)
+    let blocked = queuedDownload(path)
+    second.enqueue(blocked)
+    second.enqueue(queuedRemoteWrite(for: profileID))
+    #expect(second.activeCount == 0)
+    #expect(second.items.count == 2)
+    #expect(second.items.allSatisfy { $0.phase == .failed && $0.errorMessage != nil })
+    try await waitForSFTPRefresh { first.completedCount == 2 }
+    second.retry(blocked.item.id)
+    #expect(second.activeCount == 0)
+    second.clearFinished()
+    // A deliberate new Replace is still allowed once the original writer has stopped.
+    second.enqueue(queuedDownload(path))
+    second.enqueue(queuedRemoteWrite(for: profileID))
+    try await waitForSFTPRefresh { second.completedCount == 2 }
+}

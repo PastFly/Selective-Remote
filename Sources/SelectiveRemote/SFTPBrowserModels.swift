@@ -712,9 +712,21 @@ final class SFTPBrowserModel: ObservableObject {
     private var forwardStack: [String] = []
     private var isSilentRefreshRunning = false
     private let transfers: SFTPTransferQueue
+    private var unlistedWrites: [UUID: SFTPTransferRequest.RemoteTarget] = [:]
+    private var writeObserver: AnyCancellable?
 
     init(transfers: SFTPTransferQueue) {
         self.transfers = transfers
+        writeObserver = transfers.completedRemoteWrites.sink { [weak self] write in
+            self?.unlistedWrites[write.id] = write.target
+        }
+    }
+
+    // Only a successful listing started after a write can supersede that reservation.
+    func unlistedNames(for profileID: UUID, in directory: String) -> [UUID: String] {
+        unlistedWrites.compactMapValues { target in
+            target.profileID == profileID && target.directory == directory ? target.name : nil
+        }
     }
 
     var selectedEntries: [SFTPRemoteEntry] {
@@ -731,6 +743,7 @@ final class SFTPBrowserModel: ObservableObject {
 
     func reset() {
         operationID = UUID()
+        unlistedWrites.removeAll()
         rawEntries = []
         entries = []
         currentPath = "."
@@ -769,6 +782,7 @@ final class SFTPBrowserModel: ObservableObject {
             return
         }
         let previous = currentPath
+        let writes = unlistedNames(for: settings.profileID, in: target)
         let token = UUID()
         operationID = token
         isBusy = true
@@ -786,7 +800,7 @@ final class SFTPBrowserModel: ObservableObject {
                     backStack.append(previous)
                     forwardStack.removeAll()
                 }
-                applyListing(values, at: target)
+                applyListing(values, at: target, after: writes)
                 isBusy = false
                 statusMessage = UpdateLocalization.text(ru: "Объектов: \(values.count)", en: "Items: \(values.count)")
                 completion?(true)
@@ -809,7 +823,8 @@ final class SFTPBrowserModel: ObservableObject {
         }
     }
 
-    func applyListing(_ values: [SFTPRemoteEntry], at path: String) {
+    func applyListing(_ values: [SFTPRemoteEntry], at path: String, after writes: [UUID: String] = [:]) {
+        for id in writes.keys { unlistedWrites.removeValue(forKey: id) }
         rawEntries = values
         applySort()
         currentPath = path
@@ -871,15 +886,18 @@ final class SFTPBrowserModel: ObservableObject {
     func refreshSilently(settings: SSHConnectionSettings) {
         guard !isBusy, !isSilentRefreshRunning else { return }
         let directory = currentPath
+        let token = operationID
+        let writes = unlistedNames(for: settings.profileID, in: directory)
         isSilentRefreshRunning = true
         Task {
             let result = await Task.detached(priority: .utility) {
                 Result { try SFTPService.list(settings: settings, directory: directory) }
             }.value
             defer { isSilentRefreshRunning = false }
-            guard currentPath == directory else { return }
+            guard operationID == token, currentPath == directory else { return }
             switch result {
             case let .success(values):
+                for id in writes.keys { unlistedWrites.removeValue(forKey: id) }
                 let knownSizes: [String: Int64] = Dictionary(
                     uniqueKeysWithValues: rawEntries.compactMap { entry -> (String, Int64)? in
                         guard entry.isDirectory, let size = entry.size else { return nil }
@@ -1008,6 +1026,7 @@ final class SFTPBrowserModel: ObservableObject {
     private func reservedRemoteNames(for profileID: UUID, in directory: String) -> Set<String> {
         guard transfers.conflictPolicy != .replace else { return [] }
         var names = transfers.pendingRemoteNames(for: profileID, in: directory)
+        names.formUnion(unlistedNames(for: profileID, in: directory).values)
         // A display filter must not hide existing destinations from conflict checks.
         if directory == currentPath { names.formUnion(rawEntries.lazy.map(\.name)) }
         return names
@@ -1869,7 +1888,9 @@ final class SFTPBrowserSession: ObservableObject {
     let transfers: SFTPTransferQueue
     let remote: SFTPBrowserModel
     let local = SFTPLocalBrowserModel()
-    @Published var settings: SSHConnectionSettings?
+    @Published var settings: SSHConnectionSettings? {
+        didSet { transfers.remoteProfileID = settings?.profileID }
+    }
     @Published private(set) var connectionState = SFTPConnectionState.disconnected
     @Published private(set) var connectedAt: Date?
     @Published private(set) var lastErrorMessage: String?

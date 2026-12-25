@@ -270,8 +270,10 @@ struct SFTPLocalReservations {
 }
 
 struct SFTPTransferRequest: @unchecked Sendable {
+    typealias RemoteTarget = (profileID: UUID, directory: String, name: String)
+
     let item: SFTPTransferItem
-    var remoteTarget: (profileID: UUID, directory: String, name: String)? = nil
+    var remoteTarget: RemoteTarget? = nil
     let operation: @Sendable (_ resume: Bool, _ control: SFTPProcessControl) throws -> Void
     let progressProbe: @Sendable () -> Int64?
     let completion: @MainActor @Sendable () -> Void
@@ -282,11 +284,21 @@ final class SFTPTransferQueue: ObservableObject {
     @Published private(set) var items: [SFTPTransferItem] = []
     @Published var conflictPolicy: SFTPConflictPolicy = .rename
     let completedDownloads = PassthroughSubject<URL, Never>()
+    let completedRemoteWrites = PassthroughSubject<(id: UUID, target: SFTPTransferRequest.RemoteTarget), Never>()
 
     private var requests: [UUID: SFTPTransferRequest] = [:]
     private var controls: [UUID: SFTPProcessControl] = [:]
     private var worker: Task<Void, Never>?
     private var startedRequests: Set<UUID> = []
+    // A panel owns a queue, but the same destination can be visible in another tab.
+    private static let queues = NSHashTable<SFTPTransferQueue>.weakObjects()
+    private var superseded: Set<UUID> = []
+    private var executing: SFTPTransferRequest?
+    var remoteProfileID: UUID?
+
+    init() {
+        Self.queues.add(self)
+    }
 
     var activeCount: Int {
         items.filter { !$0.phase.isTerminal }.count
@@ -296,21 +308,77 @@ final class SFTPTransferQueue: ObservableObject {
         items.filter { $0.phase == .completed }.count
     }
 
+    private var pendingRequests: [SFTPTransferRequest] {
+        Self.queues.allObjects.flatMap { queue in
+            var pending = queue.items.compactMap { $0.phase.isTerminal ? nil : queue.requests[$0.id] }
+            // Another worker can still be stopping after Cancel or Clear finished.
+            if queue !== self, let executing = queue.executing,
+               !pending.contains(where: { $0.item.id == executing.item.id }) {
+                pending.append(executing)
+            }
+            return pending
+        }
+    }
+
     func pendingDownloads(in directory: URL) -> SFTPLocalReservations {
-        SFTPLocalReservations(directory: directory, paths: items.compactMap {
-            $0.direction == .download && !$0.phase.isTerminal ? $0.destination : nil
+        SFTPLocalReservations(directory: directory, paths: pendingRequests.compactMap {
+            $0.item.direction == .download ? $0.item.destination : nil
         })
     }
 
     func pendingRemoteNames(for profileID: UUID, in directory: String) -> Set<String> {
-        Set(items.compactMap { item in
-            guard !item.phase.isTerminal, let target = requests[item.id]?.remoteTarget,
+        Set(pendingRequests.compactMap { request in
+            guard let target = request.remoteTarget,
                   target.profileID == profileID, target.directory == directory else { return nil }
             return target.name
         })
     }
 
+    // Remember reuse on the old request. The newer queue can be cleared or closed
+    // before the user retries, even after it has written a different partial file.
+    private func claimDestination(for request: SFTPTransferRequest) -> Bool {
+        let matches: (SFTPTransferRequest) -> Bool
+        if request.item.direction == .download {
+            let url = URL(fileURLWithPath: request.item.destination, isDirectory: false)
+            let target = SFTPLocalReservations(directory: url.deletingLastPathComponent(), paths: [url.path])
+            matches = { other in
+                other.item.direction == .download &&
+                    target.contains(URL(fileURLWithPath: other.item.destination, isDirectory: false))
+            }
+        } else if let target = request.remoteTarget {
+            matches = { other in other.remoteTarget.map { $0 == target } ?? false }
+        } else {
+            return true
+        }
+        // Replace can overwrite an existing file, but cannot preempt another
+        // worker. Check before invalidating any earlier retry, even after Clear.
+        let queues = Self.queues.allObjects
+        for queue in queues where queue !== self {
+            if let executing = queue.executing, matches(executing) { return false }
+            for item in queue.items where !item.phase.isTerminal {
+                if let pending = queue.requests[item.id], matches(pending) { return false }
+            }
+        }
+        for queue in queues {
+            for (id, older) in queue.requests where matches(older) {
+                queue.superseded.insert(id)
+            }
+        }
+        return true
+    }
+
     func enqueue(_ request: SFTPTransferRequest) {
+        guard claimDestination(for: request) else {
+            var blocked = request.item
+            blocked.phase = .failed
+            blocked.errorMessage = UpdateLocalization.text(
+                ru: "В другой вкладке идёт передача по этому пути. Дождитесь её завершения и выберите файл заново.",
+                en: "Another tab is transferring to this path. Wait for it to finish, then select the file again."
+            )
+            superseded.insert(blocked.id)
+            items.append(blocked)
+            return
+        }
         requests[request.item.id] = request
         items.append(request.item)
         startWorkerIfNeeded()
@@ -336,21 +404,14 @@ final class SFTPTransferQueue: ObservableObject {
     }
 
     private func destinationReused(at index: Int) -> Bool {
-        // A newer attempt may already have written different bytes, even if it
-        // has since failed or been cancelled. Never resume into that file.
-        let others = items.indices.filter { $0 > index || ($0 < index && !items[$0].phase.isTerminal) }
         let item = items[index]
+        if superseded.contains(item.id) { return true }
         if item.direction == .download {
             let target = URL(fileURLWithPath: item.destination, isDirectory: false)
-            let paths = others.compactMap { items[$0].direction == .download ? items[$0].destination : nil }
-            return SFTPLocalReservations(directory: target.deletingLastPathComponent(), paths: paths)
-                .contains(target)
+            return pendingDownloads(in: target.deletingLastPathComponent()).contains(target)
         }
         guard let target = requests[item.id]?.remoteTarget else { return false }
-        return others.contains { other in
-            guard let candidate = requests[items[other].id]?.remoteTarget else { return false }
-            return candidate == target
-        }
+        return pendingRemoteNames(for: target.profileID, in: target.directory).contains(target.name)
     }
 
     func retry(_ id: UUID) {
@@ -388,6 +449,7 @@ final class SFTPTransferQueue: ObservableObject {
         items.removeAll { finished.contains($0.id) }
         for id in finished {
             startedRequests.remove(id)
+            superseded.remove(id)
             requests.removeValue(forKey: id)
             controls.removeValue(forKey: id)
         }
@@ -409,6 +471,7 @@ final class SFTPTransferQueue: ObservableObject {
             let isResume = !startedRequests.insert(next).inserted || items[itemIndex].transferredBytes > 0
             let control = SFTPProcessControl()
             controls[next] = control
+            executing = request
             items[itemIndex].phase = .running
             items[itemIndex].errorMessage = nil
             let started = Date()
@@ -440,6 +503,7 @@ final class SFTPTransferQueue: ObservableObject {
             }
 
             let result = await operation.result
+            executing = nil
             controls.removeValue(forKey: next)
             // Cancel → Retry can requeue the same ID while the old process is exiting.
             // Only the serial worker can move that retry from queued to running.
@@ -449,6 +513,11 @@ final class SFTPTransferQueue: ObservableObject {
                 updateProgress(next, request: request, started: started, measured: nil, completed: true)
                 items[current].phase = .completed
                 items[current].errorMessage = nil
+                if let target = request.remoteTarget {
+                    for queue in Self.queues.allObjects where queue === self || queue.remoteProfileID == target.profileID {
+                        queue.completedRemoteWrites.send((next, target))
+                    }
+                }
                 request.completion()
                 if request.item.direction == .download {
                     completedDownloads.send(URL(fileURLWithPath: request.item.destination, isDirectory: false))
