@@ -244,7 +244,7 @@ test("macOS keeps Hosts navigation stable and gates Team UI behind a Cloud sessi
     readFile(new URL("CloudTeamHosts.swift", sourceRoot), "utf8"),
     readFile(new URL("CloudTeamManagementView.swift", sourceRoot), "utf8"),
   ]);
-  assert.match(content, /\.connectionCenter, \.hosts, \.ssh, \.terminal, \.sftp/u);
+  assert.match(content, /private let primaryMainAreas: \[MainArea\] = \[\s*\.connectionCenter, \.worksets, \.hosts, \.ssh, \.terminal, \.sftp\b/u);
   assert.match(content, /private let secondaryMainAreas[\s\S]*\.sessionLogs/u);
   assert.match(content, /sidebarHostSearchBinding/u);
   assert.match(content, /SelectiveRemote\.sidebar-host-quick-access-visible\.v1/u);
