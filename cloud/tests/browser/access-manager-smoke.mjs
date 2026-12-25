@@ -121,13 +121,13 @@ try {
       qa.requests.push({
         path,
         method: options.method ?? "GET",
-        authorization: options.headers?.Authorization,
+        binding: options.headers?.["X-Selective-Session-Binding"],
+        hasBearer: Boolean(options.headers?.Authorization),
         body: options.body ? JSON.parse(options.body) : null,
       });
       let body;
-      if (url.pathname === "/v1/auth/login")
+      if (url.pathname === "/v1/auth/browser/login")
         body = {
-          token: "s".repeat(32),
           deviceID,
           user: {
             id: userID,
@@ -318,7 +318,9 @@ try {
         qa.commits++;
         body = { applied: 1, notificationCandidates: [], counts: { pairs: 1 } };
       } else throw Error(`Unexpected synthetic route ${url.pathname}`);
-      return new Response(JSON.stringify(body));
+      return new Response(JSON.stringify(body), {
+        headers: url.pathname === "/v1/auth/browser/login" ? { "X-Selective-Session-Binding": deviceID } : {},
+      });
     };
     const { createAuthenticatedVaultClient } = await import("/vault-sync.js");
     const client = createAuthenticatedVaultClient({ fetchValue });
@@ -534,13 +536,9 @@ try {
       state === "V1_ACTIVE" ? /Доступ применяется ко всему хранилищу/ : /Изменения доступа здесь недоступны/,
     );
   }
-  const calls = await page.evaluate(() => qa.requests);
-  assert.equal(
-    calls
-      .filter((c) => c.path !== "/v1/auth/login")
-      .every((c) => c.authorization === "Bearer " + "s".repeat(32)),
-    true,
-  );
+  const { calls, binding } = await page.evaluate(() => ({ calls: qa.requests, binding: qa.ids.deviceID }));
+  assert.equal(calls.every(call => !call.hasBearer), true);
+  assert.equal(calls.filter(call => call.path !== "/v1/auth/browser/login").every(call => call.binding === binding), true);
   assert.deepEqual(errors, []);
   const scale = [];
   for (const [members, resources] of [[5, 50], [100, 500], [1000, 5000]]) {

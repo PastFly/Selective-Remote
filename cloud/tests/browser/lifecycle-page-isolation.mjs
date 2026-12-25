@@ -12,10 +12,10 @@ const directory=await realpath(await mkdtemp(join(tmpdir(),'prc-page-isolation-'
 let startupWrites=0,logins=0,browser;
 const server=createServer((request,response)=>{
  if(request.url==='/healthz'){response.setHeader('Content-Type','application/json');response.end('{"ready":true}');return;}
- if(request.url==='/v1/auth/login'){logins++;response.end('{}');return;}
+ if(request.url==='/v1/auth/browser/login'){logins++;response.end('{}');return;}
  if(request.url==='/startup-write'){startupWrites++;response.end('{}');return;}
  response.setHeader('Content-Type','text/html');
- response.end('<!doctype html><script>Promise.allSettled([fetch("/startup-write",{method:"POST"}),fetch("/v1/auth/login",{method:"POST"})]).then(()=>document.body.dataset.started="yes")</script><body>GUI with background initialization</body>');
+ response.end('<!doctype html><script>Promise.allSettled([fetch("/startup-write",{method:"POST"}),fetch("/v1/auth/browser/login",{method:"POST"})]).then(()=>document.body.dataset.started="yes")</script><body>GUI with background initialization</body>');
 });
 await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));const origin='http://127.0.0.1:'+server.address().port;
 try{

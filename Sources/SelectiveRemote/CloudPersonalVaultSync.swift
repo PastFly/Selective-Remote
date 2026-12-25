@@ -177,21 +177,21 @@ enum SelectiveRemotePersonalVaultExporter {
         }
         var records: [SelectiveRemoteVaultRecord] = try populatedProfiles.map { profile in
             let address = profile.connectionType == .serial ? profile.serialDevicePath : profile.host
+            var data: [String: SelectiveRemoteJSONValue] = [
+                "title": .string(boundedTitle(profile.friendlyName, fallback: address)),
+                "address": .string(address),
+                "username": .string(profile.username),
+                "connectionType": .string(profile.connectionType.rawValue),
+                "folder": .string(profile.group),
+                "tags": .array(profile.tags.map(SelectiveRemoteJSONValue.string)),
+                "description": .string(profile.profileDescription),
+                "profile": .string(try encoded(profile))
+            ]
+            if profile.connectionType == .rdp, let port = PersonalVaultRDPAddress.explicitPort(in: address) {
+                data["port"] = .number(Double(port))
+            }
             return try SelectiveRemoteVaultRecord(
-                id: profile.id,
-                type: .host,
-                version: version,
-                modifiedAt: timestamp,
-                data: .object([
-                    "title": .string(boundedTitle(profile.friendlyName, fallback: address)),
-                    "address": .string(address),
-                    "username": .string(profile.username),
-                    "connectionType": .string(profile.connectionType.rawValue),
-                    "folder": .string(profile.group),
-                    "tags": .array(profile.tags.map(SelectiveRemoteJSONValue.string)),
-                    "description": .string(profile.profileDescription),
-                    "profile": .string(try encoded(profile))
-                ])
+                id: profile.id, type: .host, version: version, modifiedAt: timestamp, data: .object(data)
             )
         }
         records += try credentials.map { credential in

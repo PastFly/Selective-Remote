@@ -66,12 +66,12 @@ import {
 
 test("unsupported Cloud sessions present an upgrade message in both languages", async () => {
   const message = application.cloudCompatibilityMessage("cloud_upgrade_required");
-  assert.match(message, /Обновите Cloud/u);
+  assert.match(message, /Обновите страницу/u);
   assert.match(message, /Сохранённые данные не изменены/u);
   assert.equal(application.cloudCompatibilityMessage("authentication_required"), null);
   const i18n = await readFile(new URL("../public/i18n.js", import.meta.url), "utf8");
   assert.ok(i18n.includes(JSON.stringify(message)));
-  assert.match(i18n, /Update Cloud, then sign in again\. Your saved data has not been changed\./u);
+  assert.match(i18n, /Reload the page and sign in again\. If this continues, ask your administrator to update Cloud\. Your saved data has not been changed\./u);
 });
 
 test("Team role labels follow the active RU and EN locale", () => {
@@ -197,6 +197,27 @@ test("logout reports server and local cleanup results even if Vault status is un
   assert.equal(message.textContent, oldMessage);
 });
 
+test("unconfirmed logout offers reload without assuming a cause or changing a newer view", () => {
+  let current = true, reload = false;
+  const message = { textContent: "" };
+  const restore = application.createBrowserLogoutRestoreView({
+    message, isCurrent: () => current, showReload: visible => { reload = visible; },
+  });
+  restore({ remoteRevoked: false, localCleanupConfirmed: false });
+  assert.equal(reload, true);
+  assert.match(message.textContent, /обновите страницу/iu);
+  assert.match(message.textContent, /аккаунт/iu);
+  assert.match(message.textContent, /локального ключа/iu);
+  assert.doesNotMatch(message.textContent, /несовместимы|истекла|завершён на сервере/iu);
+  restore({ remoteRevoked: true, localCleanupConfirmed: true });
+  assert.equal(reload, false);
+  const confirmed = message.textContent;
+  current = false;
+  restore({ remoteRevoked: false, localCleanupConfirmed: true });
+  assert.equal(reload, false);
+  assert.equal(message.textContent, confirmed);
+});
+
 test("confirmed deletion of account A does not alter a newer session B", async () => {
   assert.equal(typeof application.completeBrowserAccountDeletion, "function");
   let session = { id: "a" }, generation = "a", release, locked = 0, cleaned = 0, cleared = 0;
@@ -302,11 +323,12 @@ async function loginLifecycleFixture({ onVaultRequest, identity = null, onAccept
   const accountA = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee", accountB = "ffffffff-ffff-4fff-8fff-ffffffffffff";
   const deviceID = "11111111-1111-4111-8111-111111111111", password = "synthetic testing password";
   const client = createAuthenticatedVaultClient({ sessionStorageValue: null, fetchValue: async (path, options) => {
-    if (path === "/v1/auth/login") {
+    if (path === "/v1/auth/browser/login") {
       const email = JSON.parse(options.body).email;
       const id = email.startsWith("b@") ? accountB : accountA;
-      await onLoginResponse();
-      return new Response(JSON.stringify({ token: "a".repeat(43), user: { id, email, username: "synthetic" }, deviceID }), {
+      const response = await onLoginResponse();
+      if (response) return response;
+      return new Response(JSON.stringify({ user: { id, email, username: "synthetic" }, deviceID }), {
         status: 200, headers: legacyServer ? {} : { "X-Selective-Session-Binding": deviceID },
       });
     }
@@ -355,10 +377,44 @@ test("login to a legacy server shows the upgrade requirement before touching the
   const fixture = await loginLifecycleFixture({ legacyServer: true, onVaultRequest: async () => { throw Error("unexpected_vault_request"); } });
   await fixture.submit();
   assert.equal(fixture.client.session(), null);
-  assert.match(fixture.calls.accountMessages.at(-1), /Обновите Cloud/u);
+  assert.match(fixture.calls.accountMessages.at(-1), /Обновите страницу/u);
   assert.deepEqual(fixture.calls.sessions, []);
   assert.equal(fixture.calls.team, 0);
   assert.equal(fixture.context.form.elements.password.value, "");
+});
+
+test("a browser login upgrade response shows recovery guidance without starting a session", async () => {
+  const fixture = await loginLifecycleFixture({
+    onLoginResponse: async () => Response.json({ error: "cloud_upgrade_required" }, { status: 426 }),
+    onVaultRequest: async () => { throw new Error("unexpected_vault_request"); },
+  });
+  await fixture.submit();
+  assert.equal(fixture.client.session(), null);
+  assert.match(fixture.calls.accountMessages.at(-1), /Обновите страницу/u);
+  assert.deepEqual(fixture.calls.sessions, []);
+  assert.equal(fixture.calls.personal, 0);
+  assert.equal(fixture.calls.team, 0);
+  assert.equal(fixture.context.form.elements.password.value, "");
+});
+
+test("login guidance separates an upgrade, a generic denial and invalid credentials", async () => {
+  for (const [status, error, expected, refresh] of [
+    [426, "upgrade_required", /Сервер отклонил вход/u, true],
+    [401, "unauthorized", /Сервер отклонил вход/u, true],
+    [401, "invalid_credentials", /Неверная электронная почта или пароль/u, false],
+  ]) {
+    let attempts = 0;
+    const fixture = await loginLifecycleFixture({
+      onLoginResponse: async () => { attempts++; return Response.json({ error }, { status }); },
+      onVaultRequest: async () => { throw new Error("unexpected_vault_request"); },
+    });
+    await fixture.submit();
+    assert.equal(attempts, 1);
+    assert.equal(fixture.client.session(), null);
+    assert.match(fixture.calls.accountMessages.at(-1), expected);
+    assert.equal(Boolean(fixture.context.startupCompatibilityMessage), refresh);
+    assert.doesNotMatch(fixture.calls.accountMessages.at(-1), /несовместимы|истекла/u);
+  }
 });
 
 test("a delayed legacy-server rejection does not clear a newer password entry", async () => {
@@ -544,7 +600,7 @@ test("startup on a legacy server explains the upgrade and leaves the Vault close
   const fixture = await startupLifecycleFixture({ unsupportedServer: true, requestVault: async () => { throw Error("unexpected_vault_request"); } });
   await fixture.pending;
   assert.deepEqual(fixture.calls.sessions, [null]);
-  assert.match(fixture.calls.accountMessages.at(-1), /Обновите Cloud/u);
+  assert.match(fixture.calls.accountMessages.at(-1), /Обновите страницу/u);
   // Initial navigation calls setAuthMode after startup and must not erase the warning.
   const { runInNewContext } = await import("node:vm");
   Object.assign(fixture.context, { metadata: { registrationEnabled: false }, initialTeamInvitationToken: null,
@@ -555,7 +611,7 @@ test("startup on a legacy server explains the upgrade and leaves the Vault close
   assert.ok(start >= 0 && end > start);
   runInNewContext(fixture.source.slice(start, end) + "\nglobalThis.navigateToLogin = setAuthMode;", fixture.context);
   fixture.context.navigateToLogin("login");
-  assert.match(fixture.calls.accountMessages.at(-1), /Обновите Cloud/u);
+  assert.match(fixture.calls.accountMessages.at(-1), /Обновите страницу/u);
 });
 
 test("deferred storage does not restore a session or touch account Vault state", async () => {
@@ -1051,9 +1107,9 @@ for (const concurrent of [false, true]) test(
     wrappedKey: null, ciphertext: null, nonce: null, authTag: null, contentHash: null,
   };
   const client = createAuthenticatedVaultClient({ fetchValue: async (path, options = {}) => {
-    if (path === "/v1/auth/login") {
+    if (path === "/v1/auth/browser/login") {
       return Response.json({
-        token: "s".repeat(43), user: { id: accountID, email: "pilot@example.invalid" }, deviceID: browserID,
+        user: { id: accountID, email: "pilot@example.invalid" }, deviceID: browserID,
       }, { headers: { "X-Selective-Session-Binding": otherDeviceID } });
     }
     if (path === "/v1/meta") {
@@ -1938,6 +1994,10 @@ test("Personal Vault state copy distinguishes authentication from encryption in 
     description: "Сессия аккаунта активна, но ключ Personal Vault недоступен. Попробуйте подтвердить пароль или открыть другую вкладку, где Vault уже открыт. После сброса пароля доступ к данным может не восстановиться.",
     action: "Восстановить доступ",
   });
+  const pending = personalVaultStatePresentation("enrollment_pending");
+  assert.match(pending.title, /Создание Personal Vault/u);
+  assert.match(pending.description, /вкладк/u);
+  assert.equal(pending.action, null);
   assert.equal(personalVaultStatePresentation("unlocked"), null);
   assert.match(i18n, /Personal Vault has not been created for this account yet/u);
   assert.match(i18n, /Confirm password and create Vault/u);
@@ -2142,6 +2202,60 @@ test("Personal Vault editor preserves native fields and maps decrypted form valu
   );
 });
 
+test("Personal RDP details ignore the native profile's dormant SSH port", () => {
+  for (const [connectionType, port] of [["rdp", 3389], ["ssh", 2222], ["telnet", 2222]]) {
+    const profile = Buffer.from(JSON.stringify({ connectionType, sshPort: 2222 })).toString("base64url");
+    assert.equal(personalHostEditorValues({ data: { profile } }).port, port);
+  }
+  assert.equal(personalHostEditorValues({ data: { connectionType: "rdp", port: 3391 } }).port, 3391);
+});
+
+test("Personal RDP uses the explicit endpoint and writes the same destination for older Macs", () => {
+  for (const [address, port, expectedAddress, expectedPort] of [
+    ["lab.invalid", 3391, "lab.invalid:3391", 3391],
+    ["lab.invalid:3392", 3391, "lab.invalid:3392", 3392],
+    ["lab.invalid:3389", 3391, "lab.invalid:3389", 3389],
+    ["lab.invalid:3391", undefined, "lab.invalid:3391", 3391],
+    ["lab.invalid", 3389, "lab.invalid", 3389],
+    ["192.0.2.1", 1, "192.0.2.1:1", 1],
+    ["2001:db8::3391", undefined, "2001:db8::3391", 3389],
+    ["2001:db8::1", 3391, "[2001:db8::1]:3391", 3391],
+    ["fe80::1%en0", 3391, "[fe80::1%en0]:3391", 3391],
+    ["[::1]", 3391, "[::1]:3391", 3391],
+    ["[::1]:65535", 3391, "[::1]:65535", 65535],
+  ]) {
+    for (const embedded of [true, false]) {
+      const profile = { connectionType: "rdp", host: address, sshPort: 22, friendlyName: "Before", custom: true };
+      const baseData = { connectionType: "rdp", address, port, title: "Before" };
+      if (embedded) baseData.profile = Buffer.from(JSON.stringify(profile)).toString("base64url");
+      const form = personalHostEditorValues({ data: baseData });
+      assert.equal(form.address, expectedAddress);
+      assert.equal(form.port, expectedPort);
+      const renamed = personalHostRecordData({ ...form, title: "After", baseData });
+      assert.equal(renamed.address, expectedAddress);
+      assert.equal(renamed.port, expectedPort);
+      if (embedded) {
+        const saved = JSON.parse(Buffer.from(renamed.profile, "base64url"));
+        assert.equal(saved.host, expectedAddress);
+        assert.equal(saved.sshPort, 22);
+        assert.equal(saved.custom, true);
+      } else assert.equal(renamed.profile, undefined);
+      assert.deepEqual(personalHostEditorValues({ data: renamed }), { ...form, title: "After" });
+    }
+  }
+});
+
+test("Personal RDP validates ports and never appends a second suffix", () => {
+  const save = (address, port) => personalHostRecordData({ title: "Host", protocol: "rdp", address, port });
+  assert.equal(save("lab.invalid", "3391").address, "lab.invalid:3391");
+  assert.equal(save("lab.invalid:3392", "3391").port, 3392);
+  for (const address of ["host:0", "[::1]:65536", "host:abc", "host:", "host:12:34", "fe80::1%en0:12", "[::1%]:3391"]) {
+    assert.throws(() => save(address, 3391), /invalid_personal_host/u);
+  }
+  assert.throws(() => save("lab.invalid", 0), /invalid_personal_host/u);
+  assert.throws(() => save("a".repeat(2048), 3391), /invalid_local_record/u);
+});
+
 test("Personal Host editor updates organization and the embedded native profile together", () => {
   const profile = {
     id: "44444444-4444-4444-8444-444444444444", connectionType: "ssh",
@@ -2220,6 +2334,43 @@ test("record editor shows only the fields relevant to the selected type", () => 
   assert.deepEqual(recordFormFieldVisibility("snippet"), {
     target: false, secret: true, hostFields: false, snippetFolder: true,
   });
+});
+
+test("Personal RDP edits preserve a custom port and switching to RDP applies the default", async () => {
+  const { runInNewContext } = await import("node:vm");
+  const source = await readFile(new URL("../public/app.js", import.meta.url), "utf8");
+  const start = source.indexOf("function updateLabels()");
+  const end = source.indexOf("function render()", start);
+  const change = source.indexOf("function updateRDPPort()");
+  const parse = source.slice(source.indexOf("function personalRDPEndpoint("), source.indexOf("export function personalHostEditorValues("));
+  const stop = source.indexOf('cancelButton.addEventListener("click"', change);
+  assert.ok(start >= 0 && end > start && change > end && stop > change);
+
+  let onChange;
+  const hostPort = { value: "3391" };
+  const hostProtocol = { value: "rdp", addEventListener(_, listener) { onChange = listener; } };
+  const fields = "targetLabel secretLabel titleRow title saveButton snippetFolderRow snippetFolder secret targetRow target hostFields secretRow";
+  let onInput;
+  const target = { value: "lab.invalid", hasAttribute: () => false, addEventListener(_, listener) { onInput = listener; } };
+  runInNewContext(parse + source.slice(start, end) + source.slice(change, stop) + "updateLabels();", {
+    ...Object.fromEntries(fields.split(" ").map((name) => [name, {}])),
+    hostProtocol, hostPort, target, URL, type: { value: "host" }, conflictMode: false,
+    recordFormFieldVisibility, setText() {}, documentValue: { querySelector: () => null },
+  });
+  assert.equal(hostPort.disabled, true);
+  assert.equal(hostPort.value, "3391");
+  hostProtocol.value = "ssh";
+  onChange();
+  assert.equal(hostPort.value, "22");
+  hostProtocol.value = "rdp";
+  onChange();
+  assert.equal(hostPort.value, "3389");
+  target.value = "[::1]:3392";
+  onInput();
+  assert.equal(hostPort.value, "3392");
+  target.value = "lab.invalid";
+  onInput();
+  assert.equal(hostPort.value, "3389");
 });
 
 test("Personal record edit populates its layout before the dialog becomes visible", async () => {
@@ -2938,7 +3089,7 @@ test("portal exposes separate public, authentication and workspace states", asyn
   assert.match(html, /id="personal-host-fields"/u);
   assert.match(html, /id="local-host-protocol"/u);
   assert.match(html, /id="local-host-folder"/u);
-  assert.match(html, /Откройте Vault, чтобы увидеть личные подключения/u);
+  assert.match(html, /id="workspace-vault-notice"[^>]*role="status"[^>]*hidden>\s*<strong><\/strong>\s*<p><\/p>/u);
   assert.doesNotMatch(html, /ещё не выполняет этот импорт автоматически/u);
   assert.match(styles, /\[hidden\]\s*\{\s*display:\s*none\s*!important;\s*\}/u);
   assert.match(styles, /\.workspace-layout/u);
@@ -3236,17 +3387,36 @@ test("a stopped writer does not hide a Personal Vault already decrypted by norma
   const local = { status: async () => "unlocked" };
   const context = {
     vault: local,
-    client: {},
+    client: { sessionGeneration: () => 1 },
+    pendingEnrollment: null, teamWorkspace: null, tabs: {}, form: {}, registrationForm: {},
+    recoveryFormAccount: {}, registrationSuccess: {}, signedIn: {}, syncButton: {},
+    accountName: {}, usernameForm: null, setText() {},
+    onSessionChange: user => actions.push(user.id),
     capturePersonalVaultSession: () => ({ accountID: "test-account", requireCurrent() {} }),
     bootstrapPersonalVault: async () => { throw new Error("vault_write_temporarily_unavailable"); },
     vaultUI: { mode: (mode) => actions.push(mode), render: () => actions.push("render") },
     documentValue: {},
-    publishSyncObservation: (_document, observation) => actions.push(observation.code),
+    publishSyncObservation: (_document, observation) => {
+      assert.equal(observation.recipient, "test-account");
+      actions.push(observation.code ?? observation.result.status);
+    },
   };
   runInNewContext(source.slice(start, end), context);
+  const sessionStart = source.indexOf("  let sessionPresentationEpoch =");
+  const sessionEnd = source.indexOf("  function setSettingsMessage(", sessionStart);
+  assert.ok(sessionStart >= 0 && sessionEnd > sessionStart);
+  runInNewContext(source.slice(sessionStart, sessionEnd), context);
   const result = await context.unlockAndSyncPersonalVault("synthetic passphrase");
   assert.equal(result.status, "local_only");
-  assert.deepEqual(actions, ["unlocked", "render", "vault_write_temporarily_unavailable"]);
+  const user = { id: "test-account" };
+  context.showSession(user, result);
+  assert.deepEqual(actions, ["unlocked", "render", "test-account", "vault_write_temporarily_unavailable"]);
+  actions.length = 0;
+  context.showSession(user, { status: "conflict" });
+  assert.deepEqual(actions, ["test-account", "conflict"]);
+  actions.length = 0;
+  context.showSession(user, { status: "enrollment_pending" });
+  assert.deepEqual(actions, ["test-account"]);
 
   local.status = async () => "empty";
   actions.length = 0;

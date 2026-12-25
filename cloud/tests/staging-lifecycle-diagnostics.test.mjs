@@ -126,6 +126,6 @@ test('account mismatch exposes only expected, other-approved or unknown classifi
 
 test('preserved-session GUI permits authentication only and denies vault initialization before continuation admission',()=>{
  assert.equal(typeof diagnostic.continuationLoginRequestAllowed,'function');const origin='https://cloud.pastfly.ru',allowed=diagnostic.continuationLoginRequestAllowed;
- for(const [path,method] of [['/','GET'],['/app.js','GET'],['/app.js?v=196','GET'],['/styles.css?v=196','GET'],['/styles.css','GET'],['/v1/me','GET'],['/v1/device-trust','GET'],['/v1/auth/login','POST']])assert.equal(allowed(origin+path,method,origin),true);
- for(const [url,method] of [[origin+'/v1/teams/x/vaults/y','PUT'],[origin+'/v1/teams','POST'],[origin+'/v1/auth/register','POST'],[origin+'/v1/device-trust','POST'],[origin+'/v1/auth/logout','POST'],[origin+'/v1/teams','GET'],['https://evil.test/app.js','GET'],[origin+'/v1/auth/login?redirect=x','POST']])assert.equal(allowed(url,method,origin),false);
+ for(const [path,method] of [['/','GET'],['/app.js','GET'],['/app.js?v=196','GET'],['/styles.css?v=196','GET'],['/styles.css','GET'],['/v1/me','GET'],['/v1/device-trust','GET'],['/v1/auth/browser/login','POST']])assert.equal(allowed(origin+path,method,origin),true);
+ for(const [url,method] of [[origin+'/v1/teams/x/vaults/y','PUT'],[origin+'/v1/teams','POST'],[origin+'/v1/auth/register','POST'],[origin+'/v1/device-trust','POST'],[origin+'/v1/auth/logout','POST'],[origin+'/v1/teams','GET'],['https://evil.test/app.js','GET'],[origin+'/v1/auth/login','POST'],[origin+'/v1/auth/browser/login?redirect=x','POST']])assert.equal(allowed(url,method,origin),false);
 });

@@ -145,7 +145,7 @@ test('disposable browser prerequisites preserve Team STOP', {
       await browser(session,'run-code',`async (page) => {
         await page.locator('#cloud-email').fill('${email}');
         await page.locator('#cloud-password').fill('${password}');
-        const response = page.waitForResponse(r => r.url().endsWith('/v1/auth/login') && r.request().method() === 'POST');
+        const response = page.waitForResponse(r => r.url().endsWith('/v1/auth/browser/login') && r.request().method() === 'POST');
         await page.locator('#cloud-login-form button[type="submit"]').click();
         if ((await response).status() !== 200) throw Error('login_http_failed');
         await page.locator('#cloud-signed-in').waitFor({state:'visible'});

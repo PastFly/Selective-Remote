@@ -896,12 +896,17 @@ export class CloudService {
   }
 }
 
+// Installed Mac clients require a nonempty label. Keep the optional stored name unchanged.
+export function publicDisplayName(row) {
+  return row.display_name?.trim() ? row.display_name : row.username;
+}
+
 function publicUser(row) {
   return {
     id: row.id,
     email: row.email,
     username: row.username,
-    displayName: row.display_name,
+    displayName: publicDisplayName(row),
     createdAt: row.created_at,
   };
 }
@@ -923,7 +928,7 @@ function publicTeamMember(row) {
     id: row.id,
     userID: row.user_id,
     username: row.username,
-    displayName: row.display_name,
+    displayName: publicDisplayName(row),
     role: row.role,
     epoch: Number(row.epoch),
     joinedAt: row.joined_at,

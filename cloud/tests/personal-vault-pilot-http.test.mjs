@@ -117,8 +117,17 @@ test("private HTTPS pilot syncs two authenticated writers across restart and clo
       }
       throw Error("pilot_fixture_cloud_not_ready");
     };
-    const browser = createAuthenticatedVaultClient({ fetchValue });
-    const outsider = createAuthenticatedVaultClient({ fetchValue });
+    function browserClient() {
+      let cookie;
+      return createAuthenticatedVaultClient({ fetchValue: async (path, options) => {
+        const response = await fetchValue(path, { ...options,
+          headers: { ...options?.headers, Origin: origin, ...(cookie ? { Cookie: cookie } : {}) } });
+        cookie = response.headers.get("set-cookie")?.split(";")[0] ?? cookie;
+        return response;
+      } });
+    }
+    const browser = browserClient();
+    const outsider = browserClient();
     await start("staging");
     await browser.login({ email: ownerEmail, password, deviceID: randomUUID() });
     await outsider.login({ email: otherEmail, password, deviceID: randomUUID() });

@@ -16,7 +16,8 @@ class Element {
     this.elements = new Proxy({}, { get: (object, key) => object[key] ??= { value: "" } });
   }
   addEventListener(type, listener) { this.handlers[type] = listener; }
-  setAttribute() {}
+  setAttribute(name, value) { (this.attributes ??= {})[name] = value; }
+  before(element) { this.previousElementSibling = element; }
   querySelector() { return this.button ??= new Element(); }
   querySelectorAll() { return []; }
   append(...children) { this.children.push(...children); }
@@ -24,9 +25,7 @@ class Element {
   reset() {}
 }
 
-test("a retired session clears its Personal conflict data before the next login", async () => {
-  globalThis.indexedDB = new IDBFactory();
-  globalThis.BroadcastChannel = undefined;
+function sessionDocument() {
   const nodes = new Map(), documentValue = {
     documentElement: { lang: "en" }, defaultView: {}, addEventListener() {}, querySelectorAll() { return []; },
     createElement() { return new Element(); },
@@ -36,10 +35,17 @@ test("a retired session clears its Personal conflict data before the next login"
       return nodes.get(selector);
     },
   };
+  return { nodes, documentValue };
+}
+
+test("a retired session clears its Personal conflict data before the next login", async () => {
+  globalThis.indexedDB = new IDBFactory();
+  globalThis.BroadcastChannel = undefined;
+  const { nodes, documentValue } = sessionDocument();
   let reads = 0, clears = 0;
   const fetchValue = async (path, options = {}) => {
     if (path === "/v1/me") return Response.json({ error: "unauthorized" }, { status: 401 });
-    if (path === "/v1/auth/login") return Response.json({ token: "a".repeat(43),
+    if (path === "/v1/auth/browser/login") return Response.json({
       user: { id: accountA, email: "a@example.invalid", username: "a" }, deviceID: device }, { headers: { "X-Selective-Session-Binding": device } });
     if (path === "/v1/vault" && ++reads === 1) return Response.json({
       id: "99999999-9999-4999-8999-999999999999", revision: 2, envelopeVersion: 1,
@@ -57,6 +63,10 @@ test("a retired session clears its Personal conflict data before the next login"
       clears++; nodes.get("#local-vault-conflicts").hidden = true; nodes.get("#local-vault-conflicts-list").replaceChildren();
     } };
   const app = await initializeCloudAccount({ documentValue, vaultUI, fetchValue });
+  const reload = nodes.get("#cloud-login-reload");
+  assert.equal(reload.previousElementSibling.id, "cloud-reload-warning");
+  assert.equal(reload.attributes["aria-describedby"], reload.previousElementSibling.id);
+  assert.equal(reload.previousElementSibling.hidden, true);
   await app.client.login({ email: "a@example.invalid", password: "synthetic password", deviceID: device });
   await nodes.get("#cloud-vault-sync").handlers.click({});
   assert.equal(nodes.get("#local-vault-conflicts").hidden, false);
@@ -71,22 +81,15 @@ test("a retired session clears its Personal conflict data before the next login"
 test("an obsolete manual sync cannot sign out the newer session presentation", async () => {
   globalThis.indexedDB = new IDBFactory();
   globalThis.BroadcastChannel = undefined;
-  const nodes = new Map(), documentValue = {
-    documentElement: { lang: "en" }, defaultView: {}, addEventListener() {}, querySelectorAll() { return []; },
-    querySelector(selector) {
-      if (selector === "#team-vault") return null;
-      if (!nodes.has(selector)) nodes.set(selector, new Element());
-      return nodes.get(selector);
-    },
-  };
+  const { nodes, documentValue } = sessionDocument();
   let release, entered;
   const held = new Promise(resolve => { release = resolve; });
   const started = new Promise(resolve => { entered = resolve; });
   const fetchValue = async (path, options = {}) => {
     if (path === "/v1/me") return Response.json({ error: "unauthorized" }, { status: 401 });
-    if (path === "/v1/auth/login") {
+    if (path === "/v1/auth/browser/login") {
       const email = JSON.parse(options.body).email, isA = email.startsWith("a");
-      return Response.json({ token: (isA ? "a" : "b").repeat(43),
+      return Response.json({
         user: { id: isA ? accountA : accountB, email, username: isA ? "a" : "b" }, deviceID: device }, { headers: { "X-Selective-Session-Binding": device } });
     }
     if (path === "/v1/vault") {
@@ -117,14 +120,7 @@ test("startup does not announce a restored session after background invalidation
   globalThis.indexedDB = new IDBFactory();
   globalThis.BroadcastChannel = undefined;
   globalThis.sessionStorage = { getItem: () => accountA, setItem() {}, removeItem() {} };
-  const nodes = new Map(), documentValue = {
-    documentElement: { lang: "en" }, defaultView: {}, addEventListener() {}, querySelectorAll() { return []; },
-    querySelector(selector) {
-      if (selector === "#team-vault") return null;
-      if (!nodes.has(selector)) nodes.set(selector, new Element());
-      return nodes.get(selector);
-    },
-  };
+  const { nodes, documentValue } = sessionDocument();
   const repository = createIndexedDBVaultRepository();
   const initial = createLocalVaultController({ repository: repository.forAccount(accountA) });
   await initial.create("synthetic password");
@@ -147,23 +143,16 @@ test("startup does not announce a restored session after background invalidation
 test("an obsolete reauthentication cannot mark the newer session failed or retain its password", async () => {
   globalThis.indexedDB = new IDBFactory();
   globalThis.BroadcastChannel = undefined;
-  const nodes = new Map(), documentValue = {
-    documentElement: { lang: "en" }, defaultView: {}, addEventListener() {}, querySelectorAll() { return []; },
-    querySelector(selector) {
-      if (selector === "#team-vault") return null;
-      if (!nodes.has(selector)) nodes.set(selector, new Element());
-      return nodes.get(selector);
-    },
-  };
+  const { nodes, documentValue } = sessionDocument();
   let release, entered, requestsA = 0;
   const held = new Promise(resolve => { release = resolve; });
   const started = new Promise(resolve => { entered = resolve; });
   const fetchValue = async (path, options = {}) => {
     if (path === "/v1/me") return Response.json({ error: "unauthorized" }, { status: 401 });
-    if (path === "/v1/auth/login") {
+    if (path === "/v1/auth/browser/login") {
       const email = JSON.parse(options.body).email, isA = email.startsWith("a");
       if (isA && ++requestsA === 2) { entered(); await held; }
-      return Response.json({ token: (isA ? "a" : "b").repeat(43),
+      return Response.json({
         user: { id: isA ? accountA : accountB, email, username: isA ? "a" : "b" }, deviceID: device }, { headers: { "X-Selective-Session-Binding": device } });
     }
     throw Error("unexpected_test_request");
@@ -190,17 +179,10 @@ test("reauthentication returns to sign-in when its own session is invalidated", 
   globalThis.indexedDB = new IDBFactory();
   globalThis.BroadcastChannel = undefined;
   globalThis.sessionStorage = { getItem: () => null, setItem() {}, removeItem() {} };
-  const nodes = new Map(), documentValue = {
-    documentElement: { lang: "en" }, defaultView: {}, addEventListener() {}, querySelectorAll() { return []; },
-    querySelector(selector) {
-      if (selector === "#team-vault") return null;
-      if (!nodes.has(selector)) nodes.set(selector, new Element());
-      return nodes.get(selector);
-    },
-  };
+  const { nodes, documentValue } = sessionDocument();
   const fetchValue = async path => {
     if (path === "/v1/me" || path === "/v1/vault") return Response.json({ error: "unauthorized" }, { status: 401 });
-    if (path === "/v1/auth/login") return Response.json({ token: "a".repeat(43),
+    if (path === "/v1/auth/browser/login") return Response.json({
       user: { id: accountA, email: "a@example.invalid", username: "a" }, deviceID: device }, { headers: { "X-Selective-Session-Binding": device } });
     throw Error("unexpected_test_request");
   };

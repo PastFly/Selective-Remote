@@ -144,6 +144,9 @@ jobs:
           node --test tests/account-switch-login-postgres.test.mjs
           node --test tests/login-reset-race.test.mjs
           node --test tests/browser-session-binding-postgres.test.mjs
+          browser="$(command -v google-chrome || command -v chromium || true)"
+          test -n "$browser" || { echo "Chrome or Chromium is required"; exit 1; }
+          CHROMIUM_PATH="$browser" node --test tests/browser/password-change-preservation.mjs
           node --test tests/legacy-write-preservation-p0.test.mjs
           node --test tests/legacy-write-preservation-prior-server-p0.test.mjs
           node --test tests/v1-cutover-stop-http.test.mjs

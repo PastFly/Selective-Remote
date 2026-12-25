@@ -29,6 +29,8 @@ enum SelectiveRemotePersonalVaultSyncStatus {
             case .legacyStorageNeedsReview: value = "personalVault.legacyStorageNeedsReview"
             case let .uploadConflict(revision): value = "personalVault.uploadConflict:\(revision)"
             }
+        } else if case .conflicts = error as? SelectiveRemotePersonalVaultImportError {
+            value = "personalVault.editConflict"
         } else if error as? SelectiveRemoteCloudError == .personalVaultWriteUnsupported {
             value = AppCopy.personalVaultWriteUnsupported
         } else {
@@ -38,6 +40,12 @@ enum SelectiveRemotePersonalVaultSyncStatus {
     }
 
     static func message(for storedValue: String) -> String {
+        if storedValue == "personalVault.editConflict" {
+            return UpdateLocalization.text(
+                ru: "Конфликт в Personal Vault. Сохраните нужные правки. Сравните записи на Mac и в веб-версии. Если запись есть на обоих устройствах, согласуйте спорные поля и повторите синхронизацию.",
+                en: "Personal Vault conflict. Keep a copy of your edits. Compare the records on Mac and the web. If the record exists on both devices, match the disputed fields and sync again."
+            )
+        }
         if storedValue == AppCopy.personalVaultWriteUnsupported {
             return UpdateLocalization.key(storedValue)
         }

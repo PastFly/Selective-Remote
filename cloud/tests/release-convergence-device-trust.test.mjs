@@ -11,8 +11,8 @@ async function oldBackendClient(body = JSON.stringify({ error: "not_found" })) {
   const calls = [];
   const client = createAuthenticatedVaultClient({ fetchValue: async (path, options) => {
     calls.push(path);
-    if (path === "/v1/auth/login") return new Response(JSON.stringify({
-      token: "s".repeat(32), deviceID,
+    if (path === "/v1/auth/browser/login") return new Response(JSON.stringify({
+      deviceID,
       user: { id: userID, email: "test@release.invalid", username: "release", displayName: "Release test" },
     }), { headers: { "X-Selective-Session-Binding": deviceID } });
     return new Response(body, { status: 404 });

@@ -5,7 +5,7 @@ function firstHeader(value) {
   return Array.isArray(value) ? value[0] : value;
 }
 
-function secretsMatch(actual, expected) {
+export function secretsMatch(actual, expected) {
   const actualBuffer = Buffer.from(String(actual ?? ""));
   const expectedBuffer = Buffer.from(String(expected ?? ""));
   return actualBuffer.length === expectedBuffer.length

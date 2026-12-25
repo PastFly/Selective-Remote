@@ -21,7 +21,7 @@ function jsonResponse(status, value) {
   return new Response(value === null ? null : JSON.stringify(value), {
     status,
     headers: value === null ? {} : { "Content-Type": "application/json",
-      ...(status === 200 && value.token && value.user && value.deviceID ? { "X-Selective-Session-Binding": deviceID } : {}) },
+      ...(status === 200 && value.user && value.deviceID ? { "X-Selective-Session-Binding": deviceID } : {}) },
   });
 }
 
@@ -29,9 +29,8 @@ test("username invitation preserves a safe rotation-required response", async ()
   const { identity } = await fixture();
   const client = createAuthenticatedVaultClient({
     async fetchValue(path) {
-      if (path === "/v1/auth/login") {
+      if (path === "/v1/auth/browser/login") {
         return jsonResponse(200, {
-          token: "t".repeat(43),
           user: { id: userID, email: "owner@example.invalid", username: "owner", displayName: "Owner" },
           deviceID,
         });
@@ -63,9 +62,8 @@ test("Team archive preserves only actionable public error codes", async () => {
   ]) {
     const client = createAuthenticatedVaultClient({
       async fetchValue(path, options = {}) {
-        if (path === "/v1/auth/login") {
+        if (path === "/v1/auth/browser/login") {
           return jsonResponse(200, {
-            token: "t".repeat(43),
             user: { id: userID, email: "owner@example.invalid", username: "owner", displayName: "Owner" },
             deviceID,
           });
@@ -115,12 +113,10 @@ async function fixture() {
 test("authenticated browser client registers its public key and keeps Team requests explicitly scoped", async () => {
   const { identity, wrapper } = await fixture();
   const calls = [];
-  const token = "t".repeat(43);
   const fetchValue = async (path, options = {}) => {
     calls.push({ path, options });
-    if (path === "/v1/auth/login") {
+    if (path === "/v1/auth/browser/login") {
       return jsonResponse(200, {
-        token,
         user: { id: userID, email: "user@example.invalid", username: "user", displayName: "User" },
         deviceID,
       });
@@ -165,7 +161,6 @@ test("authenticated browser client registers its public key and keeps Team reque
   });
   const loginBody = JSON.parse(calls[0].options.body);
   assert.deepEqual(loginBody.device.publicKey, identity.publicKey);
-  assert.equal(JSON.stringify(client.session()).includes(token), false);
 
   const devices = await client.listTeamKeyDevices(scope);
   assert.equal(devices.devices[0].deviceID, deviceID);
@@ -174,7 +169,7 @@ test("authenticated browser client registers its public key and keeps Team reque
   assert.equal(remote.scope.teamID, teamID);
   assert.equal(remote.wrapper.deviceID, deviceID);
   for (const call of calls.slice(1)) {
-    assert.equal(call.options.headers.Authorization, `Bearer ${token}`);
+    assert.equal(call.options.headers["X-Selective-Session-Binding"], deviceID);
     assert.equal(call.path.includes(teamID), true);
     assert.equal(call.path.includes(vaultID), true);
   }
@@ -187,8 +182,8 @@ test("account device transport normalizes approval metadata and revokes without 
   const client = createAuthenticatedVaultClient({
     fetchValue: async (path, options = {}) => {
       calls.push({ path, options });
-      if (path === "/v1/auth/login") return jsonResponse(200, {
-        token: "t".repeat(43), user: { id: userID, email: "user@example.invalid", username: "user", displayName: "User" }, deviceID,
+      if (path === "/v1/auth/browser/login") return jsonResponse(200, {
+        user: { id: userID, email: "user@example.invalid", username: "user", displayName: "User" }, deviceID,
       });
       if (path === "/v1/devices") return jsonResponse(200, { devices: [{
         id: otherDeviceID,
@@ -219,7 +214,7 @@ test("account device transport normalizes approval metadata and revokes without 
   assert.deepEqual(await client.revokeDevice(otherDeviceID), { revoked: true, deviceID: otherDeviceID });
   const revoke = calls.at(-1);
   assert.equal(revoke.options.method, "DELETE");
-  assert.match(revoke.options.headers.Authorization, /^Bearer /u);
+  assert.equal(revoke.options.headers["X-Selective-Session-Binding"], deviceID);
   assert.equal(revoke.options.credentials, "same-origin");
 });
 
@@ -229,8 +224,8 @@ test("Team member device admission is membership-scoped and fingerprint-bound", 
   const client = createAuthenticatedVaultClient({
     fetchValue: async (path, options = {}) => {
       calls.push({ path, options });
-      if (path === "/v1/auth/login") return jsonResponse(200, {
-        token: "t".repeat(43), user: { id: userID, email: "user@example.invalid", username: "user", displayName: "User" }, deviceID,
+      if (path === "/v1/auth/browser/login") return jsonResponse(200, {
+        user: { id: userID, email: "user@example.invalid", username: "user", displayName: "User" }, deviceID,
       });
       const base = `/v1/teams/${teamID}/members/${otherMembershipID}/devices`;
       if (path === base && !options.method) return jsonResponse(200, { devices: [{
@@ -272,8 +267,7 @@ test("Team device admission policy transport is explicit, typed and idempotent",
   const client = createAuthenticatedVaultClient({
     fetchValue: async (path, options = {}) => {
       calls.push({ path, options });
-      if (path === "/v1/auth/login") return jsonResponse(200, {
-        token: "t".repeat(43),
+      if (path === "/v1/auth/browser/login") return jsonResponse(200, {
         user: { id: userID, email: "user@example.invalid", username: "user", displayName: "User" },
         deviceID,
       });
@@ -317,9 +311,8 @@ test("Team writes carry idempotency and distinguish conflict from committed rota
     fetchValue: async (path, options = {}) => {
       calls.push({ path, options });
       if (path === "/v1/meta") return Response.json({}, { headers: { "X-Selective-V1-Write-Fence": "1" } });
-      if (path === "/v1/auth/login") {
+      if (path === "/v1/auth/browser/login") {
         return jsonResponse(200, {
-          token: "t".repeat(43),
           user: { id: userID, email: "user@example.invalid", username: "user", displayName: "User" },
           deviceID,
         });
@@ -386,7 +379,7 @@ test("Team writes carry idempotency and distinguish conflict from committed rota
     { conflict: false, revision: 3, keyGeneration: 2, rotationCompleted: true },
   );
 
-  for (const call of calls.filter((value) => value.options.method && value.path !== "/v1/auth/login")) {
+  for (const call of calls.filter((value) => value.options.method && value.path !== "/v1/auth/browser/login")) {
     assert.match(call.options.headers["Idempotency-Key"], /^request:/u);
     assert.equal(call.options.credentials, "same-origin");
   }
@@ -465,8 +458,8 @@ test("browser Team management covers lifecycle, members, invitations and shared 
   const client = createAuthenticatedVaultClient({
     fetchValue: async (path, options = {}) => {
       calls.push({ path, options });
-      if (path === "/v1/auth/login") return jsonResponse(200, {
-        token: "t".repeat(43), user: { id: userID, email: "user@example.invalid", username: "user", displayName: "User" }, deviceID,
+      if (path === "/v1/auth/browser/login") return jsonResponse(200, {
+        user: { id: userID, email: "user@example.invalid", username: "user", displayName: "User" }, deviceID,
       });
       if (path === "/v1/teams" && !options.method) return jsonResponse(200, { teams: [team] });
       if (path === "/v1/teams" && options.method === "POST") return jsonResponse(201, { team });
@@ -617,8 +610,8 @@ test("browser Team management covers lifecycle, members, invitations and shared 
   assert.deepEqual(await client.createSharedVault({ teamID, name: " Operations " }), vault);
 
   for (const call of calls.filter(({ options }) => options.method && options.method !== "POST" || options.body)) {
-    if (call.path === "/v1/auth/login") continue;
-    assert.match(call.options.headers.Authorization, /^Bearer /u);
+    if (call.path === "/v1/auth/browser/login") continue;
+    assert.equal(call.options.headers["X-Selective-Session-Binding"], deviceID);
     if (call.options.method !== undefined) assert.match(call.options.headers["Idempotency-Key"], /^web:/u);
   }
   assert.doesNotMatch(JSON.stringify(calls), /localStorage|sessionStorage/u);

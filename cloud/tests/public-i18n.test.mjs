@@ -91,4 +91,7 @@ test("unconfirmed local logout cleanup is clear in English for either server res
     "The Cloud session ended on the server. Removal of the local trusted-browser key could not be confirmed.");
   assert.equal(t("Не удалось подтвердить завершение сеанса Cloud на сервере. Проверьте подключение. Не удалось подтвердить удаление локального ключа доверенного браузера."),
     "The Cloud session could not be confirmed ended on the server. Check your connection. Removal of the local trusted-browser key could not be confirmed.");
+  assert.equal(t("Сначала сохраните правки. При обновлении страницы несохранённые изменения в этой вкладке пропадут."), "Save your work first. Reloading will discard unsaved changes in this tab.");
+  assert.equal(t("Не удалось подтвердить выход из Cloud. Проверьте соединение и обновите страницу. Перед повторным выходом проверьте, какой аккаунт открыт. Не удалось подтвердить удаление локального ключа доверенного браузера."),
+    "Could not confirm sign-out from Cloud. Check your connection and reload the page. Check which account is open before signing out again. Removal of the local trusted-browser key could not be confirmed.");
 });
