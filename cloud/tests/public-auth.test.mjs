@@ -174,8 +174,8 @@ test("authenticated account deletion clears the in-memory session", async () => 
   const calls = [];
   const client = createAuthenticatedVaultClient({ fetchValue: async (path, options = {}) => {
     calls.push([path, options]);
-    if (path === "/v1/auth/login") return new Response(JSON.stringify({
-      token: "t".repeat(43), user: { id: deviceID, email: "owner@example.com", username: "owner", displayName: "Owner" }, deviceID,
+    if (path === "/v1/auth/browser/login") return new Response(JSON.stringify({
+      user: { id: deviceID, email: "owner@example.com", username: "owner", displayName: "Owner" }, deviceID,
     }), { status: 200, headers: { "Content-Type": "application/json", "X-Selective-Session-Binding": deviceID } });
     if (path === "/v1/me" && options.method === "DELETE") {
       return new Response(JSON.stringify({ deleted: true }), { status: 200, headers: { "Content-Type": "application/json" } });
@@ -186,15 +186,15 @@ test("authenticated account deletion clears the in-memory session", async () => 
   assert.deepEqual(await client.deleteAccount({ email: "owner@example.com", password: "a sufficiently long password" }), { deleted: true });
   assert.equal(client.session(), null);
   assert.deepEqual(JSON.parse(calls.at(-1)[1].body), { email: "owner@example.com", password: "a sufficiently long password" });
-  assert.match(calls.at(-1)[1].headers.Authorization, /^Bearer /u);
+  assert.equal(calls.at(-1)[1].headers["X-Selective-Session-Binding"], deviceID);
 });
 
 test("authenticated account settings check and update username and password", async () => {
   const calls = [];
   const client = createAuthenticatedVaultClient({ fetchValue: async (path, options = {}) => {
     calls.push([path, options]);
-    if (path === "/v1/auth/login") return new Response(JSON.stringify({
-      token: "t".repeat(43), user: { id: deviceID, email: "owner@example.com", username: "owner", displayName: "Owner" }, deviceID,
+    if (path === "/v1/auth/browser/login") return new Response(JSON.stringify({
+      user: { id: deviceID, email: "owner@example.com", username: "owner", displayName: "Owner" }, deviceID,
     }), { status: 200, headers: { "Content-Type": "application/json", "X-Selective-Session-Binding": deviceID } });
     if (path.startsWith("/v1/account/username-availability")) return new Response(JSON.stringify({ username: "new.owner", available: true }), { status: 200 });
     if (path === "/v1/account/username") return new Response(JSON.stringify({ username: "new.owner" }), { status: 200 });

@@ -95,6 +95,10 @@ export function publishSyncObservation(documentValue, observation) {
   documentValue.dispatchEvent(new EventType(syncObservationEvent, { detail }));
 }
 
+function matchesSyncRecipient(detail, recipient) {
+  return detail?.recipient ? detail.recipient === recipient : detail?.type === "locked";
+}
+
 export function teamSyncTargetMatches(captured, current) {
   return !!captured?.controller && captured.controller === current?.controller
     && captured.teamID === current.teamID && captured.vaultID === current.vaultID;
@@ -196,11 +200,21 @@ export function syncPresentationLabels(summary, locale = "ru") {
   const aggregateCurrent = english ? "Observed Vaults confirmed" : "Наблюдаемые Vaults подтверждены";
   const personalOnlyCurrent = summary.status === "current" && summary.team.status === "unknown";
   const personalCurrent = english ? "Personal Vault synced" : "Личный Vault синхронизирован";
+  const personalLocked = summary.status === "unknown" && summary.personal.status === "locked";
+  const teamOnlyCurrent = summary.status === "unknown" && summary.personal.status === "unknown"
+    && summary.team.status === "current";
+  const teamCurrent = english ? "Team Vault synced" : "Командный Vault синхронизирован";
   let note = english ? "Other Team Vaults: not checked in this tab."
     : "Другие Team Vaults: не проверены в этой вкладке.";
   if (summary.status === "offline") {
     note = english ? "Connection appears offline. Changes may be waiting to sync."
       : "Похоже, нет сети. Изменения могут ожидать синхронизации.";
+  } else if (teamOnlyCurrent) {
+    note = english ? "Personal Vault and other Team Vaults are unconfirmed in this tab."
+      : "Статус личного и других командных Vault в этой вкладке не подтверждён.";
+  } else if (personalLocked) {
+    note = english ? "Personal records are hidden in this tab. Team Vault status is shown separately."
+      : "Личные записи скрыты в этой вкладке. Статус командного Vault показан отдельно.";
   } else if (summary.status === "unknown") {
     note = english ? "The current sync state is not confirmed in this tab. Open the Vault to check sign-in and access, or retry. Other Team Vaults are not checked here."
       : "Текущее состояние синхронизации не подтверждено в этой вкладке. Откройте Vault, чтобы проверить вход и доступ, или повторите синхронизацию. Другие Team Vaults здесь не проверены.";
@@ -218,6 +232,8 @@ export function syncPresentationLabels(summary, locale = "ru") {
     return `${labels.current} · r${item.revision}${at}`;
   };
   const summaryLabel = personalOnlyCurrent ? personalCurrent
+    : personalLocked ? (english ? "Personal Vault locked" : "Личный Vault заблокирован")
+    : teamOnlyCurrent ? teamCurrent
     : summary.status === "current" ? aggregateCurrent : labels[summary.status];
   return { summary: summaryLabel, personal: detail("personal"), team: detail("team"), note };
 }
@@ -484,19 +500,42 @@ export function personalSnippetRecordData({ title, body, folder = "", recordID =
   return data;
 }
 
+// Older Macs read the RDP destination from profile.host (or address) only.
+// Preserve the original spelling, including a scope ID on IPv6 addresses.
+function personalRDPEndpoint(value, fallbackPort = 3389) {
+  const address = String(value ?? "").trim();
+  const explicit = /^(\[[^\]]+\]|[^:\s\[\]]+):(\d+)$/u.exec(address);
+  const port = Number(explicit?.[2] ?? fallbackPort);
+  const invalid = { address, port: null };
+  if (!Number.isSafeInteger(port) || port < 1 || port > 65535) return invalid;
+
+  let host = explicit?.[1] ?? address;
+  if (host.includes(":") || host.includes("[") || host.includes("]")) {
+    const literal = host.startsWith("[") && host.endsWith("]") ? host.slice(1, -1) : host;
+    const [ip, zone, extra] = literal.split("%");
+    if (extra !== undefined || (zone !== undefined && !/^[\p{L}\p{N}._-]+$/u.test(zone))) return invalid;
+    if (!/^[\da-f:.]+$/iu.test(ip)) return invalid;
+    try { new URL(`http://[${ip}]/`); } catch { return invalid; }
+    host = `[${literal}]`;
+  }
+  return { address: !address || explicit || port === 3389 ? address : `${host}:${port}`, port };
+}
+
 export function personalHostEditorValues(record) {
   const data = record?.data ?? {};
   let profile = null;
   try { if (data.profile) profile = decodePortableRecord(data.profile); } catch { /* outer fields remain usable */ }
   const connectionType = String(profile?.connectionType ?? data.connectionType ?? "ssh");
+  const profilePort = connectionType === "ssh" || connectionType === "telnet" ? profile?.sshPort : undefined;
   const address = connectionType === "serial"
     ? String(profile?.serialDevicePath ?? data.address ?? "")
     : String(profile?.host ?? data.address ?? "");
+  const rdp = connectionType === "rdp" ? personalRDPEndpoint(address, data.port ?? 3389) : null;
   return {
     title: String(profile?.friendlyName ?? data.title ?? ""),
-    address,
+    address: rdp?.address ?? address,
     protocol: ["ssh", "rdp", "telnet", "serial"].includes(connectionType) ? connectionType : "ssh",
-    port: Number(profile?.sshPort ?? data.port ?? (connectionType === "telnet" ? 23 : connectionType === "rdp" ? 3389 : 22)),
+    port: rdp ? rdp.port : Number(profilePort ?? data.port ?? (connectionType === "telnet" ? 23 : 22)),
     username: String(profile?.username ?? data.username ?? ""),
     folder: String(profile?.group ?? data.folder ?? ""),
     tags: Array.isArray(profile?.tags ?? data.tags) ? (profile?.tags ?? data.tags).join(", ") : "",
@@ -510,7 +549,9 @@ export function personalHostFolderName(record) {
 
 export function personalHostRecordData({ title, address, protocol, port, username, folder, tags, description, baseData = null }) {
   const normalizedProtocol = String(protocol ?? "ssh");
-  const normalizedPort = Number(port || (normalizedProtocol === "telnet" ? 23 : normalizedProtocol === "rdp" ? 3389 : 22));
+  const rdp = normalizedProtocol === "rdp" ? personalRDPEndpoint(address, port ?? 3389) : null;
+  if (rdp?.port === null) throw new Error("invalid_personal_host_rdp");
+  const normalizedPort = rdp ? rdp.port : Number(port || (normalizedProtocol === "telnet" ? 23 : 22));
   const normalizedUsername = String(username ?? "").trim();
   const normalizedFolder = String(folder ?? "").trim();
   const normalizedDescription = String(description ?? "").trim();
@@ -521,7 +562,7 @@ export function personalHostRecordData({ title, address, protocol, port, usernam
     || normalizedTags.length > 24 || normalizedTags.some((value) => value.length > 64)) {
     throw new Error("invalid_personal_host");
   }
-  const data = localVaultRecordData("host", { title, target: address, secret: "" }, baseData);
+  const data = localVaultRecordData("host", { title, target: rdp?.address ?? address, secret: "" }, baseData);
   data.connectionType = normalizedProtocol;
   data.port = normalizedPort;
   data.username = normalizedUsername;
@@ -745,7 +786,7 @@ export function vaultStorageCompatibilityMessage(code) {
 
 export function cloudCompatibilityMessage(code) {
   return code === "cloud_upgrade_required"
-    ? "Эта версия Cloud не поддерживает безопасную сессию. Обновите Cloud, затем войдите снова. Сохранённые данные не изменены."
+    ? "Версии страницы и сервера Cloud несовместимы. Обновите страницу и войдите снова. Если ошибка повторится, попросите администратора обновить Cloud. Сохранённые данные не изменены."
     : null;
 }
 
@@ -1003,6 +1044,7 @@ export async function initializeLocalVault({
   const folderFilter = documentValue.querySelector("#personal-vault-folder-filter");
   const createButton = documentValue.querySelector("#local-record-create");
   const saveButton = documentValue.querySelector("#local-record-save");
+  const keepDraftButton = documentValue.querySelector("#local-record-keep-draft");
   const cancelButton = documentValue.querySelector("#local-record-cancel");
   const editorTitle = documentValue.querySelector("#local-record-editor-title");
   const editorHint = documentValue.querySelector("#local-record-editor-hint");
@@ -1059,6 +1101,8 @@ export async function initializeLocalVault({
   const selectedRecordIDs = new Set();
   const recentRecordIDs = [];
   let editingRecordID = null;
+  let editingBase = null;
+  let editorConflict = null;
   let savePending = false;
   let conflictMode = false;
   let scopeGeneration = 0;
@@ -1130,12 +1174,16 @@ export async function initializeLocalVault({
 
   function resetEditor({ hide = true } = {}) {
     editingRecordID = null;
+    editingBase = null;
+    editorConflict = null;
+    if (keepDraftButton) keepDraftButton.hidden = true;
     recordForm.reset();
     if (hide) editorDialog?.close?.();
     type.disabled = false;
     saveButton.textContent = "Зашифровать и сохранить";
     cancelButton.textContent = "Отменить";
     cancelButton.hidden = hide;
+    target.removeAttribute("aria-invalid");
     setText(editorFeedback, "");
     setText(editorTitle, "Новая личная запись");
     setText(editorHint, "Запись шифруется в браузере перед сохранением.");
@@ -1157,31 +1205,73 @@ export async function initializeLocalVault({
     (type.value ? title : type).focus();
   }
 
+  function editorValues(record) {
+    if (record.type === "host") {
+      const values = personalHostEditorValues(record);
+      // Serial uses a device path. Ignore any inactive port from other clients.
+      if (values.protocol === "serial") values.port = 1;
+      return values;
+    }
+    if (record.type === "snippet") return personalSnippetEditorValues(record);
+    return localVaultRecordFormValues(record);
+  }
+
+  function draftValues() {
+    if (type.value === "host") return {
+      title: title.value, address: target.value, protocol: hostProtocol.value,
+      port: Number(hostPort.value), username: hostUsername.value, folder: hostFolder.value,
+      tags: hostTags.value, description: hostDescription.value,
+    };
+    if (type.value === "snippet") return { title: title.value, body: secret.value, folder: snippetFolder.value };
+    return { title: title.value, target: target.value, secret: secret.value };
+  }
+
+  // A background pull can replace the document without replacing the open form.
+  // Keep the endpoint together: an RDP address may itself encode the port.
+  function mergeDraft(current, draft, confirm) {
+    const endpoint = ["address", "protocol", "port"];
+    const fields = Object.keys(draft);
+    const groups = type.value === "host"
+      ? [endpoint, ...fields.filter(key => !endpoint.includes(key)).map(key => [key])]
+      : fields.map(key => [key]);
+    const matches = (keys, a, b) => keys.every(key => a[key] === b[key]);
+    const confirmed = confirm && editorConflict
+      && matches(fields, current, editorConflict.current) && matches(fields, draft, editorConflict.draft);
+    const result = { ...current };
+    for (const keys of groups) {
+      if (matches(keys, draft, editingBase.form)) continue;
+      if (!confirmed && !matches(keys, current, editingBase.record) && !matches(keys, draft, current)) {
+        editorConflict = { current, draft };
+        if (keepDraftButton) keepDraftButton.hidden = false;
+        setText(editorFeedback, "Одни и те же поля изменены на другом устройстве. Черновик остался в форме. Примените свои правки, чтобы заменить спорные поля, или отмените изменение, чтобы оставить новую версию.");
+        return null;
+      }
+      for (const key of keys) result[key] = draft[key];
+    }
+    return result;
+  }
+
   function beginEdit(record) {
     if (workspace.hidden || conflictMode || savePending) return;
-    const values = localVaultRecordFormValues(record);
+    const values = editorValues(record);
     editingRecordID = record.id;
     type.value = record.type;
     type.disabled = true;
     title.value = values.title;
-    target.value = values.target;
-    secret.value = values.secret;
+    target.value = values.target ?? "";
+    secret.value = values.secret ?? "";
     if (record.type === "snippet") {
-      const snippet = personalSnippetEditorValues(record);
-      title.value = snippet.title;
-      secret.value = snippet.body;
-      snippetFolder.value = snippet.folder;
+      secret.value = values.body;
+      snippetFolder.value = values.folder;
     }
     if (record.type === "host") {
-      const host = personalHostEditorValues(record);
-      title.value = host.title;
-      target.value = host.address;
-      hostProtocol.value = host.protocol;
-      hostPort.value = String(host.port);
-      hostUsername.value = host.username;
-      hostFolder.value = host.folder;
-      hostTags.value = host.tags;
-      hostDescription.value = host.description;
+      target.value = values.address;
+      hostProtocol.value = values.protocol;
+      hostPort.value = String(values.port ?? "");
+      hostUsername.value = values.username;
+      hostFolder.value = values.folder;
+      hostTags.value = values.tags;
+      hostDescription.value = values.description;
     }
     saveButton.textContent = "Сохранить изменения";
     cancelButton.textContent = "Отменить изменение";
@@ -1191,20 +1281,20 @@ export async function initializeLocalVault({
       ? "Основные поля и организация Host синхронизируются с приложением. Расширенные SSH/RDP-параметры сохраняются без изменений."
       : "Измените нужные поля и сохраните новую зашифрованную версию записи.");
     updateLabels();
+    // Controls normalize values (e.g. textarea line endings and an empty port).
+    // Compare each side with its own initial representation.
+    editingBase = { record: values, form: draftValues() };
     editorDialog?.showModal?.();
     title.focus?.();
     setText(message, `Редактирование: ${String(record.data?.title ?? "Без названия")}.`);
   }
 
   function clearConflictUI() {
-    conflictMode = false;
-    if (createButton) createButton.disabled = false;
+    // Background refresh also calls this while a record draft is open.
+    if (conflictMode) setConflictMode(false);
     conflictPanel.hidden = true;
     conflictForm.reset();
     conflictList.replaceChildren();
-    for (const control of recordForm.querySelectorAll("input, select, textarea, button")) control.disabled = false;
-    for (const button of records.querySelectorAll("button")) button.disabled = false;
-    for (const button of snippetActions?.querySelectorAll("button") ?? []) button.disabled = false;
     conflictResetListener();
   }
 
@@ -1214,6 +1304,11 @@ export async function initializeLocalVault({
     for (const control of recordForm.querySelectorAll("input, select, textarea, button")) control.disabled = active;
     for (const button of records.querySelectorAll(".record-actions button, [data-snippet-create-child]")) button.disabled = active;
     for (const button of snippetActions?.querySelectorAll("button") ?? []) button.disabled = active;
+    if (!active) {
+      type.disabled = Boolean(editingRecordID) || ["host", "credential", "snippet", "forwarding"].includes(activeRecordFilter);
+      saveButton.disabled = savePending;
+      updateLabels();
+    }
   }
 
   function mode(value, { allowReauthentication = false } = {}) {
@@ -1223,11 +1318,19 @@ export async function initializeLocalVault({
       throw new Error("invalid_personal_vault_state");
     }
     section.dataset.vaultState = state;
+    if (state === "enrollment_pending") setText(message, "");
     workspace.hidden = state !== "unlocked";
     waiting.hidden = state === "unlocked";
     if (actions) actions.hidden = state !== "unlocked";
-    if (overviewNotice) overviewNotice.hidden = state === "unlocked";
     const presentation = personalVaultStatePresentation(state);
+    if (overviewNotice) {
+      // "waiting" also covers startup and session changes, before an account's Vault is known.
+      const notice = value === "waiting" ? null : presentation;
+      overviewNotice.hidden = !notice;
+      setText(overviewNotice.querySelector("strong"), notice?.title ?? "");
+      setText(overviewNotice.querySelector("p"), value === "locked"
+        ? "Откройте Vault, чтобы увидеть личные подключения." : notice?.description ?? "");
+    }
     if (presentation) {
       setText(stateTitle, presentation.title);
       setText(stateDescription, presentation.description);
@@ -1275,7 +1378,6 @@ export async function initializeLocalVault({
     hostFields.hidden = !visibility.hostFields;
     secretRow.hidden = !visibility.secret;
     hostPort.disabled = !visibility.hostFields || !["ssh", "telnet"].includes(hostProtocol.value);
-    if (hostProtocol.value === "rdp") hostPort.value = "3389";
     if (hostProtocol.value === "serial") hostPort.value = "1";
   }
 
@@ -1457,11 +1559,12 @@ export async function initializeLocalVault({
         if (record.type === "host") {
           setText(hostDetailEyebrow, "HOST · PERSONAL VAULT");
           setText(hostDetailTitle, String(record.data.title ?? "Host"));
-          setText(hostDetailAddress, String(record.data.address ?? "—"));
-          setText(hostDetailModified, formatVaultTimestamp(record.modifiedAt));
           const connection = personalHostEditorValues(record);
+          const displayAddress = connection.protocol === "rdp" ? connection.address : String(record.data.address ?? "");
+          setText(hostDetailAddress, displayAddress || "—");
+          setText(hostDetailModified, formatVaultTimestamp(record.modifiedAt));
           setText(hostDetailProtocol, connection.protocol.toUpperCase());
-          setText(hostDetailPort, connection.protocol === "serial" ? "—" : String(connection.port));
+          setText(hostDetailPort, connection.protocol === "serial" || connection.port === null ? "—" : String(connection.port));
           setText(hostDetailUsername, connection.username || "—");
           setText(hostDetailPasswordState, "Управляется приложением");
           setText(hostDetailFolder, connection.folder || "Без папки");
@@ -1470,7 +1573,7 @@ export async function initializeLocalVault({
           hostDetailCopy.hidden = false;
           hostDetailCopy.onclick = async () => {
             try {
-              await documentValue.defaultView.navigator.clipboard.writeText(String(record.data.address ?? ""));
+              await documentValue.defaultView.navigator.clipboard.writeText(displayAddress);
               setText(message, "Адрес Host скопирован без передачи в Cloud.");
             } catch { setText(message, "Браузер не разрешил доступ к буферу обмена."); }
           };
@@ -1518,20 +1621,26 @@ export async function initializeLocalVault({
       const existing = editingRecordID
         ? controller.document().records.find((record) => record.id === editingRecordID)
         : null;
-      if (editingRecordID && (!existing || existing.type !== type.value)) throw new Error("record_changed");
+      if (keepDraftButton) keepDraftButton.hidden = true;
+      if (editingRecordID && (!existing || existing.type !== type.value)) {
+        editorConflict = null;
+        setText(editorFeedback, "Запись удалена или её тип изменился. Черновик остался в форме. Скопируйте нужные данные перед закрытием.");
+        // Apply may have disappeared. Keep focus in the dialog without targeting Cancel.
+        if (editorFeedback) {
+          editorFeedback.tabIndex = -1;
+          editorFeedback.focus();
+        }
+        return;
+      }
+      const draft = draftValues();
+      const values = existing ? mergeDraft(editorValues(existing), draft, keepDraftButton && event.submitter === keepDraftButton) : draft;
+      if (!values) return;
+      editorConflict = null;
       const data = type.value === "host"
-        ? personalHostRecordData({
-          title: title.value, address: target.value, protocol: hostProtocol.value,
-          port: hostPort.value, username: hostUsername.value, folder: hostFolder.value,
-          tags: hostTags.value, description: hostDescription.value, baseData: existing?.data,
-        })
+        ? personalHostRecordData({ ...values, baseData: existing?.data })
         : type.value === "snippet"
-          ? personalSnippetRecordData({ title: title.value, body: secret.value, folder: snippetFolder.value, recordID: existing?.id }, existing?.data)
-        : localVaultRecordData(
-          type.value,
-          { title: title.value, target: target.value, secret: secret.value },
-          existing?.data,
-        );
+          ? personalSnippetRecordData({ ...values, recordID: existing?.id }, existing?.data)
+          : localVaultRecordData(type.value, values, existing?.data);
       await controller.upsert({
         ...(editingRecordID ? { id: editingRecordID } : {}),
         type: type.value,
@@ -1543,11 +1652,23 @@ export async function initializeLocalVault({
       clearConflictUI();
       setText(message, wasEditing ? "Изменения зашифрованы и сохранены." : "Запись локально зашифрована и сохранена.");
       render();
-    } catch {
-      if (generation === scopeGeneration) setText(editorFeedback, "Не удалось сохранить запись. Введённые данные остались в форме.");
+    } catch (error) {
+      if (generation !== scopeGeneration) return;
+      if (error?.message === "invalid_personal_host_rdp") {
+        target.setAttribute("aria-invalid", "true");
+        setText(editorFeedback, "Проверьте адрес RDP. Укажите порт от 1 до 65535, например desktop:3391 или [::1]:3391.");
+        target.focus();
+      } else {
+        setText(editorFeedback, "Не удалось сохранить запись. Введённые данные остались в форме.");
+      }
     } finally {
       savePending = false;
       saveButton.disabled = conflictMode;
+      if (editorConflict && keepDraftButton && !keepDraftButton.hidden) {
+        // The warning and extra action can push Cancel below the dialog edge.
+        saveButton.focus({ preventScroll: true });
+        saveButton.parentElement?.scrollIntoView({ block: "nearest" });
+      }
     }
   });
 
@@ -1589,11 +1710,28 @@ export async function initializeLocalVault({
     });
   }
   editorDialog?.addEventListener("cancel", () => resetEditor());
-  type.addEventListener("change", updateLabels);
+  type.addEventListener("change", () => {
+    updateRDPPort();
+    updateLabels();
+  });
   createButton?.addEventListener("click", beginCreate);
+  function updateRDPPort() {
+    const rdp = type.value === "host" && hostProtocol.value === "rdp";
+    if (rdp) {
+      const { port } = personalRDPEndpoint(target.value);
+      hostPort.value = String(port ?? "");
+      if (port === null) return;
+    }
+    if (target.hasAttribute("aria-invalid")) {
+      target.removeAttribute("aria-invalid");
+      setText(editorFeedback, "");
+    }
+  }
+  target.addEventListener("input", updateRDPPort);
   hostProtocol.addEventListener("change", () => {
     if (hostProtocol.value === "ssh") hostPort.value = "22";
     if (hostProtocol.value === "telnet") hostPort.value = "23";
+    updateRDPPort();
     updateLabels();
   });
   cancelButton.addEventListener("click", () => {
@@ -1652,16 +1790,28 @@ export async function initializeLocalVault({
     const lockedController = controller;
     let lockedGeneration;
     const cleanupConfirmed = await lockPersonalVault({ controller: lockedController, cleanup: lockListener, onLocked() {
-      publishSyncObservation(documentValue, { scope: "personal", type: "locked" });
       resetEditor();
       clearConflictUI();
-      mode("waiting");
+      mode("locked");
       lockedGeneration = scopeGeneration;
       records.replaceChildren();
-      setText(message, "Vault заблокирован. Войдите в аккаунт снова, чтобы открыть его.");
+      setText(stateDescription, "");
+      setText(message, "Проверяем локальное хранилище…");
+      publishSyncObservation(documentValue, { scope: "personal", type: "locked" });
     } });
-    if (controller === lockedController && lockedGeneration === scopeGeneration && workspace.hidden && !cleanupConfirmed) {
-      setText(message, "Vault заблокирован. Не удалось подтвердить удаление сохранённого ключа доверенного браузера.");
+    if (controller === lockedController && lockedGeneration === scopeGeneration && workspace.hidden) {
+      if (!cleanupConfirmed) {
+        setText(message, "Vault заблокирован. Не удалось подтвердить удаление сохранённого ключа доверенного браузера.");
+      } else if (reauthenticateForm) {
+        // Only offer the existing sign-in flow once the previous remembered session is gone.
+        reauthenticateForm.reset();
+        reauthenticateForm.hidden = false;
+        setText(stateDescription, personalVaultStatePresentation("locked").description);
+        setText(message, "");
+        if (!section.hidden && documentValue.activeElement === documentValue.body) stateTitle?.focus?.();
+      } else {
+        setText(message, "Vault заблокирован. Войдите в аккаунт снова, чтобы открыть его.");
+      }
     }
     lockButton.disabled = false;
   });
@@ -4943,8 +5093,8 @@ export function personalVaultStatePresentation(state) {
       action: null,
     },
     enrollment_pending: {
-      title: "Personal Vault ожидает настройки",
-      description: "Настройка продолжится автоматически, когда Cloud разрешит запись.",
+      title: "Создание Personal Vault отложено",
+      description: "Cloud пока не разрешает запись. Оставьте вкладку открытой, и мы повторим попытку автоматически.",
       action: null,
     },
     ownership_unverified: {
@@ -5111,13 +5261,14 @@ export async function completeBrowserSessionLogout({ client, vault, clearView, r
   }
 }
 
-export function createBrowserLogoutRestoreView({ message, isCurrent }) {
+export function createBrowserLogoutRestoreView({ message, isCurrent, showReload = () => {} }) {
   return ({ remoteRevoked, localCleanupConfirmed }) => {
     if (!isCurrent()) return;
     const remoteMessage = remoteRevoked ? "Сеанс Cloud завершён на сервере."
-      : "Не удалось подтвердить завершение сеанса Cloud на сервере. Проверьте подключение.";
+      : "Не удалось подтвердить выход из Cloud. Проверьте соединение и обновите страницу. Перед повторным выходом проверьте, какой аккаунт открыт.";
     setText(message, localCleanupConfirmed ? remoteMessage
       : `${remoteMessage} Не удалось подтвердить удаление локального ключа доверенного браузера.`);
+    showReload(!remoteRevoked);
   };
 }
 
@@ -5270,7 +5421,27 @@ export async function initializeCloudAccount({
     if (results.some(result => result === false)) throw new Error("local_vault_cleanup_unconfirmed");
   });
 
+  let startupCompatibilityMessage = null;
+  const reloadLogin = documentValue.querySelector("#cloud-login-reload");
+  const reloadWarning = reloadLogin && documentValue.createElement("p");
+  if (reloadLogin) {
+    // The previous login page already has the button, but no warning.
+    reloadWarning.id = "cloud-reload-warning";
+    reloadWarning.hidden = true;
+    reloadWarning.textContent = "Сначала сохраните правки. При обновлении страницы несохранённые изменения в этой вкладке пропадут.";
+    reloadLogin.before(reloadWarning);
+    reloadLogin.setAttribute("aria-describedby", reloadWarning.id);
+    reloadLogin.addEventListener("click", () => documentValue.defaultView.location.reload());
+  }
+
+  function showReload(visible) {
+    if (!reloadLogin) return;
+    reloadWarning.hidden = !visible;
+    reloadLogin.hidden = !visible;
+  }
+
   function setAccountMessage(value, tone = null) {
+    showReload(Boolean(startupCompatibilityMessage) && value === startupCompatibilityMessage);
     setText(message, value);
     message.classList.toggle("error", tone === "error");
     message.classList.toggle("success", tone === "success");
@@ -5338,8 +5509,6 @@ export async function initializeCloudAccount({
     vaultUI.mode("unlocked");
     vaultUI.render();
     if (result.status === "conflict") renderConflicts(result);
-    if (result.status === "local_only") publishSyncObservation(documentValue,
-      { scope: "personal", type: "error", code: result.issue, recipient: session.accountID });
     return result;
   }
 
@@ -5528,7 +5697,6 @@ export async function initializeCloudAccount({
   });
   globalThis.addEventListener?.("online", () => { void backgroundPersonalVaultSync(); });
 
-  let startupCompatibilityMessage = null;
   function setAuthMode(mode) {
     const registrationAvailable = metadata?.registrationEnabled === true || Boolean(initialTeamInvitationToken);
     const registrationSelected = mode === "registration";
@@ -5604,7 +5772,7 @@ export async function initializeCloudAccount({
   }
 
   let sessionPresentationEpoch = 0, presentedSessionGeneration = null, presentedAccountID = null;
-  function showSession(user) {
+  function showSession(user, personalResult = null) {
     const generation = client.sessionGeneration(), accountID = user?.id ?? null;
     if (pendingEnrollment && pendingEnrollment.session.accountID !== accountID) cancelPendingEnrollment();
     if (presentedSessionGeneration !== generation || presentedAccountID !== accountID) teamWorkspace?.deactivate();
@@ -5621,6 +5789,17 @@ export async function initializeCloudAccount({
     setText(accountName, user ? `@${user.username}` : "");
     if (user && usernameForm) usernameForm.elements.username.value = user.username;
     onSessionChange(user);
+    // Navigation resets the previous account's indicators in onSessionChange.
+    // Publish only after that reset, including when the next sync is waiting for a conflict.
+    if (!user || !personalResult || personalResult.status === "enrollment_pending") return;
+    const observation = { scope: "personal", recipient: user.id };
+    if (personalResult.status === "local_only") {
+      publishSyncObservation(documentValue, { ...observation, type: "error", code: personalResult.issue });
+    } else {
+      const result = personalResult.status === "cloud_recovered"
+        ? { status: "downloaded", revision: personalResult.revision } : personalResult;
+      publishSyncObservation(documentValue, { ...observation, type: "result", result });
+    }
   }
 
   function setSettingsMessage(element, value, tone = null) {
@@ -5736,7 +5915,10 @@ export async function initializeCloudAccount({
     }
     const button = form.querySelector("button");
     const attempt = ++loginAttempt, inputRevision = loginInputRevision;
-    startupCompatibilityMessage = null;
+    if (startupCompatibilityMessage) {
+      startupCompatibilityMessage = null;
+      setAccountMessage("");
+    }
     let operationGeneration = client.sessionGeneration(), authenticatedAccountID = null;
     const isCurrent = () => attempt === loginAttempt && client.sessionGeneration() === operationGeneration
       && (authenticatedAccountID === null || client.session()?.id === authenticatedAccountID);
@@ -5796,7 +5978,7 @@ export async function initializeCloudAccount({
       }
       if (!isCurrent()) return;
       if (loginInputRevision === inputRevision) form.elements.password.value = "";
-      showSession(user);
+      showSession(user, personalVaultOutcome);
       if (!identity) {
         setText(message, "Вход выполнен. Team-ключ недоступен в этом браузере; личный Vault продолжает работать.");
       } else {
@@ -5836,20 +6018,19 @@ export async function initializeCloudAccount({
         return;
       }
       const code = String(error?.message ?? "");
-      if (code === "cloud_upgrade_required") {
-        startupCompatibilityMessage = cloudCompatibilityMessage(code);
+      if (code === "cloud_upgrade_required" || error?.refreshLoginPage === true) {
+        startupCompatibilityMessage = cloudCompatibilityMessage(code) ?? "Сервер отклонил вход. Обновите страницу и войдите снова.";
         if (loginInputRevision === inputRevision) form.elements.password.value = "";
       }
       const messages = {
         vault_storage_upgrade_blocked: vaultStorageCompatibilityMessage(code),
-        cloud_upgrade_required: cloudCompatibilityMessage(code),
         invalid_credentials: "Неверная электронная почта или пароль.",
         email_not_verified: "Сначала подтвердите почту по ссылке из письма.",
         rate_limited: "Слишком много попыток входа. Повторите позже.",
         device_conflict: "Сохранённое устройство связано с другим аккаунтом. Войдите в отдельном профиле браузера; сохранённые ключи не изменены.",
         invalid_device: "Устройство отозвано или его ключ не совпадает. Войдите с доверенного устройства.",
       };
-      setAccountMessage(messages[code] ?? "Не удалось войти. Проверьте соединение и повторите попытку.", "error");
+      setAccountMessage(startupCompatibilityMessage ?? messages[code] ?? "Не удалось войти. Проверьте соединение и повторите попытку.", "error");
     } finally {
       if (attempt === loginAttempt) button.disabled = false;
     }
@@ -5896,7 +6077,7 @@ export async function initializeCloudAccount({
         rememberSession: (accountID, targetVault) => (targetVault ?? vault).rememberSession(accountID),
       });
       if (client.sessionGeneration() !== operationGeneration) return;
-      showSession(user);
+      showSession(user, outcome.result);
       if (client.sessionGeneration() !== operationGeneration) return;
       if (identity) {
         try { await teamWorkspace?.activate(identity); } catch {}
@@ -5905,10 +6086,6 @@ export async function initializeCloudAccount({
       if (outcome.result?.status === "cloud_recovered") {
         vaultUI.mode("unlocked");
         vaultUI.render();
-        publishSyncObservation(documentValue, {
-          scope: "personal", type: "result", recipient: user.id,
-          result: { status: "downloaded", revision: outcome.result.revision },
-        });
         setText(vaultMessage, outcome.remembered
           ? "Облачная копия Personal Vault открыта. Прежняя локальная копия сохранена."
           : "Облачная копия Personal Vault открыта для этой страницы. Прежняя локальная копия сохранена.");
@@ -5971,7 +6148,7 @@ export async function initializeCloudAccount({
           hideConflicts();
           vaultUI.mode("waiting");
         },
-        restoreView: createBrowserLogoutRestoreView({ message, isCurrent }),
+        restoreView: createBrowserLogoutRestoreView({ message, isCurrent, showReload }),
       });
     } catch { /* The local Vault is locked; restoreView reports remote failure. */ }
     finally { logoutButton.disabled = false; }
@@ -6288,7 +6465,10 @@ export async function initializeCloudAccount({
       setText(vaultMessage, state === "uninitialized"
         ? "Сессия активна. Подтвердите пароль, чтобы создать первый зашифрованный Personal Vault."
         : "Сессия активна, но ключ Personal Vault недоступен. Попробуйте подтвердить пароль или открыть другую вкладку, где Vault уже открыт. Сброс пароля не восстанавливает ключи.");
-      if (state === "reauthentication_required") await requestUnlockedVaultFromOtherTab();
+      if (state === "reauthentication_required") {
+        publishSyncObservation(documentValue, { scope: "personal", type: "locked", recipient: restoredUser.id });
+        await requestUnlockedVaultFromOtherTab();
+      }
       startupSession.requireCurrent();
     }
     let identity = null;
@@ -6435,6 +6615,7 @@ export function initializePortalNavigation({
   const workspace = documentValue.querySelector("#cloud-workspace");
   const workspaceTitle = documentValue.querySelector("#workspace-title");
   const workspacePanels = [...documentValue.querySelectorAll(".workspace-panel")];
+  const vaultMenus = [...documentValue.querySelectorAll(".vault-utility-menu")];
   const workspaceButtons = [...documentValue.querySelectorAll("[data-workspace-target]")];
   const sidebarButtons = [...documentValue.querySelectorAll(".workspace-sidebar [data-workspace-target]")];
   const titles = {
@@ -6513,6 +6694,7 @@ export function initializePortalNavigation({
   }
 
   function selectWorkspacePanel(target, recordFilter = null, teamView = null, teamRecordFilter = null) {
+    for (const menu of vaultMenus) menu.open = false;
     const panelID = Object.hasOwn(titles, target) ? target : "workspace-overview";
     if (panelID === "local-vault" && recordFilter) activePersonalRecordFilter = recordFilter;
     if (panelID === "team-vault" && teamView === "hosts") activeTeamRecordFilter = teamRecordFilter || "all";
@@ -6697,7 +6879,14 @@ export function initializePortalNavigation({
       const empty = documentValue.createElement("p"); empty.textContent = locale === "en" ? "Nothing found." : "Ничего не найдено."; commandResults.append(empty);
     }
   }
+  function dismissMenu(menu) {
+    menu.open = false;
+    menu.querySelector("summary")?.focus();
+  }
   function openCommandPalette({ fromKeyboard = false } = {}) {
+    // Let the dialog remember a visible return target before it moves focus.
+    const menu = documentValue.activeElement?.closest?.("#cloud-workspace details[open]");
+    if (menu) dismissMenu(menu);
     renderCommands();
     commandDialog?.showModal?.();
     const windowValue = documentValue.defaultView;
@@ -6756,6 +6945,11 @@ export function initializePortalNavigation({
   documentValue.querySelector("#workspace-mobile-logout")?.addEventListener("click", () => {
     mobileAccount?.close?.(); documentValue.querySelector("#cloud-logout")?.click();
   });
+  function syncRetrySource(scope) {
+    if (scope === "personal" && vaultUI?.state !== "unlocked") return null;
+    const source = documentValue.querySelector(scope === "personal" ? "#cloud-vault-sync" : "#team-vault-sync");
+    return source && !source.disabled && !source.hidden ? source : null;
+  }
   function updateSyncState() {
     if (!syncState) return;
     const summary = summarizeSyncPresentationState(syncPresentation, {
@@ -6769,13 +6963,11 @@ export function initializePortalNavigation({
     setText(documentValue.querySelector("#workspace-sync-note"), labels.note);
     for (const scope of ["personal", "team"]) {
       const retry = documentValue.querySelector(`[data-sync-retry="${scope}"]`);
-      const source = documentValue.querySelector(scope === "personal" ? "#cloud-vault-sync" : "#team-vault-sync");
-      if (retry) retry.disabled = summary[scope].status === "syncing" || !source || source.disabled || source.hidden;
+      if (retry) retry.disabled = summary[scope].status === "syncing" || !syncRetrySource(scope);
     }
   }
   documentValue.addEventListener(syncObservationEvent, (event) => {
-    if (event.detail?.recipient && event.detail.recipient !== notificationRecipient) return;
-    if (!event.detail?.recipient && event.detail?.type !== "locked") return;
+    if (!matchesSyncRecipient(event.detail, notificationRecipient)) return;
     syncPresentation = reduceSyncPresentationState(syncPresentation, event.detail);
     updateSyncState();
     if (notificationRecipient) {
@@ -6789,26 +6981,35 @@ export function initializePortalNavigation({
   });
   documentValue.addEventListener(notificationSourceEvent, (event) => notificationCenter.observe(event.detail));
   syncDetails?.addEventListener("toggle", updateSyncState);
-  syncDetails?.addEventListener("keydown", (event) => {
-    if (event.key === "Escape") { syncDetails.open = false; syncState?.focus(); }
-  });
-  documentValue.addEventListener("click", (event) => {
-    if (syncDetails?.open && !syncDetails.contains(event.target)) syncDetails.open = false;
-  });
+  const disclosures = [syncDetails, ...vaultMenus].filter(Boolean);
+  for (const menu of disclosures) {
+    menu.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && menu.open) dismissMenu(menu);
+    });
+  }
+  const workspaceMenus = [...disclosures, documentValue.querySelector("#workspace-notification-details")].filter(Boolean);
+  function closeOutsideMenus(event) {
+    for (const menu of workspaceMenus) {
+      if (menu.open && !menu.contains(event.target)) menu.open = false;
+    }
+  }
+  // Notifications stop click propagation, so dismiss other menus during capture.
+  documentValue.addEventListener("click", closeOutsideMenus, true);
+  documentValue.addEventListener("focusin", closeOutsideMenus);
   for (const button of syncDetails?.querySelectorAll("[data-sync-route]") ?? []) {
     button.addEventListener("click", () => {
       const personal = button.dataset.syncRoute === "personal";
       selectWorkspacePanel(personal ? "local-vault" : "team-vault", personal ? "all" : null, personal ? null : "hosts");
       requestedWorkspaceRoute = personal ? "/app/personal-vault" : "/app/team-vault";
       setPath(requestedWorkspaceRoute);
-      syncDetails.open = false;
+      dismissMenu(syncDetails);
     });
   }
   for (const button of syncDetails?.querySelectorAll("[data-sync-retry]") ?? []) {
     button.addEventListener("click", () => {
-      const source = documentValue.querySelector(button.dataset.syncRetry === "personal" ? "#cloud-vault-sync" : "#team-vault-sync");
-      if (source && !source.disabled && !source.hidden) source.click();
-      syncDetails.open = false;
+      const source = syncRetrySource(button.dataset.syncRetry);
+      dismissMenu(syncDetails);
+      source?.click();
     });
   }
   documentValue.defaultView?.addEventListener("online", updateSyncState);
@@ -6824,12 +7025,12 @@ export function initializePortalNavigation({
   updateSyncState();
 
   const view = {
-    sessionChanged(user) {
+    sessionChanged(user, initialSync = createSyncPresentationState()) {
       if (user) {
         sessionActive = true;
         notificationRecipient = user.id;
         notificationCenter.sessionChanged(user);
-        syncPresentation = createSyncPresentationState();
+        syncPresentation = initialSync;
         updateSyncState();
         showWorkspace();
       } else if (sessionActive) {
@@ -7060,6 +7261,15 @@ export async function initializePortal({
     ...(storageError ? { repository: unavailableVaultRepository(storageError) } : {}) });
   if (!vaultUI) return;
   let navigation = null;
+  // Restoring a trusted Vault can finish before the workspace subscribes.
+  // Retain only the display state for this session, never the Vault payload.
+  let startupRecipient = null;
+  let startupSync = createSyncPresentationState();
+  const observeStartup = ({ detail }) => {
+    if (!startupRecipient || !matchesSyncRecipient(detail, startupRecipient)) return;
+    startupSync = reduceSyncPresentationState(startupSync, detail);
+  };
+  documentValue.addEventListener(syncObservationEvent, observeStartup);
   const account = await initializeCloudAccount({
     documentValue,
     vaultUI,
@@ -7067,8 +7277,12 @@ export async function initializePortal({
     metadata,
     initialTeamInvitationToken: teamInvitation.token,
     storageUnavailableCode: storageError,
-    onSessionChange: (user) => navigation?.sessionChanged(user),
-  });
+    onSessionChange(user) {
+      if (navigation) return navigation.sessionChanged(user);
+      startupRecipient = user?.id ?? null;
+      startupSync = createSyncPresentationState();
+    },
+  }).finally(() => documentValue.removeEventListener(syncObservationEvent, observeStartup));
   const restoredSession = account?.client.session();
   navigation = initializePortalNavigation({
     documentValue,
@@ -7081,7 +7295,9 @@ export async function initializePortal({
     refreshVaultSynchronizationLocale: account?.refreshVaultSynchronizationLocale,
     showAuthMode: account?.showAuth,
   });
-  navigation?.sessionChanged(restoredSession);
+  navigation?.sessionChanged(restoredSession, startupRecipient === restoredSession?.id ? startupSync : undefined);
+  startupRecipient = null;
+  startupSync = null;
   if (restoredSession) {
     await account.teamWorkspace?.refreshNotificationSources?.();
   }

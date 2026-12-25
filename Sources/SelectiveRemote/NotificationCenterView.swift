@@ -28,7 +28,7 @@ extension NotificationKind {
         }
     }
 
-    func detail(english: Bool, resolved: Bool = false) -> String {
+    func detail(english: Bool, resolved: Bool = false, group: NotificationGroup? = nil) -> String {
         if resolved {
             return english ? "This notification no longer requires action."
                 : "Это уведомление больше не требует действия."
@@ -37,6 +37,9 @@ extension NotificationKind {
         case .deviceApproval: english ? "Review its key before approving." : "Проверьте ключ перед одобрением."
         case .invitation: english ? "An invitation awaits your decision." : "Приглашение ожидает вашего решения."
         case .syncError: english ? "Changes are not confirmed on this Mac." : "Изменения не подтверждены на этом Mac."
+        case .conflict where group == .syncPersonal:
+            english ? "Keep a secure copy of your edits. Compare the record on this Mac with the web version."
+                : "Сохраните правки в защищённом месте. Сравните запись на Mac и в браузере."
         case .conflict: english ? "Choose a version in the existing resolver." : "Выберите версию в существующем мастере."
         case .failClosed: english ? "Team Vaults remain safely hidden." : "Командные Vaults остаются безопасно скрытыми."
         case .wrapperIssue: english ? "Review device access in Team management." : "Проверьте доступ устройства в управлении командой."
@@ -171,7 +174,7 @@ struct NotificationCenterView: View {
             }
             Text(approvals.count > 1
                 ? (english ? "Pending requests: \(approvals.count)" : "Запросов на проверку: \(approvals.count)")
-                : item.kind.detail(english: english, resolved: item.resolvedAt != nil))
+                : item.kind.detail(english: english, resolved: item.resolvedAt != nil, group: item.group))
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

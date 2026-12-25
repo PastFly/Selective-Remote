@@ -7,7 +7,7 @@ const teamID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
   userID = "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
   deviceID = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
 const scope = { teamID, vaultID };
-test("authenticated adapter owns bearer binding and invalidates 401", async () => {
+test("authenticated adapter owns cookie session binding and invalidates 401", async () => {
   let status = 200;
   const calls = [];
   const client = createAuthenticatedVaultClient({
@@ -15,9 +15,8 @@ test("authenticated adapter owns bearer binding and invalidates 401", async () =
       calls.push({ path, options });
       return new Response(
         JSON.stringify(
-          path === "/v1/auth/login"
+          path === "/v1/auth/browser/login"
             ? {
-                token: "s".repeat(32),
                 deviceID,
                 user: {
                   id: userID,
@@ -28,7 +27,7 @@ test("authenticated adapter owns bearer binding and invalidates 401", async () =
               }
             : { rows: [], nextCursor: null },
         ),
-        { status, headers: path === "/v1/auth/login" ? { "X-Selective-Session-Binding": deviceID } : {} },
+        { status, headers: path === "/v1/auth/browser/login" ? { "X-Selective-Session-Binding": deviceID } : {} },
       );
     },
   });
@@ -41,8 +40,8 @@ test("authenticated adapter owns bearer binding and invalidates 401", async () =
   const access = client.accessClient();
   await access.listVaults(teamID);
   assert.equal(
-    calls.at(-1).options.headers.Authorization,
-    `Bearer ${"s".repeat(32)}`,
+    calls.at(-1).options.headers["X-Selective-Session-Binding"],
+    deviceID,
   );
   assert.equal(calls.at(-1).options.credentials, "same-origin");
   status = 401;

@@ -15,6 +15,22 @@ test("sync presentation starts unknown and never infers success from silence", (
   assert.equal(state.team.status, "unknown");
 });
 
+test("a manual Personal lock identifies its scope without hiding Team issues or offline status", () => {
+  const locked = reduceSyncPresentationState(createSyncPresentationState(), { scope: "personal", type: "locked" });
+  const labels = (state, locale = "en", online = true) =>
+    syncPresentationLabels(summarizeSyncPresentationState(state, { online }), locale);
+  assert.equal(labels(locked).summary, "Personal Vault locked");
+  assert.equal(labels(locked, "ru").summary, "Личный Vault заблокирован");
+  assert.equal(labels(locked).team, "Status unknown");
+  assert.equal(labels(locked, "en", false).summary, "Offline");
+  const team = reduceSyncPresentationState(locked, {
+    scope: "team", type: "result", result: { status: "up_to_date", revision: 3 },
+  });
+  assert.equal(labels(team).summary, "Personal Vault locked");
+  assert.match(labels(team).team, /· r3\b/u);
+  assert.equal(labels(reduceSyncPresentationState(team, { scope: "team", type: "error" })).summary, "Sync failed");
+});
+
 test("a confirmed Personal Vault gets a scoped summary when Team status is unknown", () => {
   const state = reduceSyncPresentationState(createSyncPresentationState(), {
     scope: "personal", type: "result", result: { status: "up_to_date", revision: 4 },
@@ -33,6 +49,29 @@ test("a confirmed Personal Vault gets a scoped summary when Team status is unkno
     assert.equal(labels.note, note);
   }
   assert.equal(summarizeSyncPresentationState(state, { online: false }).status, "offline");
+});
+
+test("a confirmed Team revision identifies only the selected Vault, never the whole account", () => {
+  const state = reduceSyncPresentationState(createSyncPresentationState(), {
+    scope: "team", type: "result", result: { status: "downloaded", revision: 3 },
+  });
+  const summary = summarizeSyncPresentationState(state);
+  assert.equal(summary.status, "unknown");
+  for (const [locale, title, personal, note] of [
+    ["en", "Team Vault synced", "Status unknown", "Personal Vault and other Team Vaults are unconfirmed in this tab."],
+    ["ru", "Командный Vault синхронизирован", "Статус неизвестен", "Статус личного и других командных Vault в этой вкладке не подтверждён."],
+  ]) {
+    const labels = syncPresentationLabels(summary, locale);
+    assert.equal(labels.summary, title);
+    assert.match(labels.team, /· r3/u);
+    assert.equal(labels.personal, personal);
+    assert.equal(labels.note, note);
+  }
+  assert.equal(syncPresentationLabels(summarizeSyncPresentationState(state, { online: false }), "en").summary, "Offline");
+  const changed = reduceSyncPresentationState(state, { scope: "team", type: "selection" });
+  assert.equal(syncPresentationLabels(summarizeSyncPresentationState(changed), "en").summary, "Status unknown");
+  const failed = reduceSyncPresentationState(state, { scope: "personal", type: "error" });
+  assert.equal(syncPresentationLabels(summarizeSyncPresentationState(failed), "en").summary, "Sync failed");
 });
 
 test("typed Personal and Team outcomes preserve conflict, attention and confirmed revision", () => {

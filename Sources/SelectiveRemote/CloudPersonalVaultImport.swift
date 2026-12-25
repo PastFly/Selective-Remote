@@ -267,9 +267,12 @@ enum SelectiveRemotePersonalVaultImporter {
         data: [String: SelectiveRemoteJSONValue]
     ) throws -> ConnectionProfile {
         if let encoded = string(data["profile"]) {
-            let value: ConnectionProfile = try decode(encoded, recordID: record.id)
+            var value: ConnectionProfile = try decode(encoded, recordID: record.id)
             guard value.id == record.id else {
                 throw SelectiveRemotePersonalVaultImportError.mismatchedRecordID(record.id)
+            }
+            if value.connectionType == .rdp {
+                value.host = PersonalVaultRDPAddress.applying(port: integer(data["port"]), to: value.host)
             }
             return value
         }
@@ -290,7 +293,11 @@ enum SelectiveRemotePersonalVaultImporter {
            (1 ... 65_535).contains(port) {
             value.sshPort = port
         }
-        if type == .serial { value.serialDevicePath = address } else { value.host = address }
+        switch type {
+        case .serial: value.serialDevicePath = address
+        case .rdp: value.host = PersonalVaultRDPAddress.applying(port: integer(data["port"]), to: address)
+        case .ssh, .telnet: value.host = address
+        }
         return value
     }
 

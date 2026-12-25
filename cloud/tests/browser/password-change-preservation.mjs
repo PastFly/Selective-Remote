@@ -1,116 +1,191 @@
-// Production password service/store and browser crypto, with synthetic local SQL/auth responses.
+// Exercise the actual Cloud application in Edge using disposable PostgreSQL databases.
 import assert from "node:assert/strict";
-import { createServer } from "node:http";
+import { spawn, spawnSync } from "node:child_process";
+import { createHash, randomBytes, randomUUID, X509Certificate } from "node:crypto";
 import { readFile, mkdir, writeFile } from "node:fs/promises";
-import { resolve, join } from "node:path";
-import { pathToFileURL } from "node:url";
-import { CloudService } from "../../src/service.mjs";
-import { PostgresStore } from "../../src/postgres-store.mjs";
-import { hashPassword, verifyPassword } from "../../src/security.mjs";
-import { publicOperationError } from "../../src/service-error.mjs";
+import { dirname, join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+import test from "node:test";
+import { chromium } from "playwright-core";
+import { hashPassword } from "../../src/security.mjs";
 import { accountVaultPassphrase } from "../../public/app.js";
-if (!process.env.PLAYWRIGHT_MODULE) throw new Error("PLAYWRIGHT_MODULE is required");
-const { chromium } = await import(pathToFileURL(process.env.PLAYWRIGHT_MODULE));
-const baseline = process.env.PASSWORD_BASELINE === "1";
-const uploadOrder = process.env.PASSWORD_UPLOAD_ORDER ?? "upload-first";
-assert.ok(["upload-first", "password-first"].includes(uploadOrder));
-const output = process.env.PASSWORD_QA_OUTPUT ?? "/private/tmp/convergence-password-preservation";
-await mkdir(output, { recursive: true });
-const oldPassword = "synthetic old account password", newPassword = "synthetic new account password";
-const oldPassphrase = accountVaultPassphrase(oldPassword), newPassphrase = accountVaultPassphrase(newPassword);
-const userID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", deviceID = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
-const session = { user_id: userID, email: "synthetic@invalid.invalid", session_id: "cccccccc-cccc-4ccc-8ccc-cccccccccccc", device_id: deviceID };
-const state = { passwordHash: await hashPassword(oldPassword), vault: { id: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee", revision: 0, envelope_version: 1, wrapped_key: null, ciphertext: null, nonce: null, auth_tag: null, content_hash: null, updated_at: "2026-10-01T00:00:00.000Z" }, sessionRevocations: 0, passwordWrites: 0, uploads: 0 };
-const originalPasswordHash = state.passwordHash;
-const query = async (sql, params = []) => {
-  if (/JOIN account_identities/.test(sql)) return { rows: [{ id: userID, email: session.email, password_hash: state.passwordHash, disabled_at: null }] };
-  if (/FROM personal_vaults/.test(sql)) {
-    assert.deepEqual(params, [userID]);
-    return { rows: state.vault ? [structuredClone(state.vault)] : [] };
-  }
-  if (/UPDATE personal_vaults/.test(sql)) { Object.assign(state.vault, { revision: params[1], envelope_version: params[2], wrapped_key: params[3], ciphertext: params[4], nonce: params[5], auth_tag: params[6], content_hash: params[7] }); state.uploads++; }
-  if (/UPDATE account_identities/.test(sql)) { assert.equal(params[0], userID); state.passwordHash = params[1]; state.passwordWrites++; return { rows: [{ id: userID }] }; }
-  if (/UPDATE sessions/.test(sql)) state.sessionRevocations++;
-  return { rows: [] };
-};
-const store = new PostgresStore("synthetic-injected-pool", { query, connect: async () => ({ query, release() {} }) });
-const service = new CloudService(store, {});
-const publicRoot = resolve("cloud/public");
-const server = createServer(async (req, res) => {
-  try {
-    const url = new URL(req.url, "http://localhost");
-    if (url.pathname === "/") { res.setHeader("Content-Type", "text/html"); return res.end('<!doctype html><html lang="en"><title>Synthetic password preservation</title></html>'); }
-    if (/^\/[\w-]+\.js$/.test(url.pathname)) { res.setHeader("Content-Type", "application/javascript"); return res.end(await readFile(join(publicRoot, url.pathname.slice(1)))); }
-    let input = {};
-    if (["POST", "PATCH", "PUT"].includes(req.method)) { let text = ""; for await (const part of req) text += part; input = JSON.parse(text); }
-    let response;
-    if (url.pathname === "/v1/auth/login") {
-      if (!await verifyPassword(input.password, state.passwordHash)) throw Error("invalid_credentials");
-      response = { token: "s".repeat(43), user: { id: userID, email: session.email, username: "synthetic", displayName: "Synthetic" }, deviceID };
-    } else if (url.pathname === "/v1/account/password") response = await service.changePassword(session, input);
-    else if (url.pathname === "/v1/vault") response = req.method === "PUT" ? await service.putVault(session, input) : await service.getVault(session);
-    else { res.writeHead(404).end(); return; }
-    res.setHeader("Content-Type", "application/json"); res.end(JSON.stringify(response));
-  } catch (error) { const out = publicOperationError(error) ?? { status: 500, code: "unexpected_synthetic_error" }; res.writeHead(out.status, { "Content-Type": "application/json" }).end(JSON.stringify({ error: out.code })); }
-});
-await new Promise(r => server.listen(0, "127.0.0.1", r));
-const origin = `http://127.0.0.1:${server.address().port}`;
-const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_PATH ?? chromium.executablePath() });
-try {
-  const sourceContext = await browser.newContext(), sourcePage = await sourceContext.newPage();
-  await sourcePage.goto(origin);
-  const prepared = await sourcePage.evaluate(async ({ oldPassphrase, deviceID }) => {
-    const { createLocalVaultController } = await import("/vault-local.js");
-    let snapshot = null, sync = null;
-    const repository = { load: async () => snapshot, save: async value => { snapshot = structuredClone(value); }, loadSync: async () => sync, saveSync: async value => { sync = structuredClone(value); } };
-    let next = 0;
-    const vault = createLocalVaultController({ repository, cryptoValue: crypto, randomUUID: () => next++ ? "dddddddd-dddd-4ddd-8ddd-dddddddddddd" : deviceID });
-    await vault.create(oldPassphrase);
-    await vault.upsert({ type: "snippet", data: { title: "Synthetic preservation marker", body: "synthetic vault content" } });
-    return vault.prepareUpload(0);
-  }, { oldPassphrase, deviceID });
-  const e = prepared.envelope;
-  if (uploadOrder === "upload-first") assert.deepEqual(await service.putVault(session, e), { conflict: false, revision: 1 });
-  const originalVault = structuredClone(state.vault);
-  const change = await sourcePage.evaluate(async ({ oldPassword, newPassword }) => {
-    const result = await fetch("/v1/account/password", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ currentPassword: oldPassword, newPassword }) });
-    return { status: result.status, body: await result.json() };
-  }, { oldPassword, newPassword });
-  assert.deepEqual(state.vault, originalVault, "password operation never rewrites ciphertext implicitly");
-  if (uploadOrder === "password-first") assert.deepEqual(await service.putVault(session, e), { conflict: false, revision: 1 });
-  await sourceContext.close();
-  const freshContext = await browser.newContext(), freshPage = await freshContext.newPage();
-  await freshPage.goto(origin);
-  const fresh = await freshPage.evaluate(async ({ oldPassword, newPassword, oldPassphrase, newPassphrase, deviceID, baseline }) => {
-    const { createAuthenticatedVaultClient } = await import("/vault-sync.js");
-    const { createLocalVaultController } = await import("/vault-local.js");
-    const client = createAuthenticatedVaultClient();
-    let newLoginError = null;
-    try { await client.login({ email: "synthetic@invalid.invalid", password: newPassword, deviceID }); }
-    catch (error) { newLoginError = error.message; }
-    if (!baseline) await client.login({ email: "synthetic@invalid.invalid", password: oldPassword, deviceID });
-    const remote = await client.getVault();
-    let snapshot = null, sync = null;
-    const vault = createLocalVaultController({ repository: { load: async () => snapshot, save: async value => { snapshot = structuredClone(value); }, loadSync: async () => sync, saveSync: async value => { sync = structuredClone(value); } }, cryptoValue: crypto, randomUUID: () => deviceID });
-    let vaultError = null;
-    try { await vault.importRemote(remote, baseline ? newPassphrase : oldPassphrase); }
-    catch (error) { vaultError = error.message; }
-    return { newLoginError, vaultError, vaultStatus: await vault.status(), records: vaultError ? null : (await vault.document()).records.length };
-  }, { oldPassword, newPassword, oldPassphrase, newPassphrase, deviceID, baseline });
-  await freshContext.close();
-  assert.deepEqual(state.vault.wrapped_key, e.wrappedKey);
-  assert.equal(state.vault.ciphertext, e.ciphertext);
-  assert.equal(state.uploads, 1);
-  if (baseline) {
-    assert.equal(change.status, 200); assert.equal(change.body.changed, true);
-    assert.equal(fresh.newLoginError, null); assert.equal(fresh.vaultError, "invalid_recovery_passphrase");
-    assert.equal(state.passwordWrites, 1); assert.equal(state.sessionRevocations, 1);
-  } else {
-    assert.equal(change.status, 409); assert.equal(change.body.error, "personal_vault_rewrap_required");
-    assert.equal(state.passwordHash, originalPasswordHash); assert.equal(state.passwordWrites, 0); assert.equal(state.sessionRevocations, 0);
-    assert.equal(fresh.newLoginError, "invalid_credentials"); assert.equal(fresh.vaultError, null); assert.equal(fresh.vaultStatus, "unlocked"); assert.equal(fresh.records, 1);
-  }
-  const report = { mode: "LOCAL_SYNTHETIC_FRESH_BROWSER", authenticatedStaging: false, baseline, uploadOrder, change, fresh, passwordWrites: state.passwordWrites, sessionRevocations: state.sessionRevocations, vaultEnvelopePreserved: true };
-  await writeFile(join(output, baseline ? `baseline-${uploadOrder}.json` : `fixed-${uploadOrder}.json`), JSON.stringify(report, null, 2));
-  console.log(JSON.stringify(report));
-} finally { await browser.close(); await new Promise(r => server.close(r)); }
+import { armV1CommitFence } from "../../src/v1-commit-fence.mjs";
+import {
+  isolatedPublicationDatabase, loopbackHTTPSProxy, publicationRuntimeFixture, stopPublicationRuntime,
+} from "../publication-runtime-fixture.mjs";
+import { syntheticHttpAnchor, syntheticHttpAnchorAvailable } from "../synthetic-http-anchor-fixture.mjs";
+
+const orders = ["upload-first", "password-first"];
+const requestedOrder = process.env.PASSWORD_UPLOAD_ORDER;
+if (requestedOrder !== undefined) assert.ok(orders.includes(requestedOrder), "Invalid PASSWORD_UPLOAD_ORDER");
+const enabled = Boolean(process.env.TEST_DATABASE_URL && syntheticHttpAnchorAvailable);
+const cloudDirectory = fileURLToPath(new URL("../../", import.meta.url));
+
+for (const order of requestedOrder ? [requestedOrder] : orders) {
+  test(`Edge preserves the Personal Vault when changing the password is refused (${order})`, {
+    skip: !enabled && "requires disposable PostgreSQL and a TLS fence anchor",
+    timeout: 90_000,
+  }, async () => {
+    const db = await isolatedPublicationDatabase(process.env.TEST_DATABASE_URL);
+    let journal, anchor, proxy, runtime, browser;
+    try {
+      const userID = randomUUID(), vaultID = randomUUID(), oldPassword = randomUUID(), newPassword = randomUUID();
+      const email = "password-preservation@example.test";
+      const oldPassphrase = accountVaultPassphrase(oldPassword);
+      const passwordHash = await hashPassword(oldPassword);
+      await db.pool.query("INSERT INTO users(id,email,username,email_verified_at) VALUES($1,$2,'password_fixture',now())",
+        [userID, email]);
+      await db.pool.query(
+        "INSERT INTO account_identities(user_id,provider,subject,password_hash) VALUES($1,'password',$2,$3)",
+        [userID, email, passwordHash],
+      );
+      await db.pool.query("INSERT INTO personal_vaults(id,user_id) VALUES($1,$2)", [vaultID, userID]);
+
+      journal = await publicationRuntimeFixture(db.databaseURL);
+      anchor = await syntheticHttpAnchor(journal.path);
+      await armV1CommitFence({ pool: db.pool, fence: anchor.fence });
+      proxy = await loopbackHTTPSProxy(dirname(journal.path));
+      const { origin, cloudPort, fetchValue } = proxy;
+      const env = {
+        PATH: process.env.PATH, DATABASE_URL: db.databaseURL, CLOUD_HOST: "127.0.0.1",
+        CLOUD_PORT: String(cloudPort), CLOUD_PUBLIC_ORIGIN: origin, NODE_ENV: "production",
+        PUBLICATION_ENVIRONMENT: "staging", PUBLICATION_FENCE_PATH: journal.path, ...anchor.env,
+        SESSION_TOKEN_PEPPER: randomBytes(32).toString("hex"),
+        EMAIL_VERIFICATION_TOKEN_PEPPER: randomBytes(32).toString("hex"),
+        PASSWORD_RESET_TOKEN_PEPPER: randomBytes(32).toString("hex"),
+        TEAM_INVITATION_TOKEN_PEPPER: randomBytes(32).toString("hex"),
+        TEAM_OUTBOX_ENCRYPTION_KEY: randomBytes(32).toString("hex"),
+        ABUSE_TOKEN_PEPPER: randomBytes(32).toString("hex"),
+        PROXY_SHARED_SECRET: randomBytes(32).toString("hex"),
+      };
+      const pilotID = randomUUID();
+      function pilot(...args) {
+        const result = spawnSync(process.execPath, ["scripts/staging-personal-vault-pilot.mjs", ...args],
+          { cwd: cloudDirectory, env, stdio: "ignore", timeout: 30_000 });
+        assert.equal(result.status, 0, `Could not ${args[0]} the disposable Personal Vault pilot`);
+      }
+      pilot("open", pilotID, userID, vaultID, "5");
+      runtime = { child: spawn(process.execPath, ["src/server.mjs"], { cwd: cloudDirectory, env, stdio: "ignore" }) };
+      for (let i = 0; i < 100; i++) {
+        if (runtime.child.exitCode !== null) throw Error("password_fixture_cloud_exited");
+        if (await fetchValue("/readyz").then(response => response.ok, () => false)) break;
+        if (i === 99) throw Error("password_fixture_cloud_not_ready");
+        await delay(50);
+      }
+
+      // Trust only this fixture's ephemeral TLS key in the temporary browser process.
+      const cert = new X509Certificate(await readFile(join(dirname(journal.path), "server.crt")));
+      const spki = createHash("sha256").update(cert.publicKey.export({ type: "spki", format: "der" })).digest("base64");
+      browser = await chromium.launch({
+        headless: true, executablePath: process.env.CHROMIUM_PATH, chromiumSandbox: true,
+        args: [`--ignore-certificate-errors-spki-list=${spki}`, "--disable-background-networking"],
+      });
+      const openContext = async () => {
+        const context = await browser.newContext();
+        await context.route("**/*", route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
+        const page = await context.newPage();
+        assert.equal((await page.goto(origin + "/healthz")).status(), 200);
+        return { context, page };
+      };
+
+      const source = await openContext();
+      await source.page.evaluate(async ({ email, oldPassword, oldPassphrase }) => {
+        const { createAuthenticatedVaultClient } = await import("/vault-sync.js");
+        const { createLocalVaultController } = await import("/vault-local.js");
+        const client = createAuthenticatedVaultClient();
+        await client.login({ email, password: oldPassword, deviceID: crypto.randomUUID() });
+        let snapshot, sync;
+        const vault = createLocalVaultController({ repository: {
+          load: async () => snapshot, save: async value => { snapshot = structuredClone(value); },
+          loadSync: async () => sync, saveSync: async value => { sync = structuredClone(value); },
+        } });
+        await vault.create(oldPassphrase);
+        await vault.upsert({ type: "snippet", data: { title: "Synthetic preservation marker", body: "synthetic vault content" } });
+        globalThis.passwordFixture = { client, envelope: (await vault.prepareUpload(0)).envelope };
+      }, { email, oldPassword, oldPassphrase });
+      const upload = () => source.page.evaluate(async () => {
+        const { personalVaultScope } = await import("/vault-sync.js");
+        return passwordFixture.client.putVault(personalVaultScope, passwordFixture.envelope);
+      });
+      if (order === "upload-first") assert.deepEqual(await upload(), { conflict: false, revision: 1 });
+
+      const before = await accountState(db.pool, userID);
+      const change = await source.page.evaluate(async ({ oldPassword, newPassword }) => {
+        try {
+          await passwordFixture.client.changePassword({ currentPassword: oldPassword, newPassword });
+          return "accepted";
+        } catch (error) {
+          return error.message;
+        }
+      }, { oldPassword, newPassword });
+      assert.equal(change, "personal_vault_rewrap_required");
+      const after = await accountState(db.pool, userID);
+      // Compare without dumping synthetic credentials or Vault rows on assertion failure.
+      assert.equal(after.passwordHash === passwordHash && after.passwordHash === before.passwordHash, true);
+      assert.equal(JSON.stringify(after.sessions) === JSON.stringify(before.sessions), true, "Password rejection revoked a session");
+      assert.equal(JSON.stringify(after.vault) === JSON.stringify(before.vault), true, "Password rejection changed the Vault");
+      if (order === "password-first") assert.deepEqual(await upload(), { conflict: false, revision: 1 });
+      await source.context.close();
+
+      const fresh = await openContext();
+      const recovered = await fresh.page.evaluate(async ({ email, oldPassword, newPassword, oldPassphrase }) => {
+        const { createAuthenticatedVaultClient } = await import("/vault-sync.js");
+        const { createLocalVaultController } = await import("/vault-local.js");
+        const client = createAuthenticatedVaultClient(), deviceID = crypto.randomUUID();
+        let newLogin = "accepted";
+        try { await client.login({ email, password: newPassword, deviceID }); }
+        catch (error) { newLogin = error.message; }
+        await client.login({ email, password: oldPassword, deviceID });
+        const remote = await client.getVault();
+        let snapshot, sync;
+        const vault = createLocalVaultController({ repository: {
+          load: async () => snapshot, save: async value => { snapshot = structuredClone(value); },
+          loadSync: async () => sync, saveSync: async value => { sync = structuredClone(value); },
+        } });
+        await vault.importRemote(remote, oldPassphrase);
+        const records = (await vault.document()).records;
+        return {
+          newLogin, revision: remote.revision, status: await vault.status(),
+          markerPreserved: records.length === 1 && records[0].data.title === "Synthetic preservation marker"
+            && records[0].data.body === "synthetic vault content",
+        };
+      }, { email, oldPassword, newPassword, oldPassphrase });
+      assert.deepEqual(recovered, { newLogin: "invalid_credentials", revision: 1, status: "unlocked", markerPreserved: true });
+      const cookie = (await fresh.context.cookies(origin)).find(item => item.name === "sr_session");
+      assert.ok(cookie?.secure && cookie.httpOnly && cookie.sameSite === "Strict");
+      await fresh.context.close();
+
+      const snapshot = await anchor.fence.snapshot();
+      assert.equal(snapshot.writerFloor, 1);
+      assert.equal(snapshot.v1Committed.filter(row => row.vaultID === vaultID).length, 1);
+      assert.equal(snapshot.v1Pending.length, 0);
+      pilot("close", pilotID);
+      const output = process.env.PASSWORD_QA_OUTPUT;
+      if (output) {
+        await mkdir(output, { recursive: true });
+        await writeFile(join(output, `fixed-${order}.json`), JSON.stringify({
+          mode: "LOCAL_SYNTHETIC_FRESH_BROWSER", authenticatedStaging: false, uploadOrder: order,
+          change, fresh: recovered, writerFloor: 1, committedWrites: 1, vaultEnvelopePreserved: true,
+        }, null, 2) + "\n");
+      }
+    } finally {
+      await browser?.close();
+      await stopPublicationRuntime(runtime);
+      await proxy?.close();
+      await anchor?.cleanup();
+      await journal?.cleanup();
+      await db.cleanup();
+    }
+  });
+}
+
+async function accountState(pool, userID) {
+  const password = await pool.query("SELECT password_hash FROM account_identities WHERE user_id=$1 AND provider='password'", [userID]);
+  const sessions = await pool.query("SELECT id, revoked_at FROM sessions WHERE user_id=$1 ORDER BY id", [userID]);
+  const vault = await pool.query(
+    "SELECT revision, wrapped_key, ciphertext, nonce, auth_tag, content_hash FROM personal_vaults WHERE user_id=$1",
+    [userID],
+  );
+  return { passwordHash: password.rows[0].password_hash, sessions: sessions.rows, vault: vault.rows[0] };
+}

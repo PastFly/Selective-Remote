@@ -10,9 +10,9 @@
   <link rel="alternate" hreflang="x-default" href="/">
   <title>Selective Remote Cloud</title>
   <script src="/appearance-bootstrap.js?v=162"></script>
-  <link rel="stylesheet" href="/styles.css?v=206">
+  <link rel="stylesheet" href="/styles.css?v=208">
   <link rel="stylesheet" href="/access-manager.css">
-  <script src="/i18n.js?v=204"></script>
+  <script src="/i18n.js?v=208"></script>
 </head>
 <body>
   <div class="app-boot-screen" id="app-boot-screen" role="status" aria-live="polite" aria-label="Загрузка Selective Remote Cloud">
@@ -210,8 +210,9 @@
 
         <p class="auth-message" id="cloud-account-message" aria-live="polite">Проверяем доступность Cloud…</p>
 
+        <button type="button" class="secondary" id="cloud-login-reload" hidden>Обновить страницу</button>
         <div id="cloud-login-panel" role="tabpanel" aria-labelledby="cloud-login-tab">
-          <form class="auth-form" id="cloud-login-form" method="post" action="/v1/auth/login">
+          <form class="auth-form" id="cloud-login-form" method="post" action="/v1/auth/browser/login">
             <label for="cloud-email">Электронная почта</label>
             <input id="cloud-email" name="email" type="email" maxlength="254" autocomplete="username" placeholder="name@example.com" required>
             <label for="cloud-password">Пароль Selective Remote</label>
@@ -405,9 +406,9 @@
             <button type="button" data-stat-kind="snippet" data-workspace-target="local-vault" data-record-filter="snippet"><span id="workspace-snippet-count">—</span><strong>Snippets</strong><small>Сохранённые команды</small></button>
             <button type="button" data-stat-kind="forwarding" data-workspace-target="local-vault" data-record-filter="forwarding"><span id="workspace-forwarding-count">—</span><strong>Forwarding</strong><small>Туннели и правила</small></button>
           </div>
-          <div class="workspace-notice" id="workspace-vault-notice">
-            <strong>Personal Vault заблокирован</strong>
-            <p>Откройте Vault, чтобы увидеть личные подключения.</p>
+          <div class="workspace-notice" id="workspace-vault-notice" role="status" hidden>
+            <strong></strong>
+            <p></p>
           </div>
           <section class="workspace-team-overview" aria-labelledby="workspace-team-overview-title">
             <div class="workspace-team-overview-heading">
@@ -547,6 +548,7 @@
           <div class="record-form-actions">
             <p class="record-editor-feedback" id="local-record-feedback" role="alert"></p>
             <button type="submit" id="local-record-save" hidden>Зашифровать и сохранить</button>
+            <button type="submit" class="secondary" id="local-record-keep-draft" aria-describedby="local-record-feedback" hidden>Применить мои правки</button>
             <button type="button" class="secondary" id="local-record-cancel" hidden>Отменить изменение</button>
           </div>
         </form>
@@ -1073,6 +1075,6 @@
       </div>
     </form>
   </dialog>
-  <script type="module" src="/app.js?v=204"></script>
+  <script type="module" src="/app.js?v=208"></script>
 </body>
 </html>

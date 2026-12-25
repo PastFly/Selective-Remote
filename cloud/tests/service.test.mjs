@@ -24,6 +24,7 @@ class MemoryStore {
     this.identity = {
       id: "user-1",
       email: input.email,
+      username: input.username,
       display_name: input.displayName,
       created_at: new Date(),
       password_hash: input.passwordHash,
@@ -116,6 +117,20 @@ test("registration sends an opaque verification token and issues no session", as
   const loggedIn = await service.login({ email: "user@example.com", password: "correct horse battery", device });
   assert.ok(loggedIn.token.length >= 40);
   assert.equal((await service.authenticate(loggedIn.token)).user_id, "user-1");
+});
+
+test("login uses the username for an empty display name without modifying the account", async () => {
+  const store = new MemoryStore();
+  let delivery;
+  const service = new CloudService(store, config, { async sendEmailVerification(value) { delivery = value; } });
+  const credentials = { email: "user@example.com", password: "correct horse battery", device };
+  await service.register({ ...credentials, username: "qa.user", displayName: "  " });
+  await service.waitForBackgroundTasks();
+  await service.verifyEmail({ token: delivery.token });
+  assert.equal((await service.login(credentials)).user.displayName, "qa.user");
+  assert.equal(store.identity.display_name, "");
+  store.identity.display_name = "QA User";
+  assert.equal((await service.login(credentials)).user.displayName, "QA User");
 });
 
 test("vault writes use optimistic revisions", async () => {

@@ -13,16 +13,16 @@ const gate = { teamID, publicationAvailable: true, environment: 'staging', curre
 
 test('whole publication transport authenticates through the existing session and sends mandatory version capabilities', async () => {
   const calls = [], client = createAuthenticatedVaultClient({ fetchValue: async (path, options) => {
-    calls.push({ path, options }); return new Response(JSON.stringify(path === '/v1/auth/login' ? {
-      token: 's'.repeat(32), deviceID, user: { id: accountID, email: 'fixture@example.invalid', username: 'fixture', displayName: 'Fixture' } } : gate),
-      { headers: path === '/v1/auth/login' ? { 'X-Selective-Session-Binding': deviceID } : {} });
+    calls.push({ path, options }); return new Response(JSON.stringify(path === '/v1/auth/browser/login' ? {
+      deviceID, user: { id: accountID, email: 'fixture@example.invalid', username: 'fixture', displayName: 'Fixture' } } : gate),
+      { headers: path === '/v1/auth/browser/login' ? { 'X-Selective-Session-Binding': deviceID } : {} });
   } });
   await client.login({ email: 'fixture@example.invalid', password: 'SYNTHETIC-PASSWORD', deviceID });
   assert.equal(typeof client.wholePublicationTransport, 'function', 'authenticated publication transport is missing');
   const transport = client.wholePublicationTransport(teamID); await transport.context();
   const request = calls.at(-1);
   assert.equal(request.path, `/v1/teams/${teamID}/publication/context`);
-  assert.equal(request.options.headers.Authorization, 'Bearer ' + 's'.repeat(32));
+  assert.equal(request.options.headers["X-Selective-Session-Binding"], deviceID);
   assert.equal(request.options.headers['X-Vault-Schema-Version'], '2');
   assert.equal(request.options.headers['X-Vault-Capability'], 'resource_acl_v2');
   assert.equal(request.options.headers['X-Publication-Version'], '1');

@@ -33,7 +33,16 @@ enum SelectiveRemotePersonalVaultReconciliation {
             if changed == nil, existing == nil { continue }
             let remoteTimestamp = existing?.modifiedAt ?? deleted?.deletedAt
             let cloudChanged = try !equivalent(baseRecords[id], existing) || (baseTombstones[id] == nil) != (deleted == nil)
-            if base != current, cloudChanged, let remoteTimestamp {
+            var replacement = changed?.data
+            if let changed, let existing, let ancestor = before[id],
+               changed.type == .host, existing.type == .host, ancestor.type == .host {
+                replacement = try mergeHost(base: ancestor, local: changed, current: existing, deviceID: deviceID)
+                if replacement == nil { continue }
+            } else if (cloudChanged || deleted != nil)
+                        && (before[id]?.type == .host || changed?.type == .host || existing?.type == .host) {
+                // Without three live versions a collision or deletion cannot be merged.
+                throw SelectiveRemotePersonalVaultImportError.conflicts([id])
+            } else if base != current, cloudChanged, let remoteTimestamp {
                 // An offline snapshot with no observed edit time can't establish
                 // the order of two incompatible edits to the same record.
                 guard let editedAt else { throw SelectiveRemotePersonalVaultImportError.conflicts([id]) }
@@ -43,10 +52,10 @@ enum SelectiveRemotePersonalVaultReconciliation {
             let previous = existing?.version ?? deleted?.version
             let version = try previous?.incrementing(deviceID) ?? SelectiveRemoteVaultVersion([deviceID: 1])
             let timestamp = max(editedAt ?? now, remoteTimestamp ?? "")
-            if let changed {
+            if let changed, let replacement {
                 records[id] = try .init(
                     id: id, type: changed.type, version: version, modifiedAt: timestamp,
-                    data: SelectiveRemoteVaultBrowserMetadata.preservingFavorite(in: changed.data, from: existing)
+                    data: SelectiveRemoteVaultBrowserMetadata.preservingFavorite(in: replacement, from: existing)
                 )
                 tombstones.removeValue(forKey: id)
             } else {
@@ -55,6 +64,86 @@ enum SelectiveRemotePersonalVaultReconciliation {
             }
         }
         return try .init(records: Array(records.values), tombstones: Array(tombstones.values))
+    }
+
+    private typealias Fields = [String: SelectiveRemoteJSONValue]
+
+    private static func mergeHost(
+        base: SelectiveRemoteVaultRecord, local: SelectiveRemoteVaultRecord,
+        current: SelectiveRemoteVaultRecord, deviceID: UUID
+    ) throws -> SelectiveRemoteJSONValue? {
+        let conflict = SelectiveRemotePersonalVaultImportError.conflicts([local.id])
+        // Compare native projections, including for browser Hosts with no embedded profile.
+        let snapshot = try SelectiveRemotePersonalVaultImporter.decode(.init(records: [current]))
+        let projected = try SelectiveRemotePersonalVaultExporter.makeExport(
+            profiles: snapshot.profiles, credentials: [], snippets: [], forwarding: [], deviceID: deviceID, allowEmpty: true
+        ).document
+        guard let latest = projected.records.first,
+              case let .object(localData) = local.data, case var .object(data) = current.data
+        else { throw conflict }
+        func profile(_ record: SelectiveRemoteVaultRecord) throws -> Fields {
+            guard case let .object(fields) = try comparableData(record),
+                  case let .object(values)? = fields["profile"] else { throw conflict }
+            return values
+        }
+        let before = try profile(base)
+        let draft = try profile(local)
+        var remote = try profile(latest)
+        if data["profile"] == nil {
+            // Browser-only Hosts describe just the active endpoint. Defaults from
+            // importing inactive fields are not edits made by the other device.
+            let type = remote["connectionType"]
+            if type != .string("ssh") && type != .string("telnet") { remote["sshPort"] = before["sshPort"] }
+            if type == .string("serial") { remote["host"] = before["host"] }
+            else { remote["serialDevicePath"] = before["serialDevicePath"] }
+        }
+        let localKeys = Set(before.keys).union(draft.keys).filter { before[$0] != draft[$0] }
+        let remoteKeys = Set(before.keys).union(remote.keys).filter { before[$0] != remote[$0] }
+        // Never combine a protocol from one device with a destination from the other.
+        let endpoint: Set<String> = ["connectionType", "host", "serialDevicePath", "sshPort"]
+        var overlap = localKeys.intersection(remoteKeys)
+        if !localKeys.isDisjoint(with: endpoint), !remoteKeys.isDisjoint(with: endpoint) {
+            overlap.formUnion(endpoint)
+        }
+        guard overlap.allSatisfy({ draft[$0] == remote[$0] }) else { throw conflict }
+        let edits = localKeys.subtracting(overlap)
+        guard !edits.isEmpty else { return nil }
+
+        // Patch the original JSON so unknown fields survive in both representations.
+        // For a browser-only Host keep local creation metadata and apply remote edits.
+        guard case let .string(text)? = data["profile"] ?? localData["profile"],
+              let bytes = Data(selectiveRemoteBase64URL: text)
+        else { throw conflict }
+        var merged = try JSONDecoder().decode(Fields.self, from: bytes)
+        if data["profile"] == nil {
+            for key in remoteKeys { merged[key] = remote[key] }
+        }
+        for key in edits { merged[key] = draft[key] }
+        // Older clients read the embedded host verbatim. Persist the imported RDP
+        // destination on a real edit, without overwriting an explicit endpoint edit.
+        if edits.isDisjoint(with: endpoint), remote["connectionType"] == .string("rdp"),
+           case let .string(host)? = remote["host"],
+           let port = PersonalVaultRDPAddress.explicitPort(in: host), port != 3389,
+           data["port"] == .number(Double(port)) {
+            merged["host"] = .string(host)
+            if case let .string(address)? = data["address"],
+               PersonalVaultRDPAddress.applying(port: port, to: address) == host {
+                data["address"] = .string(host)
+            }
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        data["profile"] = .string(try encoder.encode(merged).selectiveRemoteBase64URL)
+        let aliases = ["friendlyName": "title", "group": "folder", "tags": "tags",
+                       "profileDescription": "description", "username": "username"]
+        for (key, field) in aliases where edits.contains(key) { data[field] = localData[field] }
+        if !edits.isDisjoint(with: endpoint) {
+            data["connectionType"] = localData["connectionType"]
+            data["address"] = localData["address"]
+            let usesSSHPort = draft["connectionType"] == .string("ssh") || draft["connectionType"] == .string("telnet")
+            data["port"] = usesSSHPort ? draft["sshPort"] : localData["port"]
+        }
+        return .object(data)
     }
 
     private static func equivalent(

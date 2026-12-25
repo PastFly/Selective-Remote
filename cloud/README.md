@@ -51,9 +51,10 @@ remain pending.
 
 The browser portal can create and unlock a client-encrypted personal Vault,
 perform local CRUD, sign in with an existing verified account and manually
-synchronize opaque revisions through the personal-Vault API. A bearer token is
-kept in page memory; the browser can also restore the session using an HttpOnly,
-SameSite=Strict cookie, marked Secure when the configured origin uses HTTPS.
+synchronize opaque revisions through the personal-Vault API. The browser posts
+to the same-origin `/v1/auth/browser/login` endpoint and uses a Secure, HttpOnly,
+SameSite=Strict cookie. Its JSON response contains only user and device metadata.
+Native and API clients keep the bearer contract at `/v1/auth/login`.
 Each tab retains only a non-authenticating session identifier in sessionStorage
 to verify that the shared cookie still represents that tab's login. A new tab
 without that identifier, an older tab upgraded from a previous client, or a tab
@@ -72,8 +73,12 @@ An already open older browser tab can still write the prior IndexedDB format
 without the newer client's conditional checks. A mixed-version cutover that
 isolates both Personal and Team data remains a release blocker; do not treat
 same-version concurrency tests as proof of safe concurrent upgrades.
-Old browser bearer sessions can still reach the server without the newer tab
-binding, so separating local keys alone would not prevent late Cloud writes.
+Cached web clients using the old login endpoint or a bearer request with browser
+headers receive an upgrade response. Load the web assets and server together.
+The browser never retries against the bearer endpoint. Both releases use the
+same session records and cookie binding, so restoring the previous server and
+web assets together keeps those sessions readable until expiry or revocation.
+An older rollback release also restores its original browser login contract.
 A legacy ownership marker containing only a wrapped key also does not prove
 the provenance of a particular ciphertext or revision: an older client can
 change that snapshot without changing the wrapped key. Synthetic tests have
@@ -101,8 +106,7 @@ ciphertext, device-wrapper and rotation transaction layer;
 
 ## Team API foundation
 
-Authenticated Team routes derive the actor exclusively from the bearer
-session. Every mutation requires a 16–128 character `Idempotency-Key` header;
+Authenticated Team routes derive the actor from the authenticated session. Every mutation requires a 16–128 character `Idempotency-Key` header;
 the database stores and replays the committed response atomically.
 
 - `GET|POST /v1/teams` lists or creates Teams; creation atomically grants the
@@ -193,8 +197,8 @@ Private device keys are non-exportable and stored as structured-cloned
 `CryptoKey` values in IndexedDB; simultaneous tabs converge through a
 create-if-absent transaction.
 
-The Team portal keeps its bearer session and decrypted shared-Vault keys only
-in page memory. It persists one strict ciphertext-only IndexedDB snapshot per
+The Team portal uses the HttpOnly session cookie and keeps decrypted shared-Vault
+keys in page memory. It persists one strict ciphertext-only IndexedDB snapshot per
 Team/Vault scope, supports the four versioned record types and performs manual
 optimistic synchronization. Concurrent record or tombstone edits block upload
 until the user chooses every winner explicitly. Membership or device revocation

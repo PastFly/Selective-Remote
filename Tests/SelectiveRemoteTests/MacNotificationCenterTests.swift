@@ -144,6 +144,18 @@ struct MacNotificationCenterTests {
         #expect(!String(decoding: stored, as: UTF8.self).contains("fingerprint"))
     }
 
+    @Test("Personal conflict advice follows the Sync Center route without promising a resolver")
+    func personalConflictGuidance() {
+        let issue = NotificationKind.conflict
+        #expect(issue.detail(english: true, group: .syncPersonal).contains("web version"))
+        #expect(issue.detail(english: false, group: .syncPersonal).contains("в браузере"))
+        for english in [true, false] {
+            #expect(issue.detail(english: english, group: .syncTeamAggregate) == issue.detail(english: english))
+            #expect(issue.detail(english: english, resolved: true, group: .syncPersonal)
+                == issue.detail(english: english, resolved: true))
+        }
+    }
+
     @Test("Mac labels use typed kind and current language")
     func localizedLabels() {
         #expect(NotificationKind.deviceApproval.title(english: true) == "Device waiting for approval")
