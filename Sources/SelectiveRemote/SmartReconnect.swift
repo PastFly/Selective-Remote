@@ -214,11 +214,19 @@ enum RDPFailureClassifier {
                     : UpdateLocalization.text(ru: "Временный сбой RDP-транспорта", en: "Temporary RDP transport failure")
             )
         }
-        if text.contains("errconnect_connect_cancelled") || text.contains("connection aborted by user") {
+        let cancelled = text.contains("errconnect_connect_cancelled")
+        if cancelled || text.contains("connection aborted by user") {
+            // Dismissing FreeRDP's connection error can append CANCELLED.
+            // Preserve the initial failure for display only, before a desktop was established.
+            let failedBeforeCancel = cancelled
+                && symbolicCode(in: text) == "ERRCONNECT_CONNECT_FAILED"
+                && !SessionLogClassifier.hasEstablishedDesktop(log)
             return item(
                 kind: .cancelled,
-                message: UpdateLocalization.text(ru: "RDP-подключение было отменено. Если вы не отключали сессию вручную, повторите подключение и проверьте журнал.", en: "The RDP connection was cancelled. If you did not disconnect manually, reconnect and check the log."),
-                code: "ERRCONNECT_CONNECT_CANCELLED",
+                message: failedBeforeCancel
+                    ? UpdateLocalization.text(ru: "Не удалось подключиться к RDP-серверу. Проверьте адрес, порт и доступность сервера.", en: "Could not connect to the RDP server. Check the address, port, and server availability.")
+                    : UpdateLocalization.text(ru: "RDP-подключение было отменено. Если вы не отключали сессию вручную, повторите подключение и проверьте журнал.", en: "The RDP connection was cancelled. If you did not disconnect manually, reconnect and check the log."),
+                code: failedBeforeCancel ? "ERRCONNECT_CONNECT_FAILED" : "ERRCONNECT_CONNECT_CANCELLED",
                 retryable: false,
                 reason: UpdateLocalization.text(ru: "RDP-подключение было отменено", en: "The RDP connection was cancelled")
             )

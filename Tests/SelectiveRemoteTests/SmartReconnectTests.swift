@@ -86,6 +86,36 @@ func rdpFailureClassifierPreservesReconnectPolicy() {
     )
 }
 
+@Test("Cancel после ошибки подключения до GDI сохраняет исходную диагностику без повтора")
+func rdpConnectFailureBeforeCancel() {
+    let log = """
+    [com.freerdp.core] ERRCONNECT_CONNECT_FAILED [0x00020006]
+    [com.freerdp.core] ERRCONNECT_CONNECT_CANCELLED [0x0002000B]
+    """
+    let result = RDPFailureClassifier.presentation(status: 141, log: log)
+    #expect(result.technicalCode == "ERRCONNECT_CONNECT_FAILED")
+    #expect(result.message.contains("ERRCONNECT_CONNECT_FAILED"))
+    #expect(result.message.contains("Не удалось подключиться к RDP-серверу") ||
+            result.message.contains("Could not connect to the RDP server"))
+    #expect(result.kind == .cancelled)
+    #expect(!SmartReconnectClassifier.shouldRetryRDP(status: 141, log: log))
+    #expect(!SessionTerminationClassifier.isExpected(
+        status: 141, terminationReason: .exit, log: log, disconnectRequested: false
+    ))
+}
+
+@Test("Обычная отмена RDP и отмена после запуска рабочего стола остаются отменой")
+func rdpConnectFailureCancelBoundaries() {
+    let cancel = "ERRCONNECT_CONNECT_CANCELLED [0x0002000B]"
+    let failed = "ERRCONNECT_CONNECT_FAILED [0x00020006]"
+    let desktop = "[INFO][com.freerdp.gdi] Local framebuffer format"
+    let ordinaryCancel = RDPFailureClassifier.presentation(status: 141, log: cancel)
+    #expect(ordinaryCancel.technicalCode == "ERRCONNECT_CONNECT_CANCELLED")
+    for log in ["Connection aborted by user", "\(cancel)\n\(failed)", "\(failed)\n\(desktop)\n\(cancel)"] {
+        #expect(RDPFailureClassifier.presentation(status: 141, log: log) == ordinaryCancel)
+    }
+}
+
 @Test("Только смена monitor topology запускает controlled Smart Reconnect")
 func rdpControlledInterruptionPolicy() {
     #expect(RDPSessionInterruption.monitorTopologyChanged.shouldAttemptSmartReconnect)
