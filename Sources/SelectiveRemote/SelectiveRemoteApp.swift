@@ -526,10 +526,11 @@ struct SelectiveRemoteApp: App {
                 Divider()
                 Text(UpdateLocalization.key("menu.favorites"))
                 ForEach(model.favoriteRDPProfiles) { profile in
+                    let title = model.sessions[profile.id].map {
+                        "\(profile.friendlyName) · \($0.phase.localizedTitle())"
+                    } ?? "\(UpdateLocalization.key("menu.connect")) \(profile.friendlyName)"
                     Button(
-                        model.isSessionRunning(profileID: profile.id)
-                            ? "\(profile.friendlyName) · \(UpdateLocalization.key("menu.connected"))"
-                            : "\(UpdateLocalization.key("menu.connect")) \(profile.friendlyName)",
+                        title,
                         systemImage: profile.isFavorite ? "star.fill" : "star"
                     ) {
                         if model.isSessionRunning(profileID: profile.id) {
@@ -544,7 +545,8 @@ struct SelectiveRemoteApp: App {
             if model.runningSessions.isEmpty {
                 Text(UpdateLocalization.key("menu.no_rdp_running"))
             } else {
-                Text("\(UpdateLocalization.key("menu.active_sessions")): \(model.runningSessionCount)")
+                let activeCount = RDPSessionSummary.connectedCount(in: model.sessions.values)
+                Text("\(UpdateLocalization.key("menu.active_sessions")): \(activeCount)")
                 Button(UpdateLocalization.key("menu.open_control_panel"), systemImage: "switch.2") {
                     model.showRDPControlPanel()
                 }

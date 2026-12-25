@@ -709,3 +709,17 @@ func rdpDisconnectAfterExit() throws {
     let activeCountIncludesPending = ui.contains("if model.runningSessionCount > 1")
     #expect(!activeCountIncludesPending)
 }
+
+@Test("The menu bar shows each RDP phase and counts only ready desktops")
+func rdpMenuWaitsForDesktop() throws {
+    let source = try repositorySource("Sources/SelectiveRemote/SelectiveRemoteApp.swift")
+    let start = try #require(source.range(of: "MenuBarExtra {"))
+    let end = try #require(source[start.upperBound...].range(of: ".menuBarExtraStyle("))
+    let menu = source[start.upperBound..<end.lowerBound]
+    let showsPhase = menu.contains("model.sessions[profile.id]") && menu.contains(".phase.localizedTitle()")
+    let countsReady = menu.contains("RDPSessionSummary.connectedCount(in: model.sessions.values)")
+    let preventsDuplicateLaunch = menu.contains("if model.isSessionRunning(profileID: profile.id)")
+    #expect(showsPhase)
+    #expect(countsReady)
+    #expect(preventsDuplicateLaunch)
+}

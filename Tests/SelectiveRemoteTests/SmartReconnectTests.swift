@@ -124,6 +124,26 @@ func rdpConnectFailureLocalNetworkGuidance() {
     #expect(!refused.message.contains("3389"))
 }
 
+@Test("RDP timeout and transport errors refer to the profile port in both languages", arguments: [
+    ("connection timed out", RDPFailureKind.timeout),
+    ("ERRCONNECT_CONNECT_TRANSPORT_FAILED", RDPFailureKind.transport)
+])
+func rdpProfilePortGuidance(log: String, expected: RDPFailureKind) {
+    LocalizationTestLanguageLock.acquire()
+    defer { LocalizationTestLanguageLock.release() }
+    let key = "SelectiveRemote.applicationLanguage.v1"
+    let previous = UserDefaults.standard.object(forKey: key)
+    defer { UserDefaults.standard.set(previous, forKey: key) }
+
+    for (language, hint) in [("russian", "порт, указанный в профиле"), ("english", "port in your profile")] {
+        UserDefaults.standard.set(language, forKey: key)
+        let result = RDPFailureClassifier.presentation(status: 1, log: log)
+        #expect(result.kind == expected && result.retryable)
+        #expect(result.message.contains(hint))
+        #expect(!result.message.contains("3389"))
+    }
+}
+
 @Test("Обычная отмена RDP и отмена после запуска рабочего стола остаются отменой")
 func rdpConnectFailureCancelBoundaries() {
     let cancel = "ERRCONNECT_CONNECT_CANCELLED [0x0002000B]"

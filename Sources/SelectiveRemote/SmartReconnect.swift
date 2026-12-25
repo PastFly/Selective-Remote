@@ -183,7 +183,7 @@ enum RDPFailureClassifier {
         if containsAny(text, ["connection timed out", "operation timed out"]) {
             return item(
                 kind: .timeout,
-                message: UpdateLocalization.text(ru: "RDP-сервер не ответил вовремя. Проверьте сеть, VPN и доступность порта 3389.", en: "The RDP server did not respond in time. Check the network, VPN, and port 3389."),
+                message: UpdateLocalization.text(ru: "RDP-сервер не ответил вовремя. Проверьте сеть, VPN и порт, указанный в профиле.", en: "The RDP server did not respond in time. Check the network, VPN, and the port in your profile."),
                 code: symbolicCode(in: text),
                 retryable: true,
                 reason: UpdateLocalization.text(ru: "RDP-соединение потеряно по тайм-ауту", en: "The RDP connection timed out")
@@ -206,7 +206,7 @@ enum RDPFailureClassifier {
         ]) {
             return item(
                 kind: .transport,
-                message: UpdateLocalization.text(ru: "Не удалось установить или сохранить сетевое RDP-соединение. Проверьте hostname, VPN и порт 3389.", en: "Could not establish or maintain the RDP network connection. Check the hostname, VPN, and port 3389."),
+                message: UpdateLocalization.text(ru: "Не удалось установить или сохранить сетевое RDP-соединение. Проверьте адрес сервера, VPN и порт, указанный в профиле.", en: "Could not establish or maintain the RDP network connection. Check the hostname, VPN, and the port in your profile."),
                 code: symbolicCode(in: text) ?? "ERRCONNECT_CONNECT_TRANSPORT_FAILED",
                 retryable: true,
                 reason: text.contains("connection reset")
