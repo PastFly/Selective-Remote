@@ -7,7 +7,7 @@ Changes since Community 0.32.18-beta.1 (228).
 - Quick Connect keeps an explicit SSH destination such as user@host:2222 visible even when it matches a workset name. Use the arrow keys and Return to preview a workset. Use the separate Connect button to start SSH.
 - SFTP opens the intended pane in a narrow window. Connection Center shows which RDP sessions are active.
 - Copy or drag a file from the server to your Mac over SFTP. When the download finishes, the destination folder refreshes automatically. Your selection, sort order and filter stay in place. If you have switched folders, the new folder stays open.
-- SFTP checks queued names and files hidden by a filter in the current server folder when you select Keep both or Skip. On your Mac, it respects the volume’s case sensitivity. If another transfer has reused a path, the app blocks the retry and asks you to choose a new name.
+- With Keep both or Skip, SFTP checks queued transfers in other tabs and files hidden by a filter. When tabs use the same profile, each tab reserves the name of a completed upload until its folder listing refreshes. On your Mac, it respects the volume’s case sensitivity. If another transfer has reused a path, the app blocks the retry and asks you to choose a new name.
 - If you cancel an SFTP transfer and immediately retry it, the cancelled attempt can no longer change the status of the retry.
 - While the RDP desktop is starting, the active session count and the profile’s last successful connection time stay unchanged.
 - If an RDP connection fails with ERRCONNECT_CONNECT_FAILED before the desktop opens, the message keeps the original error code after you click Cancel.
