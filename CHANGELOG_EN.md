@@ -1,7 +1,16 @@
-## 0.32.18
+## 0.32.19
 
-- Worksets group RDP, SSH and SFTP profiles for a task on this Mac. Find a workset with ⌘K, review its contents and choose a connection to start. If a profile has been deleted, the workset offers to repair the link.
-- Opening an SFTP connection in a narrow window now shows the destination pane.
+Changes since Community 0.32.18-beta.1 (228).
+
+- Group RDP, SSH and SFTP profiles into a workset for a task. Rename, duplicate, star or remove it without deleting profiles. Find a workset with ⌘K, preview its contents and choose each connection yourself.
+- Renaming a profile updates every workset that uses it. A deleted profile appears as unavailable. Choose its replacement in the editor. A new host with the same name never takes its place automatically.
+- Quick Connect keeps an explicit SSH destination such as user@host:2222 visible even when it matches a workset name. Use the arrow keys and Return to preview a workset. Use the separate Connect button to start SSH.
+- SFTP opens the intended pane in a narrow window. Connection Center shows which RDP sessions are active.
+- Encrypted backups include local worksets, their order and the current selection. Offline restore validates the format and identifiers. Older backups without worksets leave existing sets intact. In-app restore remains unavailable until writes can be safely paused.
+- Personal Vault preserves custom RDP ports. Independent edits to a name and port can be combined. If two clients change the same field, keep a copy of your edits, compare the record on Mac and the web, then retry sync.
+- Community requires macOS 15 or later on Apple silicon. The package is signed ad hoc without Apple notarization. macOS may block launch. Cloud web changes ship separately.
+
+## 0.32.18
 
 - Once the Windows desktop is open, disconnecting from RDP or signing out of Windows no longer triggers a false connection error.
 - Fixed RDP display selection for two identical monitors stacked vertically. The upper and lower displays now follow the same order as the display picker.

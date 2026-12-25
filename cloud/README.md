@@ -56,9 +56,10 @@ to the same-origin `/v1/auth/browser/login` endpoint and uses a Secure, HttpOnly
 SameSite=Strict cookie. Its JSON response contains only user and device metadata.
 Native and API clients keep the bearer contract at `/v1/auth/login`.
 Each tab retains only a non-authenticating session identifier in sessionStorage
-to verify that the shared cookie still represents that tab's login. A new tab
-without that identifier, an older tab upgraded from a previous client, or a tab
-whose cookie changed must sign in again. The identifier is not a bearer token.
+to verify that the shared cookie still represents that tab's login. Reloading
+a tab can restore its session when the identifier and cookie still match.
+If the identifier is missing or the cookie has changed, sign in again.
+The identifier is not a bearer token.
 IndexedDB contains ciphertext, a random device UUID and revision metadata. If
 trusted-browser unlock is enabled, it also holds a non-extractable device key
 and an account-bound encrypted Vault-key unlock record. It does not hold the
@@ -74,7 +75,11 @@ without the newer client's conditional checks. A mixed-version cutover that
 isolates both Personal and Team data remains a release blocker; do not treat
 same-version concurrency tests as proof of safe concurrent upgrades.
 Cached web clients using the old login endpoint or a bearer request with browser
-headers receive an upgrade response. Load the web assets and server together.
+headers receive an upgrade response. For a cached 213 same-origin sign-out,
+a matching session can still sign out with HTTP 204. If the account changed
+in another tab, HTTP 426 leaves both sessions intact. Save any drafts, reload
+and check the active account before signing out. Local dismissal alone does
+not confirm server-side sign-out. Load the web assets and server together.
 The browser never retries against the bearer endpoint. Both releases use the
 same session records and cookie binding, so restoring the previous server and
 web assets together keeps those sessions readable until expiry or revocation.
