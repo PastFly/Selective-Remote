@@ -223,8 +223,8 @@ enum RDPFailureClassifier {
             return item(
                 kind: cancelled ? .cancelled : .unknown,
                 message: UpdateLocalization.text(
-                    ru: "Не удалось подключиться к RDP-серверу. Проверьте адрес и порт. Если сервер в локальной сети, проверьте доступ Selective Remote в «Системные настройки → Конфиденциальность и безопасность → Локальная сеть».",
-                    en: "Could not connect to the RDP server. Check the address and port. For a local server, check Selective Remote in System Settings → Privacy & Security → Local Network."
+                    ru: "Не удалось подключиться к RDP-серверу. Проверьте адрес и порт в профиле.\n\nДля локального сервера проверьте доступ Selective Remote в разделе «Системные настройки → Конфиденциальность и безопасность → Локальная сеть». После разрешения доступа повторите подключение.",
+                    en: "Could not connect to the RDP server. Check the address and port in your profile.\n\nFor a local server, check Selective Remote in System Settings → Privacy & Security → Local Network. After granting access, connect again."
                 ),
                 code: "ERRCONNECT_CONNECT_FAILED",
                 retryable: false,

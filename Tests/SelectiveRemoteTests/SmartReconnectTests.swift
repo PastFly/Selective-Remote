@@ -124,6 +124,32 @@ func rdpConnectFailureLocalNetworkGuidance() {
     #expect(!refused.message.contains("3389"))
 }
 
+@Test("Before the RDP desktop, explain how to retry after granting local access")
+func rdpConnectFailureLocalNetworkRecovery() {
+    LocalizationTestLanguageLock.acquire()
+    defer { LocalizationTestLanguageLock.release() }
+    let key = "SelectiveRemote.applicationLanguage.v1"
+    let previous = UserDefaults.standard.object(forKey: key)
+    defer { UserDefaults.standard.set(previous, forKey: key) }
+
+    let failure = "ERRCONNECT_CONNECT_FAILED"
+    for (language, network, retry) in [
+        ("english", "Local Network", "After granting access, connect again"),
+        ("russian", "Локальная сеть", "После разрешения доступа повторите подключение")
+    ] {
+        UserDefaults.standard.set(language, forKey: key)
+        let result = RDPFailureClassifier.presentation(status: 141, log: failure + "\nERRCONNECT_CONNECT_CANCELLED")
+        #expect(result.message.contains(network))
+        #expect(result.message.contains(retry))
+        #expect(result.technicalCode == failure)
+        #expect(!result.retryable)
+        #expect(!result.message.contains("~/Applications"))
+        let auth = RDPFailureClassifier.presentation(status: 1, log: "ERRCONNECT_LOGON_FAILURE")
+        #expect(!auth.message.contains(network))
+        #expect(!auth.message.contains(retry))
+    }
+}
+
 @Test("RDP timeout and transport errors refer to the profile port in both languages", arguments: [
     ("connection timed out", RDPFailureKind.timeout),
     ("ERRCONNECT_CONNECT_TRANSPORT_FAILED", RDPFailureKind.transport)
