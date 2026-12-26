@@ -38,6 +38,47 @@ private enum SelectiveRemoteAppError: LocalizedError {
     }
 }
 
+// Keep recovery actions tied to the alert that created them. New messages,
+// display changes and dismissal must not inherit an earlier connection action.
+enum AppErrorPresentation {
+    case text(String)
+    case display(RDPDisplayStatus)
+    case rdp(RDPFailurePresentation)
+
+    var message: String {
+        switch self {
+        case .text(let text): text
+        case .display(let status): status.text
+        case .rdp(let failure): failure.message
+        }
+    }
+
+    var offersLocalNetworkSettings: Bool {
+        guard case .rdp(let failure) = self else { return false }
+        return failure.offersLocalNetworkSettings
+    }
+
+    static func session(log: String, status: Int32) -> Self {
+        // An ordinary denial is non-fatal and is handled as a disabled
+        // optional channel. Keep a focused message only for an actual TCC
+        // process crash caused by a malformed/missing usage declaration.
+        if log.contains("__TCC_CRASHING_DUE_TO_PRIVACY_VIOLATION__") {
+            switch SessionLogClassifier.deniedCapturePermission(log) {
+            case .microphone:
+                return .text(UpdateLocalization.text(ru: "macOS аварийно остановила доступ к микрофону. Переустановите полную сборку приложения и повторите подключение.", en: "macOS stopped microphone access unexpectedly. Reinstall the full app build and reconnect."))
+            case .camera:
+                return .text(UpdateLocalization.text(ru: "macOS аварийно остановила доступ к камере. Переустановите полную сборку приложения и повторите подключение.", en: "macOS stopped camera access unexpectedly. Reinstall the full app build and reconnect."))
+            case nil:
+                break
+            }
+        }
+        if status == SIGTERM || status == SIGKILL {
+            return .text(UpdateLocalization.text(ru: "RDP-процесс был остановлен без штатной команды \(AppBrand.name). Откройте журнал — причина внутреннего отключения помечается совместимой строкой «SelectiveRemote Host».", en: "The RDP process stopped without a normal \(AppBrand.name) command. Open the log; the internal disconnect reason is marked with “SelectiveRemote Host”."))
+        }
+        return .rdp(RDPFailureClassifier.presentation(status: status, log: log))
+    }
+}
+
 enum SessionTerminationClassifier {
     static func isExpected(
         status: Int32,
@@ -96,6 +137,8 @@ enum SessionTerminationClassifier {
 }
 
 enum SessionLogClassifier {
+    static let windowReadyMarker = "[SelectiveRemote Host] Session window detected by macOS"
+
     enum CapturePermission: Equatable {
         case microphone
         case camera
@@ -433,20 +476,16 @@ final class AppModel: NSObject, ObservableObject {
         displayStatus = status
         statusBackingMessage = status.text
     }
-    @Published private var errorBackingMessage: String?
-    private var displayErrorStatus: RDPDisplayStatus?
+    @Published private(set) var presentedError: AppErrorPresentation?
     var errorMessage: String? {
-        get { displayErrorStatus?.text ?? errorBackingMessage }
-        set {
-            displayErrorStatus = nil
-            errorBackingMessage = newValue
-        }
+        get { presentedError?.message }
+        set { presentedError = newValue.map(AppErrorPresentation.text) }
     }
 
     func setDisplayErrorStatus(_ status: RDPDisplayStatus) {
-        displayErrorStatus = status
-        errorBackingMessage = status.text
+        presentedError = .display(status)
     }
+
     @Published private(set) var latestSnippetRun: TerminalSnippetRunSummary?
     @Published var updateMessage: String?
     @Published var showsUpdatePopover = false
@@ -6422,7 +6461,7 @@ final class AppModel: NSObject, ObservableObject {
 
         if detectedFromWindow,
            let marker = (
-               "[SelectiveRemote Host] Session window detected by macOS; "
+               SessionLogClassifier.windowReadyMarker + "; "
                    + "buffered FreeRDP INFO output is not required for readiness\n"
            ).data(using: .utf8) {
             try? runtime.connection.logHandle.write(contentsOf: marker)
@@ -6475,7 +6514,7 @@ final class AppModel: NSObject, ObservableObject {
                 activityID,
                 outcome: activityOutcome,
                 errorMessage: activityOutcome == .failed
-                    ? sessionFailureMessage(log: log, status: status)
+                    ? AppErrorPresentation.session(log: log, status: status).message
                     : runtime.interruptionReason
             )
         }
@@ -6550,7 +6589,7 @@ final class AppModel: NSObject, ObservableObject {
                 errorMessage = nil
             } else {
                 statusMessage = UpdateLocalization.text(ru: "FreeRDP завершился с кодом \(status)", en: "FreeRDP exited with code \(status)")
-                errorMessage = sessionFailureMessage(log: log, status: status)
+                presentedError = .session(log: log, status: status)
             }
         }
     }
@@ -6633,26 +6672,6 @@ final class AppModel: NSObject, ObservableObject {
     private func cancelRDPSmartReconnect(_ profileID: UUID) {
         rdpReconnectTasks.removeValue(forKey: profileID)?.cancel()
         rdpReconnectProgress.removeValue(forKey: profileID)
-    }
-
-    private func sessionFailureMessage(log: String, status: Int32) -> String {
-        // An ordinary denial is non-fatal and is handled as a disabled
-        // optional channel. Keep a focused message only for an actual TCC
-        // process crash caused by a malformed/missing usage declaration.
-        if log.contains("__TCC_CRASHING_DUE_TO_PRIVACY_VIOLATION__") {
-            switch SessionLogClassifier.deniedCapturePermission(log) {
-            case .microphone:
-                return UpdateLocalization.text(ru: "macOS аварийно остановила доступ к микрофону. Переустановите полную сборку приложения и повторите подключение.", en: "macOS stopped microphone access unexpectedly. Reinstall the full app build and reconnect.")
-            case .camera:
-                return UpdateLocalization.text(ru: "macOS аварийно остановила доступ к камере. Переустановите полную сборку приложения и повторите подключение.", en: "macOS stopped camera access unexpectedly. Reinstall the full app build and reconnect.")
-            case nil:
-                break
-            }
-        }
-        if status == SIGTERM || status == SIGKILL {
-            return UpdateLocalization.text(ru: "RDP-процесс был остановлен без штатной команды \(AppBrand.name). Откройте журнал — причина внутреннего отключения помечается совместимой строкой «SelectiveRemote Host».", en: "The RDP process stopped without a normal \(AppBrand.name) command. Open the log; the internal disconnect reason is marked with “SelectiveRemote Host”.")
-        }
-        return RDPFailureClassifier.presentation(status: status, log: log).message
     }
 
     private func saveCredential(

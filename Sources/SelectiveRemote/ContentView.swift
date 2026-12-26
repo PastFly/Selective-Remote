@@ -1,6 +1,33 @@
 import AppKit
 import SwiftUI
 
+extension View {
+    func appErrorAlert(
+        _ error: AppErrorPresentation?,
+        dismiss: @escaping () -> Void,
+        revealLog: (() -> Void)?,
+        openSystemSettings: @escaping () -> Void
+    ) -> some View {
+        alert(UpdateLocalization.text(ru: "Ошибка", en: "Error"), isPresented: Binding(
+            get: { error != nil },
+            set: { if !$0 { dismiss() } }
+        ), presenting: error) { item in
+            Button("OK", role: .cancel) {}
+            if item.offersLocalNetworkSettings {
+                Button(
+                    UpdateLocalization.text(ru: "Системные настройки…", en: "System Settings…"),
+                    action: openSystemSettings
+                )
+            }
+            if let revealLog {
+                Button(UpdateLocalization.text(ru: "Показать журнал", en: "Show Log"), action: revealLog)
+            }
+        } message: { item in
+            Text(verbatim: item.message)
+        }
+    }
+}
+
 private struct CloudProfileShareSelection: Identifiable {
     let id = UUID()
     let profile: ConnectionProfile
@@ -370,17 +397,20 @@ struct ContentView: View {
         } message: {
             Text(SelectiveRemoteCloudError.logoutUnconfirmed.localizedDescription)
         }
-        .alert("Ошибка", isPresented: Binding(
-            get: { model.errorMessage != nil },
-            set: { if !$0 { model.errorMessage = nil } }
-        )) {
-            Button("OK", role: .cancel) { model.errorMessage = nil }
-            if model.sessionLogURL != nil {
-                Button("Показать журнал") { model.revealSessionLog() }
+        .appErrorAlert(
+            model.presentedError,
+            dismiss: { model.errorMessage = nil },
+            revealLog: model.sessionLogURL == nil ? nil : { model.revealSessionLog() },
+            openSystemSettings: {
+                let settings = URL(fileURLWithPath: "/System/Applications/System Settings.app", isDirectory: true)
+                if !NSWorkspace.shared.open(settings) {
+                    model.statusMessage = UpdateLocalization.text(
+                        ru: "Откройте вручную «Системные настройки → Конфиденциальность и безопасность → Локальная сеть».",
+                        en: "Manually open System Settings → Privacy & Security → Local Network."
+                    )
+                }
             }
-        } message: {
-            Text(model.errorMessage ?? "Неизвестная ошибка")
-        }
+        )
         .alert(
             UpdateLocalization.text(
                 ru: "Проверка после обновления",

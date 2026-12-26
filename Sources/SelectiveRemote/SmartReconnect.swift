@@ -76,6 +76,7 @@ struct RDPFailurePresentation: Equatable, Sendable {
     let technicalCode: String?
     let retryable: Bool
     let reconnectReason: String
+    let offersLocalNetworkSettings: Bool
 }
 
 enum RDPFailureClassifier {
@@ -219,6 +220,7 @@ enum RDPFailureClassifier {
         // failure for display. A socket failure alone cannot identify its cause.
         if symbolicCode(in: text) == "ERRCONNECT_CONNECT_FAILED",
            !SessionLogClassifier.hasEstablishedDesktop(log),
+           !log.contains(SessionLogClassifier.windowReadyMarker),
            cancelled || !text.contains("connection aborted by user") {
             return item(
                 kind: cancelled ? .cancelled : .unknown,
@@ -228,7 +230,8 @@ enum RDPFailureClassifier {
                 ),
                 code: "ERRCONNECT_CONNECT_FAILED",
                 retryable: false,
-                reason: UpdateLocalization.text(ru: "Не удалось подключиться к RDP-серверу", en: "Could not connect to the RDP server")
+                reason: UpdateLocalization.text(ru: "Не удалось подключиться к RDP-серверу", en: "Could not connect to the RDP server"),
+                offersLocalNetworkSettings: true
             )
         }
         if cancelled || text.contains("connection aborted by user") {
@@ -255,7 +258,8 @@ enum RDPFailureClassifier {
         message: String,
         code: String?,
         retryable: Bool,
-        reason: String
+        reason: String,
+        offersLocalNetworkSettings: Bool = false
     ) -> RDPFailurePresentation {
         let decorated = code.map {
             UpdateLocalization.text(
@@ -268,7 +272,8 @@ enum RDPFailureClassifier {
             message: decorated,
             technicalCode: code,
             retryable: retryable,
-            reconnectReason: reason
+            reconnectReason: reason,
+            offersLocalNetworkSettings: offersLocalNetworkSettings
         )
     }
 

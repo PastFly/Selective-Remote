@@ -141,6 +141,7 @@ func rdpConnectFailureLocalNetworkRecovery() {
         let result = RDPFailureClassifier.presentation(status: 141, log: failure + "\nERRCONNECT_CONNECT_CANCELLED")
         #expect(result.message.contains(network))
         #expect(result.message.contains(retry))
+        #expect(result.offersLocalNetworkSettings)
         #expect(result.technicalCode == failure)
         #expect(!result.retryable)
         #expect(!result.message.contains("~/Applications"))
@@ -148,6 +149,33 @@ func rdpConnectFailureLocalNetworkRecovery() {
         #expect(!auth.message.contains(network))
         #expect(!auth.message.contains(retry))
     }
+}
+
+@Test("Offer macOS settings only for the original connection error before the desktop")
+func rdpConnectFailureSettingsBoundaries() {
+    let failed = "ERRCONNECT_CONNECT_FAILED [0x00020006]"
+    let cancelled = "ERRCONNECT_CONNECT_CANCELLED"
+    let desktop = "[INFO][com.freerdp.gdi] Local framebuffer format"
+    for log in [failed, failed + "\n" + cancelled] {
+        let alert = AppErrorPresentation.session(log: log, status: 141)
+        #expect(alert.offersLocalNetworkSettings)
+        #expect(alert.message.contains("ERRCONNECT_CONNECT_FAILED"))
+        #expect(!AppErrorPresentation.text(alert.message).offersLocalNetworkSettings)
+    }
+    for log in [
+        "", cancelled, cancelled + "\n" + failed, desktop + "\n" + failed,
+        SessionLogClassifier.windowReadyMarker + "\n" + failed,
+        "ERRCONNECT_GATEWAY_FAILED\n" + failed,
+        "connection refused\n" + failed, "ERRCONNECT_LOGON_FAILURE\n" + failed,
+        "ERRCONNECT_TLS_CONNECT_FAILED\n" + failed, "ERRCONNECT_CONNECT_TRANSPORT_FAILED",
+        "ERRCONNECT_CONNECT_FAILED\nConnection aborted by user"
+    ] {
+        #expect(!AppErrorPresentation.session(log: log, status: 141).offersLocalNetworkSettings)
+    }
+    #expect(!AppErrorPresentation.session(log: failed, status: SIGTERM).offersLocalNetworkSettings)
+    let crash = "[SelectiveRemote Privacy] requesting microphone\n__TCC_CRASHING_DUE_TO_PRIVACY_VIOLATION__"
+    #expect(!AppErrorPresentation.session(log: failed + "\n" + crash, status: 6).offersLocalNetworkSettings)
+    #expect(!AppErrorPresentation.display(.topologyChangedShort).offersLocalNetworkSettings)
 }
 
 @Test("RDP timeout and transport errors refer to the profile port in both languages", arguments: [
