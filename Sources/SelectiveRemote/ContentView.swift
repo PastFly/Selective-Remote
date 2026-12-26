@@ -6,7 +6,8 @@ extension View {
         _ error: AppErrorPresentation?,
         dismiss: @escaping () -> Void,
         revealLog: (() -> Void)?,
-        openSystemSettings: @escaping () -> Void
+        owner: NSWindow?,
+        openSystemSettings: @escaping @MainActor () async -> Void
     ) -> some View {
         alert(UpdateLocalization.text(ru: "Ошибка", en: "Error"), isPresented: Binding(
             get: { error != nil },
@@ -14,10 +15,10 @@ extension View {
         ), presenting: error) { item in
             Button("OK", role: .cancel) {}
             if item.offersLocalNetworkSettings {
-                Button(
-                    UpdateLocalization.text(ru: "Системные настройки…", en: "System Settings…"),
-                    action: openSystemSettings
-                )
+                Button(UpdateLocalization.text(ru: "Системные настройки…", en: "System Settings…")) {
+                    let parent = NSApp.keyWindow?.sheetParent ?? owner
+                    RDPSystemSettings.afterDismissal(of: parent?.attachedSheet, perform: openSystemSettings)
+                }
             }
             if let revealLog {
                 Button(UpdateLocalization.text(ru: "Показать журнал", en: "Show Log"), action: revealLog)
@@ -25,6 +26,36 @@ extension View {
         } message: { item in
             Text(verbatim: item.message)
         }
+    }
+}
+
+@MainActor
+enum RDPSystemSettings {
+    // Hand off after the alert restores its owner's focus. Do not wait on a later sheet.
+    static func afterDismissal(of sheet: NSWindow?, perform: @escaping @MainActor () async -> Void) {
+        Task { @MainActor in
+            if let parent = sheet?.sheetParent {
+                let ended = NotificationCenter.default.notifications(
+                    named: NSWindow.didEndSheetNotification, object: parent
+                )
+                for await _ in ended { break }
+            }
+            await perform()
+        }
+    }
+
+    static func open() async -> Bool {
+        guard NSApp.isActive else { return false }
+        let settings = URL(fileURLWithPath: "/System/Applications/System Settings.app", isDirectory: true)
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.activates = true
+        guard let target = try? await NSWorkspace.shared.openApplication(at: settings, configuration: configuration)
+        else { return false }
+        if target.isActive { return true }
+        // Never reclaim focus if the user has already switched to a third application.
+        guard NSApp.isActive else { return false }
+        NSApp.yieldActivation(to: target)
+        return target.activate()
     }
 }
 
@@ -401,14 +432,13 @@ struct ContentView: View {
             model.presentedError,
             dismiss: { model.errorMessage = nil },
             revealLog: model.sessionLogURL == nil ? nil : { model.revealSessionLog() },
+            owner: model.mainWorkspaceWindow,
             openSystemSettings: {
-                let settings = URL(fileURLWithPath: "/System/Applications/System Settings.app", isDirectory: true)
-                if !NSWorkspace.shared.open(settings) {
-                    model.statusMessage = UpdateLocalization.text(
-                        ru: "Откройте вручную «Системные настройки → Конфиденциальность и безопасность → Локальная сеть».",
-                        en: "Manually open System Settings → Privacy & Security → Local Network."
-                    )
-                }
+                guard !(await RDPSystemSettings.open()) else { return }
+                model.statusMessage = UpdateLocalization.text(
+                    ru: "Откройте вручную «Системные настройки → Конфиденциальность и безопасность → Локальная сеть».",
+                    en: "Manually open System Settings → Privacy & Security → Local Network."
+                )
             }
         )
         .alert(

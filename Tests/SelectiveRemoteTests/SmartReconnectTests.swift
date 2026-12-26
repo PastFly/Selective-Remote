@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Testing
 @testable import SelectiveRemote
@@ -176,6 +177,32 @@ func rdpConnectFailureSettingsBoundaries() {
     let crash = "[SelectiveRemote Privacy] requesting microphone\n__TCC_CRASHING_DUE_TO_PRIVACY_VIOLATION__"
     #expect(!AppErrorPresentation.session(log: failed + "\n" + crash, status: 6).offersLocalNetworkSettings)
     #expect(!AppErrorPresentation.display(.topologyChangedShort).offersLocalNetworkSettings)
+}
+
+@Test("The RDP settings action waits for its own sheet and runs once")
+@MainActor
+func rdpConnectFailureSettingsAfterDismissal() async throws {
+    _ = NSApplication.shared
+    let frame = NSRect(x: 0, y: 0, width: 240, height: 120)
+    let owner = NSWindow(contentRect: frame, styleMask: .titled, backing: .buffered, defer: false)
+    let alert = NSWindow(contentRect: frame, styleMask: .titled, backing: .buffered, defer: false)
+    owner.beginSheet(alert, completionHandler: nil)
+    defer { if owner.attachedSheet === alert { owner.endSheet(alert) } }
+    try #require(owner.attachedSheet === alert)
+    var calls = 0
+    RDPSystemSettings.afterDismissal(of: alert) {
+        #expect(owner.attachedSheet == nil)
+        calls += 1
+    }
+    await Task.yield()
+    NotificationCenter.default.post(name: NSWindow.didEndSheetNotification, object: alert)
+    await Task.yield()
+    #expect(calls == 0)
+    owner.endSheet(alert)
+    for _ in 0..<100 where calls == 0 {
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(calls == 1)
 }
 
 @Test("RDP timeout and transport errors refer to the profile port in both languages", arguments: [
