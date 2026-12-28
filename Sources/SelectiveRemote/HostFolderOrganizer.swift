@@ -60,27 +60,57 @@ enum SelectiveRemoteHostFolderOrganizer {
         case duplicateFolder
     }
 
+    // Use one rank snapshot per sort. A new folder can coexist with manually
+    // ordered ones, so the absence of a rank must itself have a fixed position.
+    struct Order {
+        private var pathRanks: [String: [Int]] = [:]
+        private var siblingRanks: [String: Int] = [:]
+
+        init(profiles: [ConnectionProfile]) {
+            for profile in profiles where !profile.folderOrderPath.isEmpty {
+                let rank = profile.folderOrderPath
+                for (depth, path) in folderPrefixes(profile.group).enumerated() {
+                    if pathRanks[path].map({ rank.lexicographicallyPrecedes($0) }) ?? true {
+                        pathRanks[path] = rank
+                    }
+                    if rank.indices.contains(depth) {
+                        siblingRanks[path] = min(siblingRanks[path] ?? rank[depth], rank[depth])
+                    }
+                }
+            }
+        }
+
+        func precedes(_ lhs: String, _ rhs: String) -> Bool {
+            if lhs.isEmpty || rhs.isEmpty { return lhs.isEmpty && !rhs.isEmpty }
+            return rankedBefore(lhs, rhs, ranks: pathRanks) { $0.lexicographicallyPrecedes($1) }
+        }
+
+        func siblingPrecedes(_ lhs: String, _ rhs: String) -> Bool {
+            rankedBefore(lhs, rhs, ranks: siblingRanks, by: <)
+        }
+    }
+
+    static func rankedBefore<Rank: Equatable>(
+        _ lhs: String, _ rhs: String, ranks: [String: Rank], by less: (Rank, Rank) -> Bool
+    ) -> Bool {
+        switch (ranks[lhs], ranks[rhs]) {
+        case let (left?, right?) where left != right: return less(left, right)
+        case (_?, nil): return true
+        case (nil, _?): return false
+        default: return lhs.localizedCaseInsensitiveCompare(rhs) == .orderedAscending
+        }
+    }
+
     static func folderComesBefore(
         _ lhs: String, _ rhs: String, profiles: [ConnectionProfile]
     ) -> Bool {
-        func rank(_ path: String) -> [Int]? {
-            profiles.filter { $0.group == path || $0.group.hasPrefix(path + "/") }
-                .map(\.folderOrderPath)
-                .filter { !$0.isEmpty }
-                .min { $0.lexicographicallyPrecedes($1) }
-        }
-        let left = rank(lhs)
-        let right = rank(rhs)
-        if let left, let right, left != right {
-            return left.lexicographicallyPrecedes(right)
-        }
-        return lhs.localizedCaseInsensitiveCompare(rhs) == .orderedAscending
+        Order(profiles: profiles).precedes(lhs, rhs)
     }
 
     static func visibleFolderPaths(profiles: [ConnectionProfile]) -> [String] {
         var paths = Set(profiles.flatMap { folderPrefixes($0.group) })
         if profiles.contains(where: { $0.group.isEmpty }) { paths.insert("") }
-        return paths.sorted { folderComesBefore($0, $1, profiles: profiles) }
+        return paths.sorted(by: Order(profiles: profiles).precedes)
     }
 
     static func move(
@@ -159,18 +189,9 @@ enum SelectiveRemoteHostFolderOrganizer {
             let parent = path.split(separator: "/").dropLast().joined(separator: "/")
             children[parent, default: []].append(path)
         }
+        let order = Order(profiles: profiles)
         for (parent, values) in children {
-            let depth = SelectiveRemoteHostFolderPath.components(parent).count
-            children[parent] = values.sorted { lhs, rhs in
-                let lhsRank = profiles.filter { $0.group == lhs || $0.group.hasPrefix(lhs + "/") }
-                    .compactMap { $0.folderOrderPath.indices.contains(depth) ? $0.folderOrderPath[depth] : nil }
-                    .min()
-                let rhsRank = profiles.filter { $0.group == rhs || $0.group.hasPrefix(rhs + "/") }
-                    .compactMap { $0.folderOrderPath.indices.contains(depth) ? $0.folderOrderPath[depth] : nil }
-                    .min()
-                if let lhsRank, let rhsRank, lhsRank != rhsRank { return lhsRank < rhsRank }
-                return lhs.localizedCaseInsensitiveCompare(rhs) == .orderedAscending
-            }
+            children[parent] = values.sorted(by: order.siblingPrecedes)
         }
         return children
     }

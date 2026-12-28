@@ -2192,6 +2192,7 @@ final class AppModel: NSObject, ObservableObject {
             let value = profile.group.trimmingCharacters(in: .whitespacesAndNewlines)
             return value.isEmpty ? .ungrouped : .named(value)
         }
+        let order = SelectiveRemoteHostFolderOrganizer.Order(profiles: filtered)
         return grouped.keys.sorted { lhs, rhs in
             switch (lhs, rhs) {
             case (.ungrouped, .ungrouped):
@@ -2201,9 +2202,7 @@ final class AppModel: NSObject, ObservableObject {
             case (_, .ungrouped):
                 return false
             case let (.named(left), .named(right)):
-                return SelectiveRemoteHostFolderOrganizer.folderComesBefore(
-                    left, right, profiles: filtered
-                )
+                return order.precedes(left, right)
             }
         }.map { group in
             let name: String

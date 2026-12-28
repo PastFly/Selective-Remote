@@ -1569,11 +1569,8 @@ struct ContentView: View {
                 }
             }
         }
-        let ordered = byPath.keys.sorted {
-            SelectiveRemoteHostFolderOrganizer.folderComesBefore(
-                $0, $1, profiles: groups.flatMap(\.profiles)
-            )
-        }.compactMap { byPath[$0] }
+        let order = SelectiveRemoteHostFolderOrganizer.Order(profiles: groups.flatMap(\.profiles))
+        let ordered = byPath.keys.sorted(by: order.precedes).compactMap { byPath[$0] }
         return ungrouped.map { [$0] + ordered } ?? ordered
     }
 
