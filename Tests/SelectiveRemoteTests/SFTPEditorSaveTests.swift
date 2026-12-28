@@ -142,6 +142,53 @@ func sftpEditorSession() async throws {
     #expect(attempts.withLock { $0 } == ["first", "new draft"])
 }
 
+@Test("After a denied write the editor can save its revised draft without hardlink support")
+@MainActor
+func sftpEditorRetryWithOpenSSH() async throws {
+    let root = try disposableDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let folder = root.appendingPathComponent("working")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+    var profile = ConnectionProfile(connectionType: .ssh)
+    profile.host = "fixture.invalid"
+    profile.username = "test"
+    let settings = try SSHConnectionSettings(profile: profile, identity: nil)
+    let session = SFTPBrowserSession()
+    session.settings = settings
+    let remote = session.remote
+    let openedFile = try opened(folder, mode: 0o600, sessionID: session.transfers.sessionID, profileID: profile.id)
+    // The pane has navigated away. Completion must not load the original directory over it.
+    let doc = SFTPRemoteTextDocument(sessionID: openedFile.sessionID, profileID: profile.id,
+                                     remotePath: "working/" + openedFile.name,
+                                     original: openedFile.original, text: openedFile.text)
+    remote.editorDocument = doc
+    let target = folder.appendingPathComponent(doc.name)
+    for denied in [true, false] {
+        remote.save(doc, text: denied ? "failed draft" : draft, settings: settings) { _, document, text, control in
+            try document.publish(text, control: control) { command, _ in
+                let policy: ServerPolicy = denied && command.hasPrefix("put ") ? .denyWrite : .noHardlink
+                return try sftpFixtureOutput(command, in: root, policy: policy)
+            }
+        }
+        let deadline = ContinuousClock.now + .seconds(5)
+        while remote.editorSaveID != nil, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(remote.editorSaveID == nil)
+        #expect((remote.editorDocument != nil) == denied)
+        #expect((remote.editorMessage != nil) == denied)
+        #expect(session.transfers.items.last?.phase == (denied ? .failed : .completed))
+        let expected = Data((denied ? original : draft).utf8)
+        let actual = try Data(contentsOf: target)
+        #expect(actual == expected)
+        #expect(SHA256.hash(data: actual) == SHA256.hash(data: expected))
+        let attributes = try FileManager.default.attributesOfItem(atPath: target.path)
+        #expect((attributes[.posixPermissions] as? NSNumber)?.intValue == 0o600)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == [doc.name])
+        #expect(remote.currentPath == "." && !remote.isBusy)
+    }
+}
+
 @Test("Rebinding during commit releases the sheet and cannot refresh the old connection")
 @MainActor
 func sftpEditorCommitRebind() async throws {
