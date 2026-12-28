@@ -1,3 +1,11 @@
+## 0.32.20
+
+Changes since Community 0.32.19 (243).
+
+- If RDP returns ERRCONNECT_CONNECT_FAILED before the desktop opens, the alert now offers a System Settings… button. The alert closes first so that the client window does not cover System Settings.
+- Check the address and port in your profile first. For a server on your local network, go to Privacy & Security → Local Network. If access is off for Selective Remote, you can allow it and click Connect again. The app never changes permissions on your behalf.
+- The button applies only to the initial connection error. It stays out of alerts about an interrupted desktop session or an invalid password.
+
 ## 0.32.19
 
 Changes since Community 0.32.18-beta.1 (228).

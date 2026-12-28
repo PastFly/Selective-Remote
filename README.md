@@ -35,7 +35,7 @@
 
 </details>
 
-[Все возможности](docs/FEATURES-RU.md) · [RDP на нескольких мониторах](https://pastfly.github.io/Selective-Remote/guides/multi-monitor-rdp-macos.html) · [SFTP между серверами](https://pastfly.github.io/Selective-Remote/guides/server-to-server-sftp-macos.html)
+[Все возможности](docs/FEATURES-RU.md) · [RDP на нескольких мониторах](https://pastfly.github.io/Selective-Remote/ru/guides/multi-monitor-rdp-macos.html) · [SFTP между серверами](https://pastfly.github.io/Selective-Remote/ru/guides/server-to-server-sftp-macos.html)
 
 ## Синхронизация через Cloud
 
