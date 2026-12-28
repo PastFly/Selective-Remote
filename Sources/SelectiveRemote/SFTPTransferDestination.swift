@@ -17,13 +17,13 @@ private struct LocalFile: Equatable, Sendable {
     let seconds: Int
     let nanos: Int
 
-    static func snapshot(_ url: URL) throws -> Self? {
+    static func snapshot(_ url: URL, directory: Bool = false) throws -> Self? {
         var info = stat()
         guard lstat(url.path, &info) == 0 else {
             if errno == ENOENT { return nil }
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }
-        guard info.st_mode & S_IFMT == S_IFREG else { throw conflict() }
+        guard info.st_mode & S_IFMT == (directory ? S_IFDIR : S_IFREG) else { throw conflict() }
         return Self(device: info.st_dev, inode: info.st_ino, size: info.st_size,
                     seconds: info.st_ctimespec.tv_sec, nanos: info.st_ctimespec.tv_nsec)
     }
@@ -88,8 +88,8 @@ struct SFTPUploadDestination: Sendable {
         self.path = path
         self.isDirectory = isDirectory
         self.canReplace = canReplace
-        // A bridge creates its private source later. User-selected files must still be the same file.
-        sourceAtEnqueue = isDirectory ? nil : localSource.map { url in Result { try LocalFile.snapshot(url) } }
+        // A bridge creates its private source later. Bind user-selected files and folders at enqueue.
+        sourceAtEnqueue = localSource.map { url in Result { try LocalFile.snapshot(url, directory: isDirectory) } }
     }
 
     func send(_ source: URL, retry: Bool, control: SFTPProcessControl,
@@ -99,6 +99,13 @@ struct SFTPUploadDestination: Sendable {
         if editorCheck != nil && (retry || isDirectory) { throw conflict() }
         let target = try SFTPService.quotedPath(path)
         if isDirectory {
+            guard let root = try? LocalFile.snapshot(source, directory: true),
+                  sourceAtEnqueue == nil || (try? sourceAtEnqueue?.get()) == root else {
+                throw SFTPServiceError.commandFailed(UpdateLocalization.text(
+                    ru: "Исходная папка изменилась. Выберите её заново.",
+                    en: "The source folder changed. Select it again."
+                ))
+            }
             // mkdir reserves only the directory itself. A recursive put can truncate a
             // child created by another client after mkdir, including during a retry.
             var ancestors: [(path: String, device: dev_t, inode: ino_t)] = []
@@ -115,6 +122,11 @@ struct SFTPUploadDestination: Sendable {
                 try verifyAncestors()
                 var info = stat()
                 guard lstat(local.path, &info) == 0 else { throw sourceChanged() }
+                // The worker can pause after validation but before publishing the root.
+                if ancestors.isEmpty {
+                    guard info.st_mode & S_IFMT == S_IFDIR, info.st_dev == root.device,
+                          info.st_ino == root.inode else { throw sourceChanged() }
+                }
                 guard info.st_mode & 0o7000 == 0 else {
                     throw SFTPServiceError.commandFailed(UpdateLocalization.text(
                         ru: "Передача остановлена. Нельзя безопасно перенести специальные права доступа.",
