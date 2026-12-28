@@ -93,21 +93,100 @@ struct SFTPUploadDestination: Sendable {
     }
 
     func send(_ source: URL, retry: Bool, control: SFTPProcessControl,
+              editorCheck: ((_ staged: String, _ control: SFTPProcessControl) throws -> Void)? = nil,
               run: (String, SFTPProcessControl?) throws -> Void) throws {
         try control.checkCancellation()
+        if editorCheck != nil && (retry || isDirectory) { throw conflict() }
         let target = try SFTPService.quotedPath(path)
         if isDirectory {
-            // Reserve a new directory exclusively. Never merge into an existing tree,
-            // including one left by an interrupted recursive upload.
-            let values = try source.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
-            guard values.isDirectory == true, values.isSymbolicLink != true else { throw conflict() }
-            try run("mkdir \(target)", control)
-            try control.checkCancellation()
+            // mkdir reserves only the directory itself. A recursive put can truncate a
+            // child created by another client after mkdir, including during a retry.
+            var ancestors: [(path: String, device: dev_t, inode: ino_t)] = []
+            func verifyAncestors() throws {
+                // lstat on the leaf alone follows links in intermediate components.
+                for folder in ancestors {
+                    var info = stat()
+                    guard lstat(folder.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR,
+                          info.st_dev == folder.device, info.st_ino == folder.inode else { throw sourceChanged() }
+                }
+            }
+            func publish(_ local: URL, to remote: String, last: Bool) throws {
+                try control.waitUntilRunning()
+                try verifyAncestors()
+                var info = stat()
+                guard lstat(local.path, &info) == 0 else { throw sourceChanged() }
+                guard info.st_mode & 0o7000 == 0 else {
+                    throw SFTPServiceError.commandFailed(UpdateLocalization.text(
+                        ru: "Передача остановлена. Нельзя безопасно перенести специальные права доступа.",
+                        en: "Transfer stopped because special permissions cannot be safely preserved."
+                    ))
+                }
+                if info.st_mode & S_IFMT == S_IFDIR {
+                    ancestors.append((local.path, info.st_dev, info.st_ino))
+                    defer { ancestors.removeLast() }
+                    let entries = try FileManager.default.contentsOfDirectory(at: local, includingPropertiesForKeys: nil)
+                    let quoted = try SFTPService.quotedPath(remote)
+                    let mode = String(format: "%04o", Int(info.st_mode & 0o777))
+                    let finalDirectory = last && entries.isEmpty
+                    if finalDirectory { try control.beginCommit() }
+                    try run("mkdir \(quoted)", finalDirectory ? nil : control)
+                    // A server's default umask may make a private source tree readable by others.
+                    // Restrict access before creating children. Restore the mode only on success.
+                    try run("chmod 0700 \(quoted)", nil)
+                    for (index, child) in entries.enumerated() {
+                        let name = child.lastPathComponent
+                        guard try SFTPService.validatedName(name) == name else { throw SFTPServiceError.invalidName }
+                        try publish(child, to: SFTPService.joinedRemotePath(remote, name),
+                                    last: last && index == entries.count - 1)
+                    }
+                    try verifyAncestors()
+                    if mode != "0700" {
+                        if !last { try control.waitUntilRunning() }
+                        try run("chmod \(mode) \(quoted)", last ? nil : control)
+                    }
+                    return
+                }
+                guard local != source, info.st_mode & S_IFMT == S_IFREG else { throw conflict() }
+                let file = SFTPUploadDestination(path: remote, isDirectory: false, localSource: local)
+                func verifySource() throws {
+                    try verifyAncestors()
+                    guard let original = file.sourceAtEnqueue, try original.get() == LocalFile.snapshot(local)
+                    else { throw sourceChanged() }
+                }
+                // Only the last publication seals cancellation of the whole tree.
+                // Earlier children still use the parent's process for pause/cancel.
+                let boundary = last ? control : SFTPProcessControl()
+                try file.send(local, retry: retry, control: boundary) { line, current in
+                    if current != nil {
+                        try control.waitUntilRunning()
+                        if line.hasPrefix("put ") { try verifySource() }
+                        try run(line, control)
+                    } else {
+                        if line.hasPrefix("ln ") {
+                            if !last { try control.waitUntilRunning() }
+                            try verifySource()
+                        }
+                        try run(line, nil) // link or cleanup of this child's staging area
+                    }
+                }
+            }
             active.withLock { $0 = path }
             defer { active.withLock { $0 = nil } }
-            let contents = try SFTPService.quotedPath(source.path + "/.")
-            try run("put -pR \(contents) \(target)", control)
-            try control.beginCommit()
+            do {
+                try publish(source, to: path, last: true)
+            } catch {
+                try control.checkCancellation()
+                let reason: String
+                if let service = error as? SFTPServiceError, case .commandFailed(let message) = service {
+                    reason = message
+                } else {
+                    reason = error.localizedDescription
+                }
+                throw SFTPServiceError.commandFailed(reason + " " + UpdateLocalization.text(
+                    ru: "Часть файлов могла сохраниться. Проверьте папку на сервере перед повтором.",
+                    en: "Some files may have been saved. Check the remote folder before retrying."
+                ))
+            }
             return
         }
 
@@ -131,15 +210,26 @@ struct SFTPUploadDestination: Sendable {
         try run("chmod 0700 \(directory)", control)
         active.withLock { $0 = staged }
         canHavePayload = true
-        try run(SFTPService.uploadCommand(localURL: source, remotePath: staged, isDirectory: false), control)
+        let command = try editorCheck == nil
+            ? SFTPService.uploadCommand(localURL: source, remotePath: staged, isDirectory: false)
+            : SFTPService.uploadFileContentsCommand(localURL: source, remotePath: staged)
+        try run(command, control)
         try control.beginCommit {
+            try editorCheck?(staged, control)
             if !retry, let canReplace, try !canReplace(control) { throw conflict() }
             guard try LocalFile.snapshot(source) == before else { throw sourceChanged() }
         }
         // Only a fresh explicit Replace may overwrite. Plain SFTP rename can overwrite
         // on OpenSSH. Link is exclusive or fails closed if the server lacks hard links.
-        if canReplace != nil && !retry {
-            try run("rename \(payload) \(target)", nil)
+        if (canReplace != nil || editorCheck != nil) && !retry {
+            do {
+                try run("rename \(payload) \(target)", nil)
+            } catch SFTPServiceError.commandFailed {
+                throw SFTPServiceError.commandFailed(UpdateLocalization.text(
+                    ru: "Сервер не подтвердил замену файла. Проверьте результат, права на папку и поддержку переименования перед повтором.",
+                    en: "The server did not confirm replacement. Check the file, directory permissions and rename support before retrying."
+                ))
+            }
             canHavePayload = false
         } else {
             do {

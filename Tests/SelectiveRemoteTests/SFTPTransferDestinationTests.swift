@@ -13,20 +13,27 @@ private func verifyFile(_ url: URL, matches expected: Data) throws {
     #expect(SHA256.hash(data: actual) == SHA256.hash(data: expected))
 }
 
-private func disposableDirectory() throws -> URL {
+func disposableDirectory() throws -> URL {
     let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
     return url
 }
 
 // Both ends are system OpenSSH processes joined by pipes. No account, network or listener.
-private enum ServerPolicy: String {
+enum ServerPolicy: String {
     case writable = ""
     case denyRead = " -P read"
+    case denyWrite = " -P write"
+    case noRename = " -P posix-rename"
+    case noHardlink = " -P hardlink"
     case readOnly = " -R"
 }
 
-private func batch(_ line: String, in root: URL, policy: ServerPolicy = .writable) throws {
+func batch(_ line: String, in root: URL, policy: ServerPolicy = .writable) throws {
+    _ = try sftpFixtureOutput(line, in: root, policy: policy)
+}
+
+func sftpFixtureOutput(_ line: String, in root: URL, policy: ServerPolicy = .writable) throws -> String {
     let process = Process()
     process.executableURL = URL(fileURLWithPath: "/usr/bin/sftp")
     process.currentDirectoryURL = root
@@ -34,13 +41,16 @@ private func batch(_ line: String, in root: URL, policy: ServerPolicy = .writabl
     process.arguments = ["-D", "/usr/libexec/sftp-server" + policy.rawValue, "-F", "/dev/null", "-b", "-"]
     let input = Pipe()
     process.standardInput = input
-    process.standardOutput = FileHandle.nullDevice
+    let output = Pipe()
+    process.standardOutput = output
     process.standardError = FileHandle.nullDevice
     try input.fileHandleForWriting.write(contentsOf: Data((line + "\n").utf8))
     try input.fileHandleForWriting.close()
     try process.run()
+    let reply = output.fileHandleForReading.readDataToEndOfFile()
     process.waitUntilExit()
     if process.terminationStatus != 0 { throw CocoaError(.fileWriteUnknown) }
+    return String(decoding: reply, as: UTF8.self)
 }
 
 @Test("OpenSSH denies READ, staged PUT or final RENAME without losing the previous bytes",

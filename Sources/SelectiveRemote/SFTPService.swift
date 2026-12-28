@@ -568,16 +568,16 @@ enum SFTPService {
 
     static func uploadFileContents(
         settings: SSHConnectionSettings,
-        localURL: URL,
-        remotePath: String
+        document: SFTPRemoteTextDocument,
+        text: String,
+        control: SFTPProcessControl
     ) throws {
-        _ = try runBatch(
-            settings: settings,
-            commands: [try uploadFileContentsCommand(
-                localURL: localURL,
-                remotePath: remotePath
-            )]
-        )
+        try control.checkCancellation()
+        retainMasterConnection(settings: settings)
+        defer { releaseMasterConnection(settings: settings) }
+        try document.publish(text, control: control) { command, current in
+            try runBatch(settings: settings, commands: [command], control: current)
+        }
     }
 
     static func createDirectory(

@@ -755,8 +755,10 @@ struct SFTPWorkspaceView: View {
                 Button("Продолжить", systemImage: "play.fill") { queue.resume(item.id) }
                     .labelStyle(.iconOnly)
             case .failed, .cancelled:
-                Button("Повторить", systemImage: "arrow.clockwise") { queue.retry(item.id) }
-                    .labelStyle(.iconOnly)
+                if !item.isEditorSave {
+                    Button("Повторить", systemImage: "arrow.clockwise") { queue.retry(item.id) }
+                        .labelStyle(.iconOnly)
+                }
             default:
                 EmptyView()
             }
@@ -1825,7 +1827,7 @@ private struct SFTPWorkspaceRemotePaneView: View {
             get: { remote.editorDocument },
             set: { if $0 == nil { remote.editorDocument = nil } }
         )) { document in
-            SFTPRemoteEditorView(document: document) { text in
+            SFTPRemoteEditorView(document: document, model: remote) { text in
                 guard let settings = session.settings else { return }
                 remote.save(document, text: text, settings: settings)
             }

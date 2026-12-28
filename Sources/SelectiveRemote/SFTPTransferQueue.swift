@@ -102,6 +102,8 @@ struct SFTPTransferItem: Identifiable, Sendable {
     var transferredBytes: Int64
     var bytesPerSecond: Double
     var errorMessage: String?
+    var isEditorSave = false
+    var isFolderUpload = false
 
     var fractionCompleted: Double? {
         guard let totalBytes, totalBytes > 0 else { return nil }
@@ -179,6 +181,13 @@ final class SFTPProcessControl: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         if wantsCancel { throw CancellationError() }
+    }
+
+    func waitUntilRunning() throws {
+        try lock.withLock {
+            while wantsPause && !wantsCancel { lock.wait() }
+            if wantsCancel { throw CancellationError() }
+        }
     }
 
     // One boundary for Cancel vs publication. Never hold the lock during file or network I/O.
@@ -291,6 +300,7 @@ struct SFTPTransferRequest: @unchecked Sendable {
     let item: SFTPTransferItem
     var remoteTarget: RemoteTarget? = nil
     var sourceSessionID: UUID? = nil
+    var editorFailure: (@MainActor @Sendable (String) -> Void)? = nil
     // A retry identifies an attempt. It never authorizes appending to a partial file.
     let operation: @Sendable (_ retry: Bool, _ control: SFTPProcessControl) throws -> Void
     let progressProbe: @Sendable () -> Int64?
@@ -404,6 +414,7 @@ final class SFTPTransferQueue: ObservableObject {
             )
             superseded.insert(blocked.id)
             items.append(blocked)
+            if let message = blocked.errorMessage { request.editorFailure?(message) }
             return
         }
         requests[request.item.id] = request
@@ -426,8 +437,19 @@ final class SFTPTransferQueue: ObservableObject {
     func cancel(_ id: UUID) {
         guard let index = index(of: id), !items[index].phase.isTerminal else { return }
         guard controls[id]?.cancel() != false else { return }
+        let partial = items[index].isFolderUpload && items[index].phase.isInFlight
         items[index].phase = .cancelled
-        items[index].errorMessage = nil
+        items[index].errorMessage = partial ? UpdateLocalization.text(
+            ru: "Часть файлов могла сохраниться. Проверьте папку на сервере перед повтором.",
+            en: "Some files may have been saved. Check the remote folder before retrying."
+        ) : nil
+        if let failed = requests[id]?.editorFailure {
+            requests.removeValue(forKey: id)
+            failed(UpdateLocalization.text(
+                ru: "Сохранение отменено. Черновик остался в редакторе.",
+                en: "Save cancelled. Your draft is still in the editor."
+            ))
+        }
     }
 
     private func destinationReused(at index: Int) -> Bool {
@@ -446,6 +468,7 @@ final class SFTPTransferQueue: ObservableObject {
 
     func retry(_ id: UUID) {
         guard let index = index(of: id),
+              !items[index].isEditorSave,
               items[index].phase == .failed || items[index].phase == .cancelled
         else { return }
         guard !destinationReused(at: index) else {
@@ -547,6 +570,7 @@ final class SFTPTransferQueue: ObservableObject {
                 items[current].phase = .completed
                 items[current].errorMessage = nil
                 guard requests[next] != nil else { continue }
+                if request.item.isEditorSave { requests.removeValue(forKey: next) }
                 if let target = request.remoteTarget {
                     for queue in Self.queues.allObjects where queue === self || queue.remoteProfileID == target.profileID {
                         queue.completedRemoteWrites.send((next, target))
@@ -559,6 +583,10 @@ final class SFTPTransferQueue: ObservableObject {
             case .failure(let error):
                 items[current].phase = .failed
                 items[current].errorMessage = error.localizedDescription
+                if let failed = requests[next]?.editorFailure {
+                    requests.removeValue(forKey: next)
+                    failed(error.localizedDescription)
+                }
             }
         }
     }

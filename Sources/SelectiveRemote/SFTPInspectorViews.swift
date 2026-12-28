@@ -357,7 +357,8 @@ struct SFTPPropertiesView: View {
 
 struct SFTPRemoteEditorView: View {
     @Environment(\.dismiss) private var dismiss
-    @ObservedObject private var language = AppLanguageStore.shared
+    @ObservedObject private var language: AppLanguageStore
+    @ObservedObject var model: SFTPBrowserModel
     let document: SFTPRemoteTextDocument
     let onSave: (String) -> Void
 
@@ -365,8 +366,12 @@ struct SFTPRemoteEditorView: View {
 
     init(
         document: SFTPRemoteTextDocument,
+        model: SFTPBrowserModel,
+        language: AppLanguageStore = .shared,
         onSave: @escaping (String) -> Void
     ) {
+        self.language = language
+        self.model = model
         self.document = document
         self.onSave = onSave
         _text = State(initialValue: document.text)
@@ -391,25 +396,43 @@ struct SFTPRemoteEditorView: View {
                     english: language.selection.usesEnglish, text.count))
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
-                Button("Отмена", role: .cancel) {
-                    dismiss()
+                if model.editorSaveID != nil {
+                    ProgressView().controlSize(.small)
+                        .accessibilityLabel(UpdateLocalization.text(ru: "Сохранение", en: "Saving"))
+                    Button(language.selection.usesEnglish ? "Cancel save" : "Отменить сохранение", role: .cancel) {
+                        model.cancelEditorSave()
+                    }
+                } else {
+                    Button(language.selection.usesEnglish ? "Cancel" : "Отмена", role: .cancel) { dismiss() }
                 }
-                Button("Сохранить на сервер") {
+                Button(language.selection.usesEnglish ? "Save to server" : "Сохранить на сервер") {
                     onSave(text)
                 }
                 .buttonStyle(.borderedProminent)
                 .keyboardShortcut("s", modifiers: .command)
+                .disabled(model.editorSaveID != nil)
             }
             .padding(16)
 
             Divider()
 
+            if let message = model.editorMessage {
+                Label(message, systemImage: "exclamationmark.triangle")
+                    .lineLimit(4)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(12)
+                    .background(Color.orange.opacity(0.12))
+            }
+
             TextEditor(text: $text)
+                .disabled(model.editorSaveID != nil)
                 .font(.system(.body, design: .monospaced))
                 .scrollContentBackground(.hidden)
                 .padding(8)
                 .background(Color(nsColor: .textBackgroundColor))
         }
         .frame(minWidth: 880, minHeight: 620)
+        .interactiveDismissDisabled(model.editorSaveID != nil)
     }
 }

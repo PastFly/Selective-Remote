@@ -157,11 +157,13 @@ enum SFTPLocalFileError: LocalizedError, Sendable {
 }
 
 struct SFTPRemoteTextDocument: Identifiable, Equatable, Sendable {
+    let id = UUID()
+    let sessionID: UUID
+    let profileID: UUID
     let remotePath: String
-    let name: String
-    var text: String
-
-    var id: String { remotePath }
+    let original: SFTPRemoteEntry
+    let text: String
+    var name: String { original.name }
 }
 
 final class SFTPFileRepresentationCompletion: @unchecked Sendable {
@@ -700,6 +702,8 @@ final class SFTPBrowserModel: ObservableObject {
     private(set) var failedForHostKeyMismatch = false
     @Published var selectedEntryIDs: Set<String> = []
     @Published var editorDocument: SFTPRemoteTextDocument?
+    @Published private(set) var editorSaveID: UUID?
+    @Published private(set) var editorMessage: String?
     @Published var sortField: SFTPFileSortField = .name {
         didSet { applySort() }
     }
@@ -765,6 +769,8 @@ final class SFTPBrowserModel: ObservableObject {
         failedForHostKeyMismatch = false
         selectedEntryIDs.removeAll()
         editorDocument = nil
+        editorSaveID = nil
+        editorMessage = nil
         filterText = ""
         backStack = []
         forwardStack = []
@@ -1105,7 +1111,8 @@ final class SFTPBrowserModel: ObservableObject {
                 phase: .queued,
                 transferredBytes: 0,
                 bytesPerSecond: 0,
-                errorMessage: nil
+                errorMessage: nil,
+                isFolderUpload: request.isDirectory
             )
             transfers.enqueue(SFTPTransferRequest(
                 item: item,
@@ -1257,7 +1264,8 @@ final class SFTPBrowserModel: ObservableObject {
             phase: .queued,
             transferredBytes: 0,
             bytesPerSecond: 0,
-            errorMessage: nil
+            errorMessage: nil,
+            isFolderUpload: isDirectory
         )
 
         transfers.enqueue(
@@ -1500,7 +1508,8 @@ final class SFTPBrowserModel: ObservableObject {
         _ entry: SFTPRemoteEntry,
         settings: SSHConnectionSettings
     ) {
-        guard !entry.isDirectory else { return }
+        guard editorSaveID == nil, !entry.isDirectory,
+              (try? SFTPService.validatedName(entry.name)) == entry.name else { return }
         if let size = entry.size, size > 5 * 1_024 * 1_024 {
             errorMessage = SFTPLocalFileError.textFileTooLarge.localizedDescription
             return
@@ -1512,6 +1521,7 @@ final class SFTPBrowserModel: ObservableObject {
         errorMessage = nil
         statusMessage = UpdateLocalization.text(ru: "Открываем «\(entry.name)»…", en: "Opening “\(entry.name)”…")
 
+        let sessionID = transfers.sessionID
         Task {
             do {
                 let document = try await Task.detached(priority: .userInitiated) {
@@ -1520,12 +1530,13 @@ final class SFTPBrowserModel: ObservableObject {
                             "SelectiveRemote-SFTP-Edit-\(UUID().uuidString)",
                             isDirectory: true
                         )
-                    let destination = directory.appendingPathComponent(entry.name)
-                    defer { try? FileManager.default.removeItem(at: directory) }
+                    let destination = directory.appendingPathComponent("original")
                     try FileManager.default.createDirectory(
                         at: directory,
-                        withIntermediateDirectories: false
+                        withIntermediateDirectories: false,
+                        attributes: [.posixPermissions: 0o700]
                     )
+                    defer { try? FileManager.default.removeItem(at: directory) }
                     try SFTPService.download(
                         settings: settings,
                         remotePath: remotePath,
@@ -1541,14 +1552,17 @@ final class SFTPBrowserModel: ObservableObject {
                         throw SFTPLocalFileError.unsupportedTextEncoding
                     }
                     return SFTPRemoteTextDocument(
+                        sessionID: sessionID,
+                        profileID: settings.profileID,
                         remotePath: remotePath,
-                        name: entry.name,
+                        original: entry,
                         text: text
                     )
                 }.value
-                guard operationID == token else { return }
+                guard operationID == token, sessionID == transfers.sessionID else { return }
                 isBusy = false
                 statusMessage = UpdateLocalization.text(ru: "«\(entry.name)» открыт в редакторе", en: "“\(entry.name)” opened in editor")
+                editorMessage = nil
                 editorDocument = document
             } catch {
                 guard operationID == token else { return }
@@ -1562,37 +1576,60 @@ final class SFTPBrowserModel: ObservableObject {
     func save(
         _ document: SFTPRemoteTextDocument,
         text: String,
-        settings: SSHConnectionSettings
+        settings: SSHConnectionSettings,
+        write: @escaping @Sendable (SSHConnectionSettings, SFTPRemoteTextDocument, String, SFTPProcessControl) throws -> Void
+            = SFTPService.uploadFileContents
     ) {
-        runTransfer(status: UpdateLocalization.text(ru: "Сохраняем «\(document.name)»…", en: "Saving “\(document.name)”…")) {
-            let directory = FileManager.default.temporaryDirectory
-                .appendingPathComponent(
-                    "SelectiveRemote-SFTP-Save-\(UUID().uuidString)",
-                    isDirectory: true
-                )
-            let source = directory.appendingPathComponent(document.name)
-            defer { try? FileManager.default.removeItem(at: directory) }
-            try FileManager.default.createDirectory(
-                at: directory,
-                withIntermediateDirectories: false
+        guard editorSaveID == nil, editorDocument?.id == document.id else { return }
+        guard transfers.sessionID == document.sessionID, settings.profileID == document.profileID,
+              transfers.remoteProfileID == document.profileID else {
+            editorMessage = UpdateLocalization.text(
+                ru: "Подключение изменилось. Скопируйте черновик и откройте файл заново.",
+                en: "The connection changed. Copy your draft and reopen the file."
             )
-            try Data(text.utf8).write(to: source, options: .atomic)
-            // Do not use `put -p` here: preserving the temporary local file's
-            // attributes would silently replace the remote POSIX mode.
-            try SFTPService.uploadFileContents(
-                settings: settings,
-                localURL: source,
-                remotePath: document.remotePath
-            )
-        } completion: {
-            self.editorDocument = nil
-            self.statusMessage = UpdateLocalization.text(ru: "«\(document.name)» сохранён", en: "“\(document.name)” saved")
-            self.load(
-                settings: settings,
-                directory: self.currentPath,
-                recordHistory: false
-            )
+            return
         }
+        let id = UUID()
+        let directory = SFTPService.parentRemotePath(document.remotePath)
+        let item = SFTPTransferItem(
+            id: id, direction: .upload, name: document.name,
+            source: UpdateLocalization.text(ru: "Редактор", en: "Editor"), destination: document.remotePath,
+            totalBytes: Int64(text.utf8.count), createdAt: Date(), phase: .queued,
+            transferredBytes: 0, bytesPerSecond: 0, isEditorSave: true
+        )
+        editorSaveID = id
+        editorMessage = nil
+        transfers.enqueue(SFTPTransferRequest(
+            item: item, remoteTarget: (settings.profileID, directory, document.name),
+            editorFailure: { [weak self] message in
+                guard let self, editorSaveID == id else { return }
+                editorSaveID = nil
+                editorMessage = message
+            },
+            operation: { _, control in try write(settings, document, text, control) },
+            progressProbe: { nil },
+            completion: { [weak self] in
+                guard let self, editorSaveID == id, editorDocument?.id == document.id else { return }
+                editorSaveID = nil
+                editorDocument = nil
+                statusMessage = UpdateLocalization.text(ru: "«\(document.name)» сохранён", en: "“\(document.name)” saved")
+                if currentPath == directory { load(settings: settings, directory: directory, recordHistory: false) }
+            }
+        ))
+    }
+
+    func cancelEditorSave() {
+        if let editorSaveID { transfers.cancel(editorSaveID) }
+    }
+
+    func retireEditorConnection() {
+        guard editorDocument != nil else { return }
+        // A server may already be processing the final rename. Do not reload the old profile.
+        editorSaveID = nil
+        editorMessage = UpdateLocalization.text(
+            ru: "Подключение изменилось. Скопируйте черновик и проверьте файл на исходном сервере.",
+            en: "The connection changed. Copy your draft and check the file on the original server."
+        )
     }
 
     func openDownloaded(
@@ -1936,7 +1973,10 @@ final class SFTPBrowserSession: ObservableObject {
     let local = SFTPLocalBrowserModel()
     @Published var settings: SSHConnectionSettings? {
         didSet {
-            if oldValue != nil, oldValue != settings { transfers.endSession() }
+            if oldValue != nil, oldValue != settings {
+                transfers.endSession()
+                remote.retireEditorConnection()
+            }
             transfers.remoteProfileID = settings?.profileID
         }
     }
