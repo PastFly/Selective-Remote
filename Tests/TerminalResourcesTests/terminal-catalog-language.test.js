@@ -52,6 +52,14 @@ function host() {
     const list = document.getElementById("terminal-suggestions");
     return {
         window, list, input, type: onInput,
+        snippetAction(action) {
+            const select = document.getElementById("snippets-list").querySelectorAll(".snippet-select")[0];
+            select.listeners.contextmenu({ preventDefault() {}, clientX: 10, clientY: 10 });
+            document.getElementById("snippet-context-menu").listeners.click({
+                target: { closest: () => ({ dataset: { action } }) }
+            });
+            return document.getElementById("snippet-feedback").textContent;
+        },
         key(key) { return onKey({ key, type: "keydown" }); },
         descriptions() { return list.children.map(row => row.children[1].children[1].textContent); }
     };
@@ -101,4 +109,37 @@ test("changing the catalog language leaves personal snippet titles, groups and c
     assert.ok(terminal.descriptions().includes("Services · Show the service status"));
     assert.equal(terminal.key("Tab"), false);
     assert.deepEqual(terminal.input, ["status", "\x15echo status "]);
+});
+
+test("completion never submits a script or a newline introduced by template expansion", () => {
+    for (const [language, command, warning] of [
+        ["ru", "fixtureStatus\nstatus", /строк/],
+        ["en", "fixtureStatus ${VALUE}", /line/i]
+    ]) {
+        const terminal = host();
+        terminal.window.selectiveTerminalSetLanguage(language);
+        terminal.window.selectiveTerminalSetHistory({
+            templates: [{ id: "fixture", category: "Test", title: "Status", command }],
+            variables: { VALUE: "first\rsecond" }
+        });
+        terminal.type("fixtureSt");
+        terminal.key("ArrowDown");
+        assert.equal(terminal.key("Tab"), false);
+        assert.deepEqual(terminal.input, ["fixtureSt"]);
+        assert.match(terminal.descriptions()[0], warning);
+    }
+});
+
+test("the snippet menu blocks multiline insertion but preserves an explicit Run Here", () => {
+    const terminal = host();
+    terminal.window.selectiveTerminalSetLanguage("en");
+    terminal.window.selectiveTerminalSetHistory({
+        snippetGroups: [{ id: "test", name: "Test" }],
+        templates: [{ id: "fixture", groupID: "test", title: "Status", command: "status\nstatus" }]
+    });
+    terminal.window.selectiveTerminalSetPanelMode("snippets");
+    assert.match(terminal.snippetAction("insert"), /multiple lines/);
+    assert.deepEqual(terminal.input, []);
+    terminal.snippetAction("runHere");
+    assert.deepEqual(terminal.input, ["\x15status\nstatus", "\r"]);
 });

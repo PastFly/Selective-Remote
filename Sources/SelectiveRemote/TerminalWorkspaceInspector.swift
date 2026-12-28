@@ -56,6 +56,7 @@ enum TerminalWorkspaceInspectorCopy {
 private enum TerminalWorkspaceInspectorFeedback {
     case connectFirst
     case inserted
+    case multiline
     case sent(String)
     case copied
     case snippet(TerminalSnippetRunResult)
@@ -66,6 +67,11 @@ private enum TerminalWorkspaceInspectorFeedback {
             UpdateLocalization.text(ru: "Сначала подключите активную SSH-панель", en: "Connect the active SSH pane first")
         case .inserted:
             UpdateLocalization.text(ru: "Команда вставлена — её можно изменить перед запуском", en: "Command inserted — edit it before running")
+        case .multiline:
+            UpdateLocalization.text(
+                ru: "В команде несколько строк. Терминал может выполнить их при вставке. Скопируйте текст или выберите «Выполнить здесь».",
+                en: "Pasting multiple lines can run commands. Copy the text or choose Run Here."
+            )
         case let .sent(title):
             TerminalWorkspaceInspectorCopy.commandSent(to: title)
         case .copied:
@@ -89,6 +95,7 @@ struct TerminalWorkspaceInspector: View {
 
     let mode: TerminalWorkspaceInspectorMode
     let profileID: UUID
+    let paneID: UUID
     let terminalTitle: String
     let sessionIsRunning: Bool
     let remoteContext: TerminalRemoteContextSnapshot
@@ -163,6 +170,7 @@ struct TerminalWorkspaceInspector: View {
             }
             Divider()
             content
+                .id(paneID)
             footer
         }
         .frame(minWidth: 330, idealWidth: 390, maxWidth: 440)
@@ -298,10 +306,29 @@ struct TerminalWorkspaceInspector: View {
         }
     }
 
+    // A Button plus a simultaneous double tap also inserted the command after running it.
+    // Wait for the click count before sending anything to the active shell.
+    private func commandAction<Label: View>(_ command: String, @ViewBuilder label: () -> Label) -> some View {
+        label()
+            .gesture(TapGesture(count: 2).exclusively(before: TapGesture()).onEnded { action in
+                switch action {
+                case .first: runCommand(command)
+                case .second: insertCommand(command)
+                }
+            })
+            .focusable(interactions: .activate)
+            .onKeyPress(keys: [.space, .return], phases: .down) { _ in
+                insertCommand(command)
+                return .handled
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { insertCommand(command) }
+            .accessibilityAction(named: Text("Выполнить здесь")) { runCommand(command) }
+    }
+
     private func historyRow(_ entry: TerminalHistoryEntry) -> some View {
-        Button {
-            insertCommand(entry.command)
-        } label: {
+        commandAction(entry.command) {
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 5) {
                     Text(entry.command)
@@ -328,8 +355,6 @@ struct TerminalWorkspaceInspector: View {
             .background(rowBackground, in: RoundedRectangle(cornerRadius: 10))
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .simultaneousGesture(TapGesture(count: 2).onEnded { runCommand(entry.command) })
         .contextMenu {
             Button("Выполнить здесь", systemImage: "play.fill") { runCommand(entry.command) }
                 .disabled(!sessionIsRunning)
@@ -440,14 +465,12 @@ struct TerminalWorkspaceInspector: View {
     }
 
     private func commandRow(command: String, description: String, category: String) -> some View {
-        Button { insertCommand(command) } label: {
+        commandAction(command) {
             Self.commandLabel(command: command, description: description, category: category)
                 .padding(10)
                 .background(rowBackground, in: RoundedRectangle(cornerRadius: 10))
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .simultaneousGesture(TapGesture(count: 2).onEnded { runCommand(command) })
         .contextMenu {
             Button("Выполнить здесь", systemImage: "play.fill") { runCommand(command) }
                 .disabled(!sessionIsRunning)
@@ -505,9 +528,7 @@ struct TerminalWorkspaceInspector: View {
     }
 
     private func snippetRow(_ snippet: TerminalCommandTemplate) -> some View {
-        Button {
-            insertCommand(snippet.command)
-        } label: {
+        commandAction(snippet.command) {
             VStack(alignment: .leading, spacing: 5) {
                 HStack {
                     Text(snippet.title).font(.callout.weight(.semibold)).lineLimit(1)
@@ -534,8 +555,6 @@ struct TerminalWorkspaceInspector: View {
             )
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .simultaneousGesture(TapGesture(count: 2).onEnded { runCommand(snippet.command) })
         .contextMenu {
             Button("Выполнить здесь", systemImage: "play.fill") { runCommand(snippet.command) }
                 .disabled(!sessionIsRunning)
@@ -618,6 +637,10 @@ struct TerminalWorkspaceInspector: View {
     private func insertCommand(_ command: String) {
         guard sessionIsRunning else {
             feedback = .connectFirst
+            return
+        }
+        guard command.rangeOfCharacter(from: .newlines) == nil else {
+            feedback = .multiline
             return
         }
         insert(command)

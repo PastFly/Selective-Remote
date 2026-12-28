@@ -1749,6 +1749,7 @@ struct SSHTerminalView: View {
                     store: snippetStore,
                     mode: workspaceInspectorMode,
                     profileID: historyContextID(for: tab),
+                    paneID: tab.id,
                     terminalTitle: tab.title,
                     sessionIsRunning: tab.session.isRunning,
                     remoteContext: workspace.remoteContext(for: tab.id) ?? .empty,
@@ -1764,9 +1765,11 @@ struct SSHTerminalView: View {
                         showsSnippets = false
                     },
                     insert: { command in
+                        guard workspace.selectedTabID == tab.id else { return }
                         replaceCurrentLine(command, run: false)
                     },
                     runHere: { command in
+                        guard workspace.selectedTabID == tab.id else { return }
                         replaceCurrentLine(command, run: true)
                     },
                     runOnTargets: executeSnippet,
