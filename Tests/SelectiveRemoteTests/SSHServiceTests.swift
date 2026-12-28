@@ -581,6 +581,16 @@ func buildsLocalForwarding() throws {
     )
 }
 
+@Test("Reverse forwarding keeps the remote listener and local destination in order")
+func buildsReverseForwarding() throws {
+    var rule = PortForwardRule(kind: .remote)
+    rule.bindAddress = "127.0.0.1"
+    rule.sourcePort = 12_345
+    rule.destinationHost = "127.0.0.1"
+    rule.destinationPort = 23_456
+    #expect(try SSHService.forwardingArguments(rule) == ["-R", "127.0.0.1:12345:127.0.0.1:23456"])
+}
+
 @Test("SOCKS forwarding не требует конечного host")
 func buildsDynamicForwarding() throws {
     var rule = PortForwardRule(kind: .dynamic)
