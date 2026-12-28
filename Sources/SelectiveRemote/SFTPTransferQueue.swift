@@ -228,23 +228,6 @@ final class SFTPProcessControl: @unchecked Sendable {
     }
 }
 
-private final class SFTPTransferOperationState: @unchecked Sendable {
-    private let lock = NSLock()
-    private var finished = false
-
-    func markFinished() {
-        lock.lock()
-        finished = true
-        lock.unlock()
-    }
-
-    var isFinished: Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return finished
-    }
-}
-
 // Use the destination volume's rules, even when a queued file does not exist yet.
 struct SFTPLocalReservations {
     private let caseSensitive: Bool
@@ -289,6 +272,8 @@ final class SFTPTransferQueue: ObservableObject {
     private var requests: [UUID: SFTPTransferRequest] = [:]
     private var controls: [UUID: SFTPProcessControl] = [:]
     private var worker: Task<Void, Never>?
+    // Only one read-only size lookup per queue, even if the previous one is slow.
+    private var probeInFlight = false
     private var startedRequests: Set<UUID> = []
     // A panel owns a queue, but the same destination can be visible in another tab.
     private static let queues = NSHashTable<SFTPTransferQueue>.weakObjects()
@@ -482,33 +467,11 @@ final class SFTPTransferQueue: ObservableObject {
             items[itemIndex].errorMessage = nil
             let started = Date()
 
-            let operationState = SFTPTransferOperationState()
-            let operation = Task.detached(priority: .userInitiated) {
-                defer { operationState.markFinished() }
+            let polling = pollProgress(for: next, control: control, started: started, probe: request.progressProbe)
+            let result = await Task.detached(priority: .userInitiated) {
                 try request.operation(isResume, control)
-            }
-            while !operationState.isFinished {
-                let elapsed = Date().timeIntervalSince(started)
-                let phase = index(of: next).map { items[$0].phase } ?? .cancelled
-
-                if SFTPTransferPollPolicy.shouldProbe(phase: phase) {
-                    // Progress probes may perform filesystem or SFTP I/O. Never run
-                    // them on MainActor: a slow stat/list request used to freeze row
-                    // selection and make the progress UI appear stuck.
-                    let measured = await Task.detached(priority: .utility) {
-                        request.progressProbe()
-                    }.value
-                    updateProgress(next, request: request, started: started, measured: measured)
-                }
-
-                let delay = SFTPTransferPollPolicy.delayMilliseconds(
-                    elapsed: elapsed,
-                    phase: phase
-                )
-                try? await Task.sleep(for: .milliseconds(delay))
-            }
-
-            let result = await operation.result
+            }.result
+            polling.cancel()
             executing = nil
             controls.removeValue(forKey: next)
             // Cancel → Retry can requeue the same ID while the old process is exiting.
@@ -516,7 +479,7 @@ final class SFTPTransferQueue: ObservableObject {
             guard let current = index(of: next), items[current].phase.isInFlight else { continue }
             switch result {
             case .success:
-                updateProgress(next, request: request, started: started, measured: nil, completed: true)
+                updateProgress(next, started: started, measured: nil, completed: true)
                 items[current].phase = .completed
                 items[current].errorMessage = nil
                 if let target = request.remoteTarget {
@@ -535,9 +498,40 @@ final class SFTPTransferQueue: ObservableObject {
         }
     }
 
+    private func pollProgress(
+        for id: UUID,
+        control: SFTPProcessControl,
+        started: Date,
+        probe: @escaping @Sendable () -> Int64?
+    ) -> Task<Void, Never> {
+        Task { [weak self] in
+            while !Task.isCancelled, let index = self?.index(of: id) {
+                guard let phase = self?.items[index].phase, phase.isInFlight else { return }
+                // A short transfer needs no extra SSH request.
+                let delay = SFTPTransferPollPolicy.delayMilliseconds(
+                    elapsed: Date().timeIntervalSince(started), phase: phase
+                )
+                do { try await Task.sleep(for: .milliseconds(delay)) }
+                catch { return }
+
+                guard !Task.isCancelled, self?.controls[id] === control else { return }
+                guard let current = self?.index(of: id),
+                      let phase = self?.items[current].phase,
+                      SFTPTransferPollPolicy.shouldProbe(phase: phase),
+                      self?.probeInFlight == false else { continue }
+
+                self?.probeInFlight = true
+                let measured = await Task.detached(priority: .utility, operation: probe).value
+                self?.probeInFlight = false
+                // An immediate retry reuses the row's UUID, but never the process control.
+                guard !Task.isCancelled, self?.controls[id] === control else { return }
+                self?.updateProgress(id, started: started, measured: measured)
+            }
+        }
+    }
+
     private func updateProgress(
         _ id: UUID,
-        request: SFTPTransferRequest,
         started: Date,
         measured: Int64?,
         completed: Bool = false

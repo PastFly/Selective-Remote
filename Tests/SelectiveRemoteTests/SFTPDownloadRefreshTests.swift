@@ -1,6 +1,7 @@
 import Dispatch
 import Foundation
 import Testing
+import os
 @testable import SelectiveRemote
 
 private func temporarySFTPFolder() throws -> URL {
@@ -36,6 +37,84 @@ private func queuedDownload(
         progressProbe: { nil },
         completion: {}
     )
+}
+
+@Test("A stalled size lookup cannot hold up a finished transfer or the queue", arguments: [false, true])
+@MainActor
+func sftpProgressProbeDoesNotBlockCompletion(fail: Bool) async throws {
+    let queue = SFTPTransferQueue()
+    let probing = DispatchSemaphore(value: 0)
+    let release = DispatchSemaphore(value: 0)
+    defer { release.signal() }
+    var completed = 0
+    let request = SFTPTransferRequest(
+        item: SFTPTransferItem(
+            id: UUID(), direction: .upload, name: "first", source: "first",
+            destination: "/first", totalBytes: 42, createdAt: Date(),
+            phase: .queued, transferredBytes: 0, bytesPerSecond: 0
+        ),
+        operation: { _, _ in
+            guard probing.wait(timeout: .now() + 4) == .success else { throw CancellationError() }
+            if fail { throw CocoaError(.fileWriteUnknown) }
+        },
+        progressProbe: {
+            probing.signal()
+            _ = release.wait(timeout: .now() + 10)
+            return 1
+        },
+        completion: { completed += 1 }
+    )
+    queue.enqueue(request)
+    let second = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    queue.enqueue(queuedDownload(second) { _ in false })
+    try await waitForSFTPRefresh { queue.activeCount == 0 }
+    #expect(queue.items.map(\.phase) == [fail ? .failed : .completed, .completed])
+    #expect(completed == (fail ? 0 : 1))
+    #expect(queue.items.first?.transferredBytes == (fail ? 0 : 42))
+}
+
+@Test("Progress from a cancelled attempt cannot change a retry with the same ID")
+@MainActor
+func sftpProgressProbeIgnoresOldAttempt() async throws {
+    let queue = SFTPTransferQueue()
+    let attempts = OSAllocatedUnfairLock(initialState: 0)
+    let probes = OSAllocatedUnfairLock(initialState: 0)
+    let releaseProbe = DispatchSemaphore(value: 0)
+    let releaseTransfer = DispatchSemaphore(value: 0)
+    defer {
+        releaseProbe.signal()
+        releaseTransfer.signal()
+    }
+    let id = UUID()
+    queue.enqueue(SFTPTransferRequest(
+        item: SFTPTransferItem(
+            id: id, direction: .upload, name: "retry", source: "retry", destination: "/retry",
+            totalBytes: 100, createdAt: Date(), phase: .queued, transferredBytes: 0, bytesPerSecond: 0
+        ),
+        operation: { _, _ in
+            attempts.withLock { $0 += 1 }
+            guard releaseTransfer.wait(timeout: .now() + 10) == .success else { throw CancellationError() }
+        },
+        progressProbe: {
+            let first = probes.withLock { $0 += 1; return $0 == 1 }
+            if first {
+                _ = releaseProbe.wait(timeout: .now() + 10)
+                return 90
+            }
+            return 7
+        },
+        completion: {}
+    ))
+    try await waitForSFTPRefresh { probes.withLock { $0 } == 1 }
+    queue.cancel(id)
+    queue.retry(id)
+    releaseTransfer.signal()
+    try await waitForSFTPRefresh { attempts.withLock { $0 } == 2 }
+    releaseProbe.signal()
+    try await waitForSFTPRefresh { queue.items.first?.transferredBytes == 7 }
+    releaseTransfer.signal()
+    try await waitForSFTPRefresh { queue.completedCount == 1 }
+    #expect(queue.items.first?.transferredBytes == 100)
 }
 
 @Test("A completed download immediately appears in the opposite local pane")
