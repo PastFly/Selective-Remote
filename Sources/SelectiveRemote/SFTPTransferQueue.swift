@@ -74,6 +74,15 @@ enum SFTPTransferPollPolicy {
     }
 }
 
+extension AppLanguage {
+    func sftpByteCount(_ count: Int64) -> String {
+        count.formatted(
+            .byteCount(style: .file, allowedUnits: count < 1_000 ? .bytes : .all, spellsOutZero: false)
+                .locale(locale)
+        )
+    }
+}
+
 enum SFTPConflictPolicy: String, CaseIterable, Identifiable, Sendable {
     case rename
     case replace
@@ -81,11 +90,11 @@ enum SFTPConflictPolicy: String, CaseIterable, Identifiable, Sendable {
 
     var id: String { rawValue }
 
-    var title: String {
+    func title(language: AppLanguage) -> String {
         switch self {
-        case .rename: UpdateLocalization.text(ru: "Сохранить оба", en: "Keep both")
-        case .replace: UpdateLocalization.text(ru: "Заменять", en: "Replace")
-        case .skip: UpdateLocalization.text(ru: "Пропускать", en: "Skip")
+        case .rename: language.usesEnglish ? "Keep both" : "Сохранить оба"
+        case .replace: language.usesEnglish ? "Replace" : "Заменять"
+        case .skip: language.usesEnglish ? "Skip" : "Пропускать"
         }
     }
 }
@@ -110,25 +119,22 @@ struct SFTPTransferItem: Identifiable, Sendable {
         return min(1, max(0, Double(transferredBytes) / Double(totalBytes)))
     }
 
-    var progressText: String {
+    func progressText(language: AppLanguage) -> String {
         if let totalBytes {
-            let done = ByteCountFormatter.string(fromByteCount: transferredBytes, countStyle: .file)
-            let total = ByteCountFormatter.string(fromByteCount: totalBytes, countStyle: .file)
-            return UpdateLocalization.text(ru: "\(done) из \(total)", en: "\(done) of \(total)")
+            let done = language.sftpByteCount(transferredBytes)
+            let total = language.sftpByteCount(totalBytes)
+            return language.usesEnglish ? "\(done) of \(total)" : "\(done) из \(total)"
         }
         if transferredBytes > 0 {
-            let done = ByteCountFormatter.string(fromByteCount: transferredBytes, countStyle: .file)
-            return UpdateLocalization.text(ru: "\(done) передано", en: "\(done) transferred")
+            let done = language.sftpByteCount(transferredBytes)
+            return language.usesEnglish ? "\(done) transferred" : "\(done) передано"
         }
         return phase.title
     }
 
-    var speedText: String? {
+    func speedText(language: AppLanguage) -> String? {
         guard bytesPerSecond > 0 else { return nil }
-        return ByteCountFormatter.string(
-            fromByteCount: Int64(bytesPerSecond.rounded()),
-            countStyle: .file
-        ) + UpdateLocalization.text(ru: "/с", en: "/s")
+        return language.sftpByteCount(Int64(bytesPerSecond.rounded())) + (language.usesEnglish ? "/s" : "/с")
     }
 
     var etaText: String? {

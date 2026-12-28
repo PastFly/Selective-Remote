@@ -333,7 +333,26 @@ enum SFTPWorkspaceCompactPane: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
+struct SFTPConflictPolicyPicker: View {
+    @ObservedObject var language: AppLanguageStore
+    @Binding var selection: SFTPConflictPolicy
+
+    var body: some View {
+        let current = language.selection
+        Picker("При совпадении имён", selection: $selection) {
+            ForEach(SFTPConflictPolicy.allCases) { policy in
+                Text(policy.title(language: current)).tag(policy)
+            }
+        }
+        // Rebuild the native menu on a language change, keeping the queue's selection.
+        .id(current)
+        .labelsHidden()
+        .frame(maxWidth: 180)
+    }
+}
+
 struct SFTPWorkspaceView: View {
+    @ObservedObject private var language = AppLanguageStore.shared
     @EnvironmentObject private var appModel: AppModel
     @ObservedObject var workspace: SFTPWorkspaceModel
 
@@ -629,16 +648,10 @@ struct SFTPWorkspaceView: View {
                                     Label(pane.displayTitle, systemImage: pane.systemImage)
                                         .font(.caption.weight(.semibold))
                                     Spacer()
-                                    Picker("При совпадении имён", selection: Binding(
+                                    SFTPConflictPolicyPicker(language: language, selection: Binding(
                                         get: { queue.conflictPolicy },
                                         set: { queue.conflictPolicy = $0 }
-                                    )) {
-                                        ForEach(SFTPConflictPolicy.allCases) { policy in
-                                            Text(policy.title).tag(policy)
-                                        }
-                                    }
-                                    .labelsHidden()
-                                    .frame(maxWidth: 180)
+                                    ))
 
                                     if queue.items.contains(where: { $0.phase == .paused }) {
                                         Button("Продолжить все", systemImage: "play.fill") {
@@ -727,11 +740,11 @@ struct SFTPWorkspaceView: View {
                 }
 
                 HStack(spacing: 5) {
-                    Text(item.progressText)
+                    Text(item.progressText(language: language.selection))
                     if let fraction = item.fractionCompleted {
                         Text("· \(Int((fraction * 100).rounded()))%")
                     }
-                    if let speed = item.speedText {
+                    if let speed = item.speedText(language: language.selection) {
                         Text("· \(speed)")
                     }
                     if let eta = item.etaText {
@@ -1078,6 +1091,7 @@ private struct SFTPWorkspacePaneView: View {
 }
 
 private struct SFTPWorkspaceLocalPaneView: View {
+    @ObservedObject private var language = AppLanguageStore.shared
     @ObservedObject var model: SFTPLocalBrowserModel
     let remoteSource: SFTPBrowserSession?
     let remoteSourcePaneID: UUID?
@@ -1149,7 +1163,7 @@ private struct SFTPWorkspaceLocalPaneView: View {
                         ownerText: entry.ownerText,
                         permissions: entry.permissions,
                         modifiedText: entry.modifiedText,
-                        sizeText: entry.sizeText
+                        sizeText: entry.sizeText(language: language.selection)
                     )
                     .tag(entry.id)
                     .contentShape(Rectangle())
@@ -1557,6 +1571,7 @@ private struct SFTPWorkspaceLocalPaneView: View {
 }
 
 private struct SFTPWorkspaceRemotePaneView: View {
+    @ObservedObject private var language = AppLanguageStore.shared
     @ObservedObject var session: SFTPBrowserSession
     let paneID: UUID
     let remoteSource: SFTPBrowserSession?
@@ -1642,7 +1657,7 @@ private struct SFTPWorkspaceRemotePaneView: View {
                             ownerText: entry.ownerText,
                             permissions: entry.permissions,
                             modifiedText: entry.modifiedText,
-                            sizeText: entry.sizeText
+                            sizeText: entry.sizeText(language: language.selection)
                         )
                         .tag(entry.id)
                         .contentShape(Rectangle())

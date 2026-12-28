@@ -111,9 +111,9 @@ struct SFTPLocalEntry: Identifiable, Equatable, Sendable {
     var id: String { url.path }
     var name: String { url.lastPathComponent }
 
-    var sizeText: String {
+    func sizeText(language: AppLanguage) -> String {
         guard !isDirectory, let size else { return "—" }
-        return ByteCountFormatter.string(fromByteCount: size, countStyle: .file)
+        return language.sftpByteCount(size)
     }
 
     var ownerText: String {

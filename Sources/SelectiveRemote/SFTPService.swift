@@ -74,9 +74,9 @@ struct SFTPRemoteEntry: Identifiable, Equatable, Sendable {
 
     var id: String { name }
 
-    var sizeText: String {
+    func sizeText(language: AppLanguage) -> String {
         guard let size else { return "—" }
-        return ByteCountFormatter.string(fromByteCount: size, countStyle: .file)
+        return language.sftpByteCount(size)
     }
 
     var ownerText: String {

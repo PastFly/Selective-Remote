@@ -82,10 +82,10 @@ enum SFTPPropertiesTarget: Identifiable, Equatable {
         ""
     }
 
-    var sizeText: String {
+    func sizeText(language: AppLanguage) -> String {
         switch self {
-        case let .local(entry): entry.sizeText
-        case let .remote(entry, _): entry.sizeText
+        case let .local(entry): entry.sizeText(language: language)
+        case let .remote(entry, _): entry.sizeText(language: language)
         }
     }
 
@@ -155,7 +155,7 @@ struct SFTPPropertiesView: View {
                             ? "Папка"
                             : target.isSymbolicLink ? "Символическая ссылка" : "Файл"
                     )
-                    metadataRow("Размер", target.sizeText)
+                    metadataRow("Размер", target.sizeText(language: language.selection))
                     metadataRow("Изменён", target.modifiedText)
                     metadataRow("Владелец", target.owner)
                     metadataRow("Группа", target.group)
