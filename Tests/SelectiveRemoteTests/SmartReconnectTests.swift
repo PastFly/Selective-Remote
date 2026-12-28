@@ -227,6 +227,9 @@ func rdpProfilePortGuidance(log: String, expected: RDPFailureKind) {
 
 @Test("Обычная отмена RDP и отмена после запуска рабочего стола остаются отменой")
 func rdpConnectFailureCancelBoundaries() {
+    // Equality includes localized text. Keep both snapshots in one language.
+    LocalizationTestLanguageLock.acquire()
+    defer { LocalizationTestLanguageLock.release() }
     let cancel = "ERRCONNECT_CONNECT_CANCELLED [0x0002000B]"
     let failed = "ERRCONNECT_CONNECT_FAILED [0x00020006]"
     let desktop = "[INFO][com.freerdp.gdi] Local framebuffer format"

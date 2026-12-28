@@ -64,6 +64,7 @@ enum RDPFailureKind: Equatable, Sendable {
     case unreachable
     case refused
     case transport
+    case graphics
     case gateway
     case certificate
     case cancelled
@@ -172,6 +173,18 @@ enum RDPFailureClassifier {
                 reason: UpdateLocalization.text(ru: "Ошибка сертификата или защищённого RDP-соединения", en: "Certificate or secure RDP connection error")
             )
         }
+        if endsWithGraphicsFailure(log) {
+            return item(
+                kind: .graphics,
+                message: UpdateLocalization.text(
+                    ru: "Сервер сообщил о сбое графической подсистемы RDP (0x112F). Подключитесь повторно. Если ошибка повторится, сообщите администратору сервера код и время сбоя.",
+                    en: "The server reported an RDP graphics subsystem failure (0x112F). Reconnect. If it happens again, give the server administrator the error code and time."
+                ),
+                code: "ERRINFO_GRAPHICS_SUBSYSTEM_FAILED",
+                retryable: false,
+                reason: UpdateLocalization.text(ru: "Сбой графической подсистемы RDP на сервере", en: "Server RDP graphics failure")
+            )
+        }
         if containsAny(text, ["network is unreachable", "no route to host"]) {
             return item(
                 kind: .unreachable,
@@ -251,6 +264,28 @@ enum RDPFailureClassifier {
             retryable: false,
             reason: UpdateLocalization.text(ru: "Неизвестный сбой RDP", en: "Unknown RDP failure")
         )
+    }
+
+    private static func endsWithGraphicsFailure(_ log: String) -> Bool {
+        guard log.contains("ERRINFO_GRAPHICS_SUBSYSTEM_FAILED") else { return false }
+        // A retry can restore the session in the same process. Do not blame a
+        // previous graphics disconnect for a later logoff or failed attempt.
+        for line in log.split(whereSeparator: \.isNewline).reversed() {
+            if line.contains("[com.freerdp.client.common]"),
+               line.contains("[client_auto_reconnect_do]: Attempting reconnect")
+                || line.contains("[client_common_save_session_info]: Logon Extended Info") {
+                return false
+            }
+            if line.contains("[com.freerdp.core]"), line.contains("ERRINFO_") {
+                return line.contains("[rdp_print_errinfo]: ERRINFO_GRAPHICS_SUBSYSTEM_FAILED (0x0000112F):")
+                    || line.hasSuffix("[rdp_set_error_info]: ERRINFO_GRAPHICS_SUBSYSTEM_FAILED [0x0001112F]")
+                    || line.hasSuffix("[freerdp_set_last_error_ex]: ERRINFO_GRAPHICS_SUBSYSTEM_FAILED [0x0001112F]")
+            }
+            if line.contains("ERRCONNECT_"), !line.contains("ERRCONNECT_CONNECT_CANCELLED") {
+                return false
+            }
+        }
+        return false
     }
 
     private static func item(

@@ -102,9 +102,18 @@ enum SessionTerminationClassifier {
         if status == 145 {
             return SessionLogClassifier.hasEstablishedDesktop(log)
                 && log.split(whereSeparator: \.isNewline)
-                    .contains("[SelectiveRemote] RDP desktop window close requested")
+                    .contains(where: isDesktopCloseMarker)
         }
         return status == 131 && log.contains("Connection aborted by user")
+    }
+
+    private static func isDesktopCloseMarker(_ line: Substring) -> Bool {
+        let marker = "[SelectiveRemote] RDP desktop window close requested"
+        guard line.hasSuffix(marker) else { return false }
+        // SDL and FreeRDP can write to the same log concurrently. Only allow
+        // the observed interrupted timestamp/PID prefix, never arbitrary text.
+        let prefix = line.dropLast(marker.count)
+        return prefix.isEmpty || prefix.wholeMatch(of: #/\[[0-9]{2}:[0-9]{2}:[0-9]{2}:[0-9]{3}\] \[[0-9]{1,10}/#) != nil
     }
 
     private static func endedByWindows(status: Int32, log: String) -> Bool {
