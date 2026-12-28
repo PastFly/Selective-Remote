@@ -1585,7 +1585,7 @@ private struct SFTPWorkspaceRemotePaneView: View {
     @State private var showsNewFolder = false
     @State private var showsNewFile = false
     @State private var deleteEntries: [SFTPRemoteEntry] = []
-    @State private var renameEntry: SFTPRemoteEntry?
+    @State private var renameEntry: (entry: SFTPRemoteEntry, directory: String, sessionID: UUID)?
     @State private var renameText = ""
     @State private var showsRenamePrompt = false
     @State private var propertiesTarget: SFTPPropertiesTarget?
@@ -1795,9 +1795,11 @@ private struct SFTPWorkspaceRemotePaneView: View {
         .alert("Переименовать", isPresented: $showsRenamePrompt) {
             TextField("Новое имя", text: $renameText)
             Button("Переименовать") {
-                guard let settings = session.settings, let renameEntry else { return }
-                remote.rename(renameEntry, to: renameText, settings: settings)
-                self.renameEntry = nil
+                defer { self.renameEntry = nil }
+                guard let settings = session.settings, let renameEntry,
+                      renameEntry.sessionID == session.transfers.sessionID,
+                      renameEntry.directory == remote.currentPath else { return }
+                remote.rename(renameEntry.entry, to: renameText, settings: settings)
             }
             Button("Отмена", role: .cancel) {
                 renameEntry = nil
@@ -1962,7 +1964,7 @@ private struct SFTPWorkspaceRemotePaneView: View {
         Button("Переименовать…", systemImage: "pencil") {
             let entries = actionEntries(for: entry)
             guard entries.count == 1 else { return }
-            renameEntry = entries[0]
+            renameEntry = (entries[0], remote.currentPath, session.transfers.sessionID)
             renameText = entries[0].name
             showsRenamePrompt = true
         }

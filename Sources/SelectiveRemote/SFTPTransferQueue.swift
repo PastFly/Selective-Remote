@@ -330,6 +330,7 @@ final class SFTPTransferQueue: ObservableObject {
     private static let queues = NSHashTable<SFTPTransferQueue>.weakObjects()
     private var superseded: Set<UUID> = []
     private var executing: SFTPTransferRequest?
+    private var activeRename: (control: SFTPProcessControl, paths: [SFTPTransferRequest.RemoteTarget])?
     var remoteProfileID: UUID?
     private(set) var sessionID = UUID()
 
@@ -365,11 +366,44 @@ final class SFTPTransferQueue: ObservableObject {
 
     func pendingRemoteNames(for profileID: UUID, in directory: String) -> Set<String> {
         let key = SFTPService.remoteDirectoryKey(directory)
-        return Set(pendingRequests.compactMap { request in
-            guard let target = request.remoteTarget,
-                  target.profileID == profileID, target.directory == key else { return nil }
+        let paths = pendingRequests.compactMap(\.remoteTarget) + Self.queues.allObjects.flatMap { $0.activeRename?.paths ?? [] }
+        return Set(paths.compactMap { target in
+            guard target.profileID == profileID, target.directory == key else { return nil }
             return target.name
         })
+    }
+
+    // A rename owns both names until its subprocess exits, even on disconnect.
+    func reserveRename(for profileID: UUID, in directory: String, from name: String, to newName: String) -> SFTPProcessControl? {
+        guard profileID == remoteProfileID, activeRename == nil,
+              pendingRemoteNames(for: profileID, in: directory).isDisjoint(with: [name, newName])
+        else { return nil }
+        let key = SFTPService.remoteDirectoryKey(directory)
+        let paths: [SFTPTransferRequest.RemoteTarget] = [(profileID, key, name), (profileID, key, newName)]
+        let control = SFTPProcessControl()
+        activeRename = (control, paths)
+        for queue in Self.queues.allObjects {
+            for (id, older) in queue.requests {
+                if let target = older.remoteTarget, paths.contains(where: { $0 == target }) {
+                    queue.superseded.insert(id)
+                }
+            }
+        }
+        return control
+    }
+
+    func finishRename(_ control: SFTPProcessControl, succeeded: Bool) {
+        guard let activeRename, activeRename.control === control else { return }
+        self.activeRename = nil
+        if succeeded {
+            for target in activeRename.paths { publishWrite(UUID(), target: target) }
+        }
+    }
+
+    private func publishWrite(_ id: UUID, target: SFTPTransferRequest.RemoteTarget) {
+        for queue in Self.queues.allObjects where queue === self || queue.remoteProfileID == target.profileID {
+            queue.completedRemoteWrites.send((id, target))
+        }
     }
 
     // Remember reuse on the old request. The newer queue can be cleared or closed
@@ -392,6 +426,8 @@ final class SFTPTransferQueue: ObservableObject {
         // worker. Check before invalidating any earlier retry, even after Clear.
         let queues = Self.queues.allObjects
         for queue in queues {
+            if let target = request.remoteTarget,
+               queue.activeRename?.paths.contains(where: { $0 == target }) == true { return false }
             if let executing = queue.executing, matches(executing) { return false }
             for item in queue.items where !item.phase.isTerminal {
                 if let pending = queue.requests[item.id], matches(pending) { return false }
@@ -509,12 +545,14 @@ final class SFTPTransferQueue: ObservableObject {
     }
 
     func cancelAll() {
+        activeRename?.control.cancel()
         for item in items where !item.phase.isTerminal { cancel(item.id) }
     }
 
     // Drop closures capturing old connection settings, including bridges queued in another pane.
     // An executing operation retains its path reservation through commit or cancellation.
     func endSession() {
+        activeRename?.control.cancel()
         let retired = sessionID
         sessionID = UUID()
         for queue in Self.queues.allObjects {
@@ -578,9 +616,7 @@ final class SFTPTransferQueue: ObservableObject {
                 guard requests[next] != nil else { continue }
                 if request.item.isEditorSave { requests.removeValue(forKey: next) }
                 if let target = request.remoteTarget {
-                    for queue in Self.queues.allObjects where queue === self || queue.remoteProfileID == target.profileID {
-                        queue.completedRemoteWrites.send((next, target))
-                    }
+                    publishWrite(next, target: target)
                 }
                 request.completion()
                 if request.item.direction == .download {

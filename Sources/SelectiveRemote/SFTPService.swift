@@ -591,14 +591,72 @@ enum SFTPService {
     }
 
     static func rename(
-        settings: SSHConnectionSettings,
-        from sourcePath: String,
-        to destinationPath: String
+        settings: SSHConnectionSettings, entry: SFTPRemoteEntry, in directory: String,
+        to name: String, control: SFTPProcessControl
     ) throws {
-        _ = try runBatch(
-            settings: settings,
-            commands: [try renameCommand(from: sourcePath, to: destinationPath)]
-        )
+        try rename(entry, in: directory, to: name, control: control) { line, current in
+            try runBatch(settings: settings, commands: [line], control: current)
+        }
+    }
+
+    static var renameConflict: SFTPServiceError {
+        .commandFailed(UpdateLocalization.text(
+            ru: "Не удалось проверить имена или файл изменился. Обновите список и выберите объект заново.",
+            en: "Could not verify the names or the file changed. Refresh the list and select the item again."
+        ))
+    }
+
+    static func rename(
+        _ entry: SFTPRemoteEntry, in directory: String, to name: String,
+        control: SFTPProcessControl, run: (String, SFTPProcessControl?) throws -> String
+    ) throws {
+        guard try validatedName(entry.name) == entry.name, try validatedName(name) == name,
+              !directory.isEmpty else { throw SFTPServiceError.invalidName }
+        // Keep relative names literal even when they start with '-' or '~'.
+        let path = directory.hasPrefix("/") || directory == "." ? directory : "./" + directory
+        let from = path == "." ? "./" + entry.name : joinedRemotePath(path, entry.name)
+        let to = path == "." ? "./" + name : joinedRemotePath(path, name)
+        let command = try renameCommand(from: from, to: to)
+        let listing = "ls -la \(try quotedPath(path))"
+        // OpenSSH rename can overwrite. Never rely on the displayed listing. SFTP
+        // has no CAS against external changes between this check and the rename.
+        try control.beginCommit {
+            let output = try run(listing, control)
+            var found = false
+            for line in output.components(separatedBy: .newlines) {
+                if line.isEmpty || line == "sftp> " + listing { continue }
+                guard let row = parseListingLine(line, directory: path, stripLinkTarget: false) else {
+                    let tokens = listingTokens(in: line)
+                    guard let first = tokens.first, isPermissionToken(first.value),
+                          let last = tokens.last, isCurrentOrParentDirectory(last.value) else {
+                        throw renameConflict
+                    }
+                    continue
+                }
+                guard !row.name.contains("/") else { throw renameConflict }
+                // OpenSSH can print " -> " as part of a literal link name.
+                // Reject ambiguous prefixes as well as exact name collisions.
+                if row.isSymbolicLink {
+                    for candidate in [entry.name, name] where row.name.range(
+                        of: candidate + " -> ", options: [.anchored, .caseInsensitive]
+                    ) != nil { throw renameConflict }
+                }
+                guard row.name.caseInsensitiveCompare(name) != .orderedSame else {
+                    throw SFTPLocalFileError.targetExists(name)
+                }
+                if row.name == entry.name {
+                    // Folder sizes can be enriched after the directory was listed.
+                    guard !found, row.name.utf8.elementsEqual(entry.name.utf8),
+                          row.permissions == entry.permissions, row.owner == entry.owner,
+                          row.group == entry.group, row.modifiedText == entry.modifiedText,
+                          row.isDirectory == entry.isDirectory, row.isDirectory || row.size == entry.size
+                    else { throw renameConflict }
+                    found = true
+                }
+            }
+            guard found else { throw renameConflict }
+        }
+        _ = try run(command, nil)
     }
 
     static func remove(
@@ -846,7 +904,8 @@ enum SFTPService {
     /// stable fields around the date instead of requiring one rigid regex.
     private static func parseListingLine(
         _ rawLine: String,
-        directory: String?
+        directory: String?,
+        stripLinkTarget: Bool = true
     ) -> SFTPRemoteEntry? {
         let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
         let tokens = listingTokens(in: line)
@@ -890,7 +949,7 @@ enum SFTPService {
         let nameIndex = dateMatch.start + dateMatch.length
         let nameStart = tokens[nameIndex].range.lowerBound
         var name = String(line[nameStart...])
-        if permissions.hasPrefix("l"),
+        if stripLinkTarget, permissions.hasPrefix("l"),
            let arrow = name.range(of: " -> ") {
             name = String(name[..<arrow.lowerBound])
         }

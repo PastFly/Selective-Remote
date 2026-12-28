@@ -1409,15 +1409,19 @@ final class SFTPBrowserModel: ObservableObject {
             guard !rawEntries.contains(where: { $0.name == validated }) else {
                 throw SFTPLocalFileError.targetExists(validated)
             }
-            let source = SFTPService.joinedRemotePath(currentPath, entry.name)
-            let destination = SFTPService.joinedRemotePath(currentPath, validated)
-            runTransfer(status: UpdateLocalization.text(ru: "Переименовываем «\(entry.name)»…", en: "Renaming “\(entry.name)”…")) {
-                try SFTPService.rename(
-                    settings: settings,
-                    from: source,
-                    to: destination
-                )
+            let directory = currentPath
+            let session = transfers.sessionID
+            let writes = unlistedNames(for: settings.profileID, in: directory).values
+            guard rawEntries.contains(entry), !writes.contains(entry.name), !writes.contains(validated),
+                  let control = transfers.reserveRename(for: settings.profileID, in: directory, from: entry.name, to: validated)
+            else { throw SFTPService.renameConflict }
+            runTransfer(
+                status: UpdateLocalization.text(ru: "Переименовываем «\(entry.name)»…", en: "Renaming “\(entry.name)”…"),
+                rename: control
+            ) {
+                try SFTPService.rename(settings: settings, entry: entry, in: directory, to: validated, control: control)
             } completion: {
+                guard self.transfers.sessionID == session, self.currentPath == directory else { return }
                 self.statusMessage = UpdateLocalization.text(ru: "«\(entry.name)» переименован", en: "“\(entry.name)” renamed")
                 self.load(
                     settings: settings,
@@ -1877,6 +1881,7 @@ final class SFTPBrowserModel: ObservableObject {
 
     private func runTransfer(
         status: String,
+        rename: SFTPProcessControl? = nil,
         operation: @escaping @Sendable () throws -> Void,
         completion: @escaping @MainActor () -> Void
     ) {
@@ -1891,10 +1896,12 @@ final class SFTPBrowserModel: ObservableObject {
                 try await Task.detached(priority: .userInitiated) {
                     try operation()
                 }.value
+                if let rename { transfers.finishRename(rename, succeeded: true) }
                 guard operationID == token else { return }
                 isBusy = false
                 completion()
             } catch {
+                if let rename { transfers.finishRename(rename, succeeded: false) }
                 guard operationID == token else { return }
                 isBusy = false
                 statusMessage = UpdateLocalization.text(ru: "Операция SFTP не выполнена", en: "SFTP operation failed")
