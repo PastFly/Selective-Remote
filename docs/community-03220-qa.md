@@ -58,6 +58,37 @@ The combined [desktop source](https://github.com/PastFly/Selective-Remote/commit
 
 On the next installed package, repeat the two-host Terminal and SFTP switch in each direction, including a second SFTP tab. Check the keyboard shortcut, context menu, focus and accessibility. Verify that double-click leaves no pending command and that multiline insertion sends no bytes. Run only an explicitly selected harmless test command.
 
+## Final source review for Community 249 and Test 250
+
+The [reviewed revision](https://github.com/PastFly/Selective-Remote/commit/89d5af293fa3298c24db0ada8512f2cbbfacd874) has tree `024ccab7e50bbe93427fffa550f8e2bc281acd0a`. The [diff from main](https://github.com/PastFly/Selective-Remote/compare/05609ae4ede8a6ccfde048dac88bce2220e52ac1...89d5af293fa3298c24db0ada8512f2cbbfacd874) covers 36 commits and 54 files. The only change under `cloud/` is a source contract test. The release workflows and Cloud service are unchanged. This checkpoint adds only documentation to the reviewed tree.
+
+**PASS on isolated fixtures.** On macOS 26.6.2 ARM64 with Swift 6.4.2, 61 targeted Swift tests passed together. Node 26.14.0 passed the 33 macOS Cloud source checks. These results overlap earlier checks. No full-suite or installed-app result is implied.
+
+| Area | What the check established |
+|---|---|
+| [RDP](../Tests/SelectiveRemoteTests/RDPReconnectTargetTests.swift) | A reused profile ID previously allowed a different destination. Retry now matches the launched route through backoff, wake and manual reconnect. Renaming a profile or changing its display selection alone still permits a retry. Tests used synthetic profiles and diagnostic traces. |
+| [Cloud](../Tests/SelectiveRemoteTests/CloudSessionAvailabilityTests.swift) | Simulated cancellation or denial on the second Team session read prevents further automatic reads. A pending Personal poll respects a refusal. An explicit retry can succeed. Detaching an old session cancels that check while the Team worker continues. No system prompt or Cloud service was exercised. |
+| [Terminal](../Tests/SelectiveRemoteTests/TerminalInspectorClickTests.swift) | Synthetic window events reproduced a pending click surviving a profile, language or window activity change. Each now cancels it. Single click, double click, pane switching, disconnect and multiline controls passed. No command was sent to a shell. |
+| [Rename](../Tests/SelectiveRemoteTests/SFTPManualRenameTests.swift) | Local OpenSSH reproduced a stale destination overwrite. Rename now reserves both names across tabs and checks the current directory listing. Concurrent changes visible in the listing, ambiguous link names, cancellation and unreadable results blocked the operation. An unchanged nested rename succeeded. |
+| [Queued folders](../Tests/SelectiveRemoteTests/SFTPQueuedFolderTests.swift) | A replacement directory at the same path previously supplied different data. The queue now rejects a changed root before sending commands. This does not snapshot every descendant or prevent an outside writer from racing the final server operation. |
+| [Worksets](../Tests/SelectiveRemoteTests/WorksetSearchTests.swift) and [Quick Connect](../Tests/SelectiveRemoteTests/QuickConnectTabTests.swift) | An explicit SSH address retains the connection choice even when a set has the same name. Plain titles open a preview. Stale tab selections are rejected on protocol changes. |
+| SSH and keyboard | PARTIAL. [Argument checks](../Tests/SelectiveRemoteTests/SSHServiceTests.swift) covered reverse and dynamic loopback forwarding. Live reverse forwarding requires a server accepting remote listeners. The existing fixture supports direct channels only. Live SOCKS, shortcut delivery and inspector context menu actions remain unverified. |
+
+To reproduce the final subset, use a disposable test home and build directory, no SSH agent, no saved accounts and no running app.
+
+```sh
+swift test --no-parallel --disable-automatic-resolution --jobs 4 --filter 'RDPReconnectTargetTests|smartReconnectUsesBoundedBackoff|smartReconnectClassifiesRDPTransportFailures|smartReconnectIntegrationContract|RDPGraphicsFailureTests|CloudSessionAvailabilityTests|inboundCheckRemembersLateRefusal|inboundCheckPropagatesKeychainRefusal|terminalInspectorClickActions|sftpManualRename|sftpQueuedFolderIdentity|sftpDirectorySafe|sftpIntegrityDirectoryRetry|sftpIntegrityInterruptedTree|sftpRemoteDirectoryAliases|sftpRemoteDirectoryRetry|sftpRemoteDirectoryBoundaries|buildsReverseForwarding|buildsDynamicForwarding|parsesSFTPListing|parsesDebianSFTPListingWithPromptAndUnknownLinkCount|WorksetSearchTests|quickConnectStaleProfileTab|quickConnectExplicitTabSurvivesSelection|releaseMetadataStaysSynchronized'
+node --test cloud/tests/macos-cloud-source.test.mjs
+bash -n scripts/build_app.sh
+actionlint .github/workflows/test-dmg.yml .github/workflows/release.yml
+```
+
+**BLOCKED for packaging.** The [Test DMG workflow](../.github/workflows/test-dmg.yml) selects macOS 15 and Xcode 16.2. Homebrew resolves FreeRDP and SDL3 at build time. Record the actual versions. The build script accepts FreeRDP 3.x starting at 3.34.2. The two workflow files passed actionlint and the packaging script passed shell syntax validation.
+
+Use the exact approved SHA and a fresh public recipient certificate for a sealed Community **249** build. A regular PR build produces Test **250**. Builds 247 and 248 are reserved separately. Require a successful workflow through the packaged Jump test and both launch checks, since the encrypted archive is uploaded earlier. The CI upgrade baseline is 183. The standard 213 upgrade is a separate Finder check.
+
+Verify the source, build, DMG SHA-256 and receipt together. The packaging script derives minimum OS values for both bundles but omits the update helper from that calculation. Inspect every embedded Mach-O independently, including the update helper. Require arm64 support, deployment targets and bundle minima compatible with macOS 15.0, resolved libraries and valid signatures.
+
 ## Remaining acceptance
 
 1. Recheck branch and build reservations. Use a separate authorized build on macOS 15 ARM64 with the exact candidate SHA. Verify the image digest, both bundles, signatures, dependencies, architectures and minimum OS for every Mach-O.
