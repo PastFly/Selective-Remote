@@ -58,6 +58,23 @@ struct HostFolderOrderingTests {
         #expect(teamPaths == paths)
     }
 
+    @Test func caseEquivalentParentsHaveDeterministicSubtreeOrder() {
+        let profiles = [host("a/B"), host("A/C"), host("a/A"), host("A/A")]
+        let paths = SelectiveRemoteHostFolderOrganizer.visibleFolderPaths(profiles: profiles)
+        #expect(paths == ["A", "A/A", "A/C", "a", "a/A", "a/B"])
+    }
+
+    @Test func unrankedDescendantsStayInsideTheirRankedAncestor() {
+        let profiles = [
+            host("B", [1]), host("A", [0]), host("A/Z"), host("A/First", [0, 0]),
+            host("A/Z/Child"), host("B/Leaf"), host("Unranked")
+        ]
+        let order = ["A", "A/First", "A/Z", "A/Z/Child", "B", "B/Leaf", "Unranked"]
+        for input in [profiles, Array(profiles.reversed())] {
+            #expect(SelectiveRemoteHostFolderOrganizer.visibleFolderPaths(profiles: input) == order)
+        }
+    }
+
     @Test func movingAcrossParentsKeepsExistingMixedSiblingOrder() throws {
         let profiles = [host("Ops/A", [0, 1]), host("Ops/B"), host("Ops/C", [0, 0]), host("Extra")]
         let moved = try SelectiveRemoteHostFolderOrganizer.move(

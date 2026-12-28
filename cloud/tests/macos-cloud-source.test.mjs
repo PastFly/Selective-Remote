@@ -454,7 +454,9 @@ test("macOS Team Hosts expose nested shared folders, tags, filtering, and drag-a
   assert.match(hosts, /moveTeamItem/u);
   assert.match(hosts, /SelectiveRemoteHostFolderOrganizer\.move/u);
   assert.match(tree, /SelectiveRemoteTeamHostOutlineItem/u);
-  assert.match(tree, /"\\\(parent\)\/\\\(component\)"/u);
+  assert.match(tree, /groupedChildFolders\(parent: parent, entries: entries\) \{ \$0\.profile\.folderOrderPath \}/u);
+  assert.match(tree, /let prefix = parent\.isEmpty \? "" : "\\\(parent\)\/"/u);
+  assert.match(tree, /prefix \+ \$0\.key, \$0\.value/u);
   assert.match(editor, /Теги через запятую/u);
   assert.match(editor, /Папка/u);
   assert.match(editor, /profile\.group = folder/u);

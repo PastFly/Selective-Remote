@@ -92,7 +92,7 @@ private func groupedChildFolders<Value>(
         }
     }
     return groups.sorted {
-        SelectiveRemoteHostFolderOrganizer.rankedBefore($0.key, $1.key, ranks: ranks, by: <)
+        SelectiveRemoteHostFolderOrganizer.rankedBefore($0.key, $1.key, ranks: ranks)
     }.map { (prefix + $0.key, $0.value) }
 }
 

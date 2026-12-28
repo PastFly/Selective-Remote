@@ -63,41 +63,52 @@ enum SelectiveRemoteHostFolderOrganizer {
     // Use one rank snapshot per sort. A new folder can coexist with manually
     // ordered ones, so the absence of a rank must itself have a fixed position.
     struct Order {
-        private var pathRanks: [String: [Int]] = [:]
+        private var prefixes: [String: [String]] = [:]
         private var siblingRanks: [String: Int] = [:]
 
         init(profiles: [ConnectionProfile]) {
-            for profile in profiles where !profile.folderOrderPath.isEmpty {
+            for profile in profiles {
+                let group = profile.group
+                if prefixes[group] == nil { prefixes[group] = folderPrefixes(group) }
                 let rank = profile.folderOrderPath
-                for (depth, path) in folderPrefixes(profile.group).enumerated() {
-                    if pathRanks[path].map({ rank.lexicographicallyPrecedes($0) }) ?? true {
-                        pathRanks[path] = rank
-                    }
-                    if rank.indices.contains(depth) {
-                        siblingRanks[path] = min(siblingRanks[path] ?? rank[depth], rank[depth])
-                    }
+                guard !rank.isEmpty, let paths = prefixes[group] else { continue }
+                for (path, position) in zip(paths, rank) {
+                    siblingRanks[path] = min(siblingRanks[path] ?? position, position)
                 }
             }
         }
 
+        var visiblePaths: [String] {
+            var paths = Set(prefixes.values.joined())
+            if prefixes[""] != nil { paths.insert("") }
+            return paths.sorted(by: precedes)
+        }
+
         func precedes(_ lhs: String, _ rhs: String) -> Bool {
             if lhs.isEmpty || rhs.isEmpty { return lhs.isEmpty && !rhs.isEmpty }
-            return rankedBefore(lhs, rhs, ranks: pathRanks) { $0.lexicographicallyPrecedes($1) }
+            // Compare the first different siblings, even if the nested folder
+            // itself has no manual rank. Every subtree stays with its parent.
+            let left = prefixes[lhs] ?? folderPrefixes(lhs)
+            let right = prefixes[rhs] ?? folderPrefixes(rhs)
+            for (a, b) in zip(left, right) where a != b {
+                return siblingPrecedes(a, b)
+            }
+            return left.count < right.count
         }
 
         func siblingPrecedes(_ lhs: String, _ rhs: String) -> Bool {
-            rankedBefore(lhs, rhs, ranks: siblingRanks, by: <)
+            rankedBefore(lhs, rhs, ranks: siblingRanks)
         }
     }
 
-    static func rankedBefore<Rank: Equatable>(
-        _ lhs: String, _ rhs: String, ranks: [String: Rank], by less: (Rank, Rank) -> Bool
-    ) -> Bool {
+    static func rankedBefore(_ lhs: String, _ rhs: String, ranks: [String: Int]) -> Bool {
         switch (ranks[lhs], ranks[rhs]) {
-        case let (left?, right?) where left != right: return less(left, right)
+        case let (left?, right?) where left != right: return left < right
         case (_?, nil): return true
         case (nil, _?): return false
-        default: return lhs.localizedCaseInsensitiveCompare(rhs) == .orderedAscending
+        default:
+            let comparison = lhs.localizedCaseInsensitiveCompare(rhs)
+            return comparison == .orderedSame ? lhs < rhs : comparison == .orderedAscending
         }
     }
 
@@ -108,9 +119,7 @@ enum SelectiveRemoteHostFolderOrganizer {
     }
 
     static func visibleFolderPaths(profiles: [ConnectionProfile]) -> [String] {
-        var paths = Set(profiles.flatMap { folderPrefixes($0.group) })
-        if profiles.contains(where: { $0.group.isEmpty }) { paths.insert("") }
-        return paths.sorted(by: Order(profiles: profiles).precedes)
+        Order(profiles: profiles).visiblePaths
     }
 
     static func move(
