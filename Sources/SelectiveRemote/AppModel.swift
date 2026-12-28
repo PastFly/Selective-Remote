@@ -362,6 +362,7 @@ private final class ManagedRDPSession {
     let selectedDisplayIDs: Set<String>
     let connection: RunningRDPSession
     let persistsProfileState: Bool
+    let reconnectTarget: RDPReconnectTarget?
     let gatewayUsername: String
     let startedAt = Date()
     var phase = RDPSessionPhase.starting
@@ -390,6 +391,7 @@ private final class ManagedRDPSession {
         selectedDisplayIDs = profile.selectedDisplayIDs
         self.connection = connection
         self.persistsProfileState = persistsProfileState
+        reconnectTarget = RDPReconnectTarget(profile, persistsProfileState: persistsProfileState)
         gatewayUsername = profile.gatewayUsername
         self.smartReconnectAttempt = smartReconnectAttempt
     }
@@ -712,7 +714,7 @@ final class AppModel: NSObject, ObservableObject {
     private var sshActivityIDs: [UUID: UUID] = [:]
     private var terminalReconnectTasks: [UUID: Task<Void, Never>] = [:]
     private var sshTunnelReconnectTasks: [UUID: Task<Void, Never>] = [:]
-    private var rdpReconnectTasks: [UUID: Task<Void, Never>] = [:]
+    private var rdpReconnectTasks: [UUID: (target: RDPReconnectTarget, task: Task<Void, Never>)] = [:]
     /// Baseline virtual coordinates captured while the complete automatic
     /// monitor set is available. Kept in memory only; the user's saved profile
     /// remains in automatic mode.
@@ -730,7 +732,7 @@ final class AppModel: NSObject, ObservableObject {
     private var updateDownloadTask: Task<Void, Never>?
     private var updateInstallRetryTask: Task<Void, Never>?
     private var updateChannelGeneration = UUID()
-    private var sleepInterruptedProfileIDs: Set<UUID> = []
+    private var sleepInterruptedRDP: [UUID: RDPReconnectTarget] = [:]
     private var sleepInterruptedTerminalTabIDs: Set<UUID> = []
     private var sleepInterruptedTunnelIDs: Set<UUID> = []
 
@@ -5088,8 +5090,12 @@ final class AppModel: NSObject, ObservableObject {
     }
 
     func reconnect(profileID: UUID) {
-        guard managedSessions[profileID] != nil else {
+        guard let runtime = managedSessions[profileID] else {
             connectFavorite(profileID: profileID)
+            return
+        }
+        guard let target = runtime.reconnectTarget, target.matchingProfile(in: profiles) != nil else {
+            errorMessage = staleRDPReconnectMessage
             return
         }
         requestDisconnect(profileID: profileID, interruptionReason: nil)
@@ -5097,6 +5103,10 @@ final class AppModel: NSObject, ObservableObject {
             guard let self else { return }
             for _ in 0..<30 {
                 if self.managedSessions[profileID] == nil {
+                    guard target.matchingProfile(in: self.profiles) != nil else {
+                        self.errorMessage = self.staleRDPReconnectMessage
+                        return
+                    }
                     self.connectFavorite(profileID: profileID)
                     return
                 }
@@ -5104,6 +5114,13 @@ final class AppModel: NSObject, ObservableObject {
             }
             self.errorMessage = UpdateLocalization.text(ru: "RDP не успел завершиться; повторите переподключение", en: "RDP did not stop in time; try reconnecting again")
         }
+    }
+
+    private var staleRDPReconnectMessage: String {
+        UpdateLocalization.text(
+            ru: "Переподключение отменено. Проверьте профиль и подключитесь вручную.",
+            en: "Reconnect canceled. Check the profile and connect manually."
+        )
     }
 
     func disconnect() {
@@ -6545,17 +6562,17 @@ final class AppModel: NSObject, ObservableObject {
         }
 
         if interruption.shouldAttemptSmartReconnect {
-            guard let profile = profiles.first(where: { $0.id == profileID }) else {
+            guard profiles.contains(where: { $0.id == profileID }) else {
                 cancelRDPSmartReconnect(profileID)
                 setDisplayStatus(.teamHostDisconnected)
                 errorMessage = nil
                 return
             }
             reconnectCandidateProfileIDs.insert(profileID)
-            if profile.autoReconnect,
-               passwordStoredProfileIDs.contains(profileID.uuidString) {
+            if let target = runtime.reconnectTarget,
+               target.eligibleProfile(in: profiles, passwordStoredProfileIDs: passwordStoredProfileIDs) != nil {
                 scheduleRDPSmartReconnect(
-                    profileID: profileID,
+                    target: target,
                     attempt: (previousReconnectAttempt ?? 0) + 1,
                     reason: RDPDisplayStatus.topologyChangedShort.text,
                     fastTopologyRecovery: true,
@@ -6576,13 +6593,12 @@ final class AppModel: NSObject, ObservableObject {
 
         if !endedNormally,
            runtime.phase != .disconnecting,
-           let profile = profiles.first(where: { $0.id == profileID }),
-           profile.autoReconnect,
-           passwordStoredProfileIDs.contains(profileID.uuidString),
+           let target = runtime.reconnectTarget,
+           target.eligibleProfile(in: profiles, passwordStoredProfileIDs: passwordStoredProfileIDs) != nil,
            SmartReconnectClassifier.shouldRetryRDP(status: status, failure: failure) {
             reconnectCandidateProfileIDs.insert(profileID)
             scheduleRDPSmartReconnect(
-                profileID: profileID,
+                target: target,
                 attempt: (previousReconnectAttempt ?? 0) + 1,
                 reason: failure.reconnectReason
             )
@@ -6609,12 +6625,13 @@ final class AppModel: NSObject, ObservableObject {
     }
 
     private func scheduleRDPSmartReconnect(
-        profileID: UUID,
+        target: RDPReconnectTarget,
         attempt: Int,
         reason: String,
         fastTopologyRecovery: Bool = false,
         displayReason: RDPDisplayStatus? = nil
     ) {
+        let profileID = target.profileID
         guard attempt <= SmartReconnectPolicy.maximumAttempts else {
             cancelRDPSmartReconnect(profileID)
             reconnectCandidateProfileIDs.insert(profileID)
@@ -6628,16 +6645,6 @@ final class AppModel: NSObject, ObservableObject {
             }
             return
         }
-        guard let profile = profiles.first(where: { $0.id == profileID }),
-              profile.connectionType == .rdp,
-              profile.autoReconnect,
-              passwordStoredProfileIDs.contains(profileID.uuidString)
-        else {
-            cancelRDPSmartReconnect(profileID)
-            reconnectCandidateProfileIDs.insert(profileID)
-            return
-        }
-
         let reconnectDelay: Duration = fastTopologyRecovery
             ? .milliseconds(500)
             : SmartReconnectPolicy.delay(for: attempt)
@@ -6645,7 +6652,7 @@ final class AppModel: NSObject, ObservableObject {
             ? Date().addingTimeInterval(0.5)
             : SmartReconnectPolicy.nextAttemptDate(for: attempt)
 
-        rdpReconnectTasks[profileID]?.cancel()
+        rdpReconnectTasks[profileID]?.task.cancel()
         rdpReconnectProgress[profileID] = SmartReconnectProgress(
             attempt: attempt,
             maximumAttempts: SmartReconnectPolicy.maximumAttempts,
@@ -6655,7 +6662,7 @@ final class AppModel: NSObject, ObservableObject {
         )
         setDisplayStatus(.reconnecting(attempt, SmartReconnectPolicy.maximumAttempts))
 
-        rdpReconnectTasks[profileID] = Task { @MainActor [weak self] in
+        let task = Task { @MainActor [weak self] in
             do {
                 try await Task.sleep(for: reconnectDelay)
             } catch {
@@ -6673,18 +6680,37 @@ final class AppModel: NSObject, ObservableObject {
                 reason: reason,
                 displayReason: displayReason
             )
-            self.connectProfile(
-                profileID,
-                typedPassword: "",
-                typedGatewayPassword: "",
-                automatic: true,
-                smartReconnectAttempt: attempt
-            )
+            self.retryRDP(target, attempt: attempt)
         }
+        rdpReconnectTasks[profileID] = (target, task)
+    }
+
+    private func retryRDP(_ target: RDPReconnectTarget, attempt: Int? = nil) {
+        // Re-read eligibility after the delay, before any credential lookup.
+        guard let profile = target.eligibleProfile(
+            in: profiles, passwordStoredProfileIDs: passwordStoredProfileIDs, afterWake: attempt == nil
+        ) else {
+            if attempt != nil {
+                cancelRDPSmartReconnect(target.profileID)
+                if selectedProfileID == target.profileID {
+                    statusMessage = staleRDPReconnectMessage
+                }
+            }
+            return
+        }
+        connectRDPProfile(
+            profile,
+            typedPassword: "",
+            typedGatewayPassword: "",
+            automatic: true,
+            smartReconnectAttempt: attempt,
+            allowsStoredCredentials: true,
+            persistsProfileState: true
+        )
     }
 
     private func cancelRDPSmartReconnect(_ profileID: UUID) {
-        rdpReconnectTasks.removeValue(forKey: profileID)?.cancel()
+        rdpReconnectTasks.removeValue(forKey: profileID)?.task.cancel()
         rdpReconnectProgress.removeValue(forKey: profileID)
     }
 
@@ -7125,7 +7151,8 @@ final class AppModel: NSObject, ObservableObject {
     }
 
     @objc private func workspaceWillSleep() {
-        sleepInterruptedProfileIDs = Set(managedSessions.keys).union(rdpReconnectProgress.keys)
+        sleepInterruptedRDP = managedSessions.compactMapValues { $0.reconnectTarget }
+            .merging(rdpReconnectTasks.mapValues { $0.target }) { active, _ in active }
         sleepInterruptedTerminalTabIDs = Set(
             terminalWorkspaces
                 .filter { $0.key != Self.localTerminalWorkspaceID }
@@ -7138,7 +7165,7 @@ final class AppModel: NSObject, ObservableObject {
         )
         sleepInterruptedTunnelIDs = Set(managedSSHTunnels.keys).union(sshTunnelReconnectProgress.keys)
 
-        rdpReconnectTasks.values.forEach { $0.cancel() }
+        rdpReconnectTasks.values.forEach { $0.task.cancel() }
         rdpReconnectTasks.removeAll()
         rdpReconnectProgress.removeAll()
         terminalReconnectTasks.values.forEach { $0.cancel() }
@@ -7170,10 +7197,10 @@ final class AppModel: NSObject, ObservableObject {
     }
 
     @objc private func workspaceDidWake() {
-        let interruptedRDP = sleepInterruptedProfileIDs
+        let interruptedRDP = sleepInterruptedRDP
         let interruptedTerminals = sleepInterruptedTerminalTabIDs
         let interruptedTunnels = sleepInterruptedTunnelIDs
-        sleepInterruptedProfileIDs = []
+        sleepInterruptedRDP = [:]
         sleepInterruptedTerminalTabIDs = []
         sleepInterruptedTunnelIDs = []
 
@@ -7182,19 +7209,9 @@ final class AppModel: NSObject, ObservableObject {
             guard let self else { return }
             refreshDisplays(configureEmptyProfile: false)
 
-            for profileID in interruptedRDP {
-                reconnectCandidateProfileIDs.insert(profileID)
-                guard let profile = profiles.first(where: { $0.id == profileID }),
-                      profile.autoReconnect,
-                      profile.reconnectAfterWake,
-                      passwordStoredProfileIDs.contains(profileID.uuidString)
-                else { continue }
-                connectProfile(
-                    profileID,
-                    typedPassword: "",
-                    typedGatewayPassword: "",
-                    automatic: true
-                )
+            for target in interruptedRDP.values {
+                reconnectCandidateProfileIDs.insert(target.profileID)
+                retryRDP(target)
             }
 
             for tabID in interruptedTerminals {
@@ -7260,7 +7277,7 @@ final class AppModel: NSObject, ObservableObject {
         terminalReconnectTasks.removeAll()
         sshTunnelReconnectTasks.values.forEach { $0.cancel() }
         sshTunnelReconnectTasks.removeAll()
-        rdpReconnectTasks.values.forEach { $0.cancel() }
+        rdpReconnectTasks.values.forEach { $0.task.cancel() }
         rdpReconnectTasks.removeAll()
         sessionTimer?.invalidate()
         sshTunnelTimer?.invalidate()

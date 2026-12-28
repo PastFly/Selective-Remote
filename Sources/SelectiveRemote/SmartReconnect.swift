@@ -1,5 +1,47 @@
 import Foundation
 
+// An editable profile can retain its UUID while its destination changes.
+// Keep the launched route through backoff and sleep without copying secrets.
+struct RDPReconnectTarget: Equatable, Sendable {
+    let profileID: UUID
+    private let host: String
+    private let username: String
+    private let gatewayHost: String
+    private let gatewayUsername: String
+    private let certificatePolicy: CertificatePolicy
+
+    init?(_ profile: ConnectionProfile, persistsProfileState: Bool) {
+        guard persistsProfileState, profile.connectionType == .rdp else { return nil }
+        profileID = profile.id
+        host = profile.host
+        username = profile.username
+        gatewayHost = profile.gatewayHost
+        gatewayUsername = profile.gatewayHost.isEmpty ? "" : profile.gatewayUsername
+        certificatePolicy = profile.certificatePolicy
+    }
+
+    func matchingProfile(in profiles: [ConnectionProfile]) -> ConnectionProfile? {
+        var matches = profiles.lazy.filter { $0.id == profileID }.makeIterator()
+        guard let profile = matches.next(), matches.next() == nil,
+              RDPReconnectTarget(profile, persistsProfileState: true) == self
+        else { return nil }
+        return profile
+    }
+
+    func eligibleProfile(
+        in profiles: [ConnectionProfile],
+        passwordStoredProfileIDs: Set<String>,
+        afterWake: Bool = false
+    ) -> ConnectionProfile? {
+        guard let profile = matchingProfile(in: profiles),
+              profile.autoReconnect,
+              !afterWake || profile.reconnectAfterWake,
+              passwordStoredProfileIDs.contains(profileID.uuidString)
+        else { return nil }
+        return profile
+    }
+}
+
 struct SmartReconnectProgress: Equatable, Sendable {
     let attempt: Int
     let maximumAttempts: Int
