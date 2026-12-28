@@ -16,7 +16,8 @@ final class CloudSessionAvailability {
         if !userInitiated {
             // Native login sets this before signing in. Local-only startup must not
             // activate or decrypt a credential vault just to decide what to show.
-            guard UUID(uuidString: deviceID)?.isSelectiveRemoteCloudUUID == true else { return false }
+            guard UUID(uuidString: deviceID)?.isSelectiveRemoteCloudUUID == true,
+                  !CloudPollingSessionReads.shared.refused(endpoint: endpoint, epoch: epoch) else { return false }
         }
         if let inFlight = pending[epoch] { return await inFlight.value }
 
@@ -36,40 +37,65 @@ final class CloudSessionAvailability {
     }
 }
 
-/// The indicator, invitations and both Vault pollers have independent clients.
-/// Serialize only their synchronous session preflights so a second caller cannot
-/// enter the credential store before the first refusal is recorded.
+/// These clients share only a refusal. Never hold the state lock across a
+/// credential prompt, and serialize preflights only for the same session.
 private final class CloudPollingSessionReads: @unchecked Sendable {
     static let shared = CloudPollingSessionReads()
-    private let lock = NSLock()
-    private var denied: [URL: (epoch: UUID, status: OSStatus)] = [:]
+    private final class Scope {
+        let epoch: UUID
+        let admission = NSLock()
+        var refusal: OSStatus?
+        init(_ epoch: UUID) { self.epoch = epoch }
+    }
+
+    private let state = NSLock()
+    private var scopes: [URL: Scope] = [:]
+
+    func refused(endpoint: URL, epoch: UUID) -> Bool {
+        state.withLock {
+            guard let current = scopes[endpoint], current.epoch == epoch else { return false }
+            return current.refusal != nil
+        }
+    }
 
     func read(
         endpoint: URL, epoch: UUID, userInitiated: Bool = false,
         _ operation: () throws -> SelectiveRemoteCloudSessionBinding
     ) throws -> SelectiveRemoteCloudSessionBinding {
-        try lock.withLock {
+        let scope = try SelectiveRemotePublicationLifecycle.withCurrent(endpoint: endpoint, expectedEpoch: epoch) {
+            state.withLock {
+                if let current = scopes[endpoint], current.epoch == epoch { return current }
+                let next = Scope(epoch)
+                scopes[endpoint] = next
+                return next
+            }
+        }
+        return try scope.admission.withLock {
             try Task.checkCancellation()
             guard SelectiveRemotePublicationLifecycle.epoch(endpoint: endpoint) == epoch else {
                 throw CancellationError()
             }
-            if !userInitiated, let refusal = denied[endpoint], refusal.epoch == epoch {
-                throw KeychainError.unexpectedStatus(refusal.status)
+            try state.withLock {
+                guard scopes[endpoint] === scope else { throw CancellationError() }
+                if !userInitiated, let status = scope.refusal {
+                    throw KeychainError.unexpectedStatus(status)
+                }
             }
             do {
                 let session = try operation()
-                denied[endpoint] = nil
+                state.withLock { scope.refusal = nil }
                 return session
             } catch let KeychainError.unexpectedStatus(status)
                 where status == errSecAuthFailed || status == errSecUserCanceled {
-                denied[endpoint] = (epoch, status)
+                state.withLock { scope.refusal = status }
                 throw KeychainError.unexpectedStatus(status)
             }
         }
     }
 
     func didRestoreAccount(at endpoint: URL) {
-        lock.withLock { denied[endpoint] = nil }
+        // Detach any in-flight read. Its eventual refusal belongs to its old scope.
+        state.withLock { scopes[endpoint] = nil }
     }
 }
 

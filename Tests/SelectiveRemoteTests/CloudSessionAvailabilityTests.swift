@@ -94,6 +94,57 @@ struct CloudSessionAvailabilityTests {
         #expect(store.reads == 3)
     }
 
+    @Test("A background poll after a refusal cannot consume an explicit retry")
+    func racingRetry() async {
+        let store = CountingStore()
+        let client = SelectiveRemoteCloudAPIClient(tokenStore: store)
+        #expect(await availability.check(endpoint: endpoint, deviceID: deviceID, client: client) == false)
+        store.setError(nil)
+        let background = Task { @MainActor in
+            await availability.check(endpoint: endpoint, deviceID: deviceID, client: client)
+        }
+        let retry = Task { @MainActor in
+            await availability.check(endpoint: endpoint, deviceID: deviceID, client: client, userInitiated: true)
+        }
+        #expect(await background.value == false)
+        #expect(await retry.value)
+        #expect(store.reads == 2)
+    }
+
+    @Test("A pending indicator read never blocks account restoration or another session",
+          .timeLimit(.minutes(1)), arguments: [false, true])
+    func independentRead(changeSession: Bool) async {
+        let (started, signal) = AsyncStream.makeStream(of: Void.self)
+        let finish = DispatchSemaphore(value: 0)
+        let slow = CountingStore {
+            signal.yield()
+            signal.finish()
+            if finish.wait(timeout: .now() + 3) == .timedOut {
+                Issue.record("An independent read or account restoration waited for the simulated prompt")
+            }
+        }
+        let client = SelectiveRemoteCloudAPIClient(tokenStore: slow)
+        let pending = Task { @MainActor in
+            await availability.check(endpoint: endpoint, deviceID: deviceID, client: client)
+        }
+        for await _ in started { break }
+        let other: URL
+        if changeSession {
+            SelectiveRemotePublicationLifecycle.invalidate(endpoint: endpoint)
+            other = endpoint
+        } else {
+            availability.didRestoreAccount(at: endpoint)
+            other = URL(string: "https://other-\(UUID()).example.invalid")!
+        }
+        let ready = CountingStore()
+        ready.setError(nil)
+        let second = SelectiveRemoteCloudAPIClient(tokenStore: ready)
+        #expect(await availability.check(endpoint: other, deviceID: deviceID, client: second))
+        finish.signal()
+        #expect(await pending.value == false)
+        #expect(await availability.check(endpoint: endpoint, deviceID: deviceID, client: second))
+    }
+
     @Test("An explicit restore still finds a session with missing device preferences")
     func restore() async {
         let store = CountingStore()
@@ -133,14 +184,17 @@ struct CloudSessionAvailabilityTests {
 
 private final class CountingStore: SelectiveRemoteCloudTokenStore, @unchecked Sendable {
     private let lock = NSLock()
+    private let onRead: @Sendable () -> Void
     private var count = 0
     private var status: OSStatus? = errSecAuthFailed
 
+    init(onRead: @escaping @Sendable () -> Void = {}) { self.onRead = onRead }
     var reads: Int { lock.withLock { count } }
     func setError(_ value: OSStatus?) { lock.withLock { status = value } }
 
     func token(for endpoint: URL) throws -> String? {
-        try lock.withLock {
+        onRead()
+        return try lock.withLock {
             count += 1
             if let status { throw KeychainError.unexpectedStatus(status) }
             return String(repeating: "x", count: 43)
