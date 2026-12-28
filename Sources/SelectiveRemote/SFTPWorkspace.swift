@@ -917,7 +917,8 @@ struct SFTPWorkspaceView: View {
                 entries,
                 from: source.session.remote.currentPath,
                 sourceSettings: sourceSettings,
-                destinationSettings: destinationSettings
+                destinationSettings: destinationSettings,
+                sourceSessionID: source.session.transfers.sessionID
             )
 
         case (.empty, _):
@@ -1500,7 +1501,7 @@ private struct SFTPWorkspaceLocalPaneView: View {
            !source.remote.isBusy,
            !model.isBusy {
             for provider in remoteProviders {
-                let handler = SFTPMainActorValueHandler<SFTPRemoteDragPayload> { payload in
+                let handler = SFTPMainActorValueHandler<SFTPRemoteDragPayload>(session: source) { payload in
                     source.remote.download(
                         payload: payload,
                         to: destination,
@@ -1522,7 +1523,7 @@ private struct SFTPWorkspaceLocalPaneView: View {
         }
         if !stringProviders.isEmpty {
   for provider in stringProviders {
-      let handler = SFTPMainActorValueHandler<String> { value in
+      let handler = SFTPMainActorValueHandler<String>(session: remoteSource) { value in
           _ = acceptInternalRemoteDrag(
               [value],
               destination: destination
@@ -2026,6 +2027,7 @@ private struct SFTPWorkspaceRemotePaneView: View {
             from: source.remote.currentPath,
             sourceSettings: sourceSettings,
             destinationSettings: destinationSettings,
+            sourceSessionID: source.transfers.sessionID,
             to: destinationDirectory
         )
         return true
@@ -2036,12 +2038,13 @@ private struct SFTPWorkspaceRemotePaneView: View {
         to destinationDirectory: String,
         destinationSettings: SSHConnectionSettings
     ) -> Bool {
+        guard session.settings == destinationSettings else { return false }
         let fileProviders = providers.filter {
   $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier)
         }
         if !fileProviders.isEmpty {
   for provider in fileProviders {
-      let handler = SFTPMainActorValueHandler<URL> { url in
+      let handler = SFTPMainActorValueHandler<URL>(session: session) { url in
           remote.upload(
               localURLs: [url],
               to: destinationDirectory,
@@ -2063,7 +2066,7 @@ private struct SFTPWorkspaceRemotePaneView: View {
         }
         guard !stringProviders.isEmpty else { return false }
         for provider in stringProviders {
-  let handler = SFTPMainActorValueHandler<String> { value in
+  let handler = SFTPMainActorValueHandler<String>(session: session, source: remoteSource) { value in
       _ = acceptInternalRemoteDrag(
           [value],
           to: destinationDirectory,

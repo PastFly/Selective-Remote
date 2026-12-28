@@ -22,7 +22,7 @@ private func waitForSFTPRefresh(_ ready: () -> Bool) async throws {
 
 private func queuedDownload(
     _ file: URL,
-    shouldWrite: @escaping @Sendable (_ resume: Bool) throws -> Bool = { _ in true }
+    shouldWrite: @escaping @Sendable (_ retry: Bool) throws -> Bool = { _ in true }
 ) -> SFTPTransferRequest {
     let data = Data("synthetic download".utf8)
     return SFTPTransferRequest(
@@ -31,12 +31,48 @@ private func queuedDownload(
             source: "/fixture.bin", destination: file.path, totalBytes: Int64(data.count),
             createdAt: Date(), phase: .queued, transferredBytes: 0, bytesPerSecond: 0
         ),
-        operation: { resume, _ in
-            if try shouldWrite(resume) { try data.write(to: file) }
+        operation: { retry, _ in
+            if try shouldWrite(retry) { try data.write(to: file) }
         },
         progressProbe: { nil },
         completion: {}
     )
+}
+
+@Test("A stopping worker still owns its local or remote path", arguments: [true, false], [true, false])
+@MainActor
+func sftpIntegrityStoppingWorker(remote: Bool, clear: Bool) async throws {
+    let queue = SFTPTransferQueue()
+    let profile = UUID()
+    let root = try temporarySFTPFolder()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let url = root.appendingPathComponent("fixture.bin")
+    let entered = OSAllocatedUnfairLock(initialState: false)
+    let release = DispatchSemaphore(value: 0)
+    defer { release.signal() }
+    let initial = remote ? queuedRemoteWrite(for: profile) : queuedDownload(url)
+    queue.enqueue(SFTPTransferRequest(
+        item: initial.item, remoteTarget: initial.remoteTarget,
+        operation: { _, _ in
+            entered.withLock { $0 = true }
+            _ = release.wait(timeout: .now() + 5)
+        }, progressProbe: { nil }, completion: {}
+    ))
+    try await waitForSFTPRefresh { entered.withLock { $0 } }
+    queue.cancel(initial.item.id)
+    if clear { queue.clearFinished() }
+    if remote {
+        #expect(queue.pendingRemoteNames(for: profile, in: "/qa").contains("fixture.bin"))
+    } else {
+        #expect(queue.pendingDownloads(in: root).contains(url))
+    }
+    let next = queuedDownload(root.appendingPathComponent("next"))
+    queue.enqueue(next)
+    #expect(queue.items.last?.phase == .queued)
+    release.signal()
+    try await waitForSFTPRefresh { queue.completedCount == 1 }
+    #expect(queue.pendingRemoteNames(for: profile, in: "/qa").isEmpty)
+    #expect(!queue.pendingDownloads(in: root).contains(url))
 }
 
 @Test("A stalled size lookup cannot hold up a finished transfer or the queue", arguments: [false, true])
@@ -623,8 +659,10 @@ func sftpRetryPreservesNewerFile() async throws {
     queue.enqueue(original)
     queue.cancel(original.item.id)
     let replacement = Data("replacement".utf8)
-    let newer = queuedDownload(target) { resume in
-        guard !resume else { throw CocoaError(.fileWriteUnknown) }
+    let newer = queuedDownload(target) { retry in
+        // Cancel happened before the first worker turn. This is still a retry,
+        // with no authority to resume or replace an item that appeared later.
+        guard retry else { throw CocoaError(.fileWriteUnknown) }
         try replacement.write(to: target, options: .withoutOverwriting)
         return false
     }
@@ -637,6 +675,96 @@ func sftpRetryPreservesNewerFile() async throws {
     #expect(queue.items.map(\.phase) == [.cancelled, .completed])
     #expect(queue.items.first?.errorMessage?.isEmpty == false)
     #expect(try Data(contentsOf: target) == replacement)
+}
+
+@Test("Retry after cancelling before start never authorizes remote Replace")
+@MainActor
+func sftpIntegrityQueuedRetry() async throws {
+    let queue = SFTPTransferQueue()
+    let request = queuedRemoteWrite(for: UUID())
+    let retried = OSAllocatedUnfairLock(initialState: false)
+    queue.enqueue(SFTPTransferRequest(
+        item: request.item, remoteTarget: request.remoteTarget,
+        operation: { retry, _ in retried.withLock { $0 = retry } },
+        progressProbe: { nil }, completion: {}
+    ))
+    queue.cancel(request.item.id)
+    queue.retry(request.item.id)
+    try await waitForSFTPRefresh { queue.completedCount == 1 }
+    #expect(retried.withLock { $0 })
+}
+
+@Test("Two uploads in the same queue cannot both replace the same listed file")
+@MainActor
+func sftpIntegritySamePanel() async throws {
+    let queue = SFTPTransferQueue()
+    let profile = UUID()
+    queue.conflictPolicy = .replace
+    queue.enqueue(queuedRemoteWrite(for: profile))
+    queue.enqueue(queuedRemoteWrite(for: profile, in: "/qa/./"))
+    try await waitForSFTPRefresh { queue.activeCount == 0 }
+    #expect(queue.items.map(\.phase) == [.completed, .failed])
+    #expect(queue.items.last?.errorMessage?.isEmpty == false)
+}
+
+@Test("Retry cannot send data using settings from a disconnected or rebound panel", arguments: [true, false])
+@MainActor
+func sftpIntegrityRetiredSession(disconnect: Bool) async throws {
+    let session = SFTPBrowserSession()
+    var profile = ConnectionProfile(connectionType: .ssh)
+    profile.host = "first.example.invalid"
+    profile.username = "test"
+    session.settings = try SSHConnectionSettings(profile: profile, identity: nil)
+    let unit = queuedRemoteWrite(for: profile.id)
+    let queue = session.transfers
+    queue.enqueue(unit)
+    queue.cancel(unit.item.id)
+    if disconnect { session.disconnect() }
+    profile.host = "second.example.invalid"
+    session.settings = try SSHConnectionSettings(profile: profile, identity: nil)
+    queue.retry(unit.item.id)
+    try await waitForSFTPRefresh { queue.activeCount == 0 }
+    #expect(queue.items.first?.phase == .cancelled)
+    #expect(queue.items.first?.errorMessage?.isEmpty == false)
+}
+
+@Test("A delayed drop is discarded when either pane reconnects", arguments: [true, false])
+@MainActor
+func sftpIntegrityDelayedDrop(changeSource: Bool) throws {
+    let source = SFTPBrowserSession()
+    let destination = SFTPBrowserSession()
+    var profile = ConnectionProfile(connectionType: .ssh)
+    profile.host = "drop.example.invalid"
+    profile.username = "test"
+    let settings = try SSHConnectionSettings(profile: profile, identity: nil)
+    source.settings = settings
+    destination.settings = settings
+    let deliveries = OSAllocatedUnfairLock(initialState: [String]())
+    let handler = SFTPMainActorValueHandler<String>(session: destination, source: source) { value in
+        deliveries.withLock { $0.append(value) }
+    }
+    handler.call("before")
+    let changed = changeSource ? source : destination
+    changed.disconnect()
+    changed.settings = settings
+    handler.call("late")
+    #expect(deliveries.withLock { $0 } == ["before"])
+}
+
+@Test("Ending the source session retires its bridge but not unrelated transfers")
+@MainActor
+func sftpIntegrityRetiredBridge() async throws {
+    let source = SFTPTransferQueue()
+    let target = SFTPTransferQueue()
+    var bridge = queuedRemoteWrite(for: UUID())
+    bridge.sourceSessionID = source.sessionID
+    target.enqueue(bridge)
+    target.enqueue(queuedRemoteWrite(for: UUID()))
+    source.endSession()
+    target.retry(bridge.item.id)
+    try await waitForSFTPRefresh { target.activeCount == 0 }
+    #expect(target.items.map(\.phase) == [.cancelled, .completed])
+    #expect(target.items.first?.errorMessage?.isEmpty == false)
 }
 
 @Test("A completed remote write keeps its name until the refreshed listing arrives")

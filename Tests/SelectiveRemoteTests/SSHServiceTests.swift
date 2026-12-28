@@ -487,17 +487,15 @@ func buildsRecursiveSFTPCommands() throws {
         try SFTPService.uploadCommand(
             localURL: local,
             remotePath: "/srv/file.bin",
-            isDirectory: false,
-            resume: true
-        ) == #"reput -p "/tmp/Local Folder" "/srv/file.bin""#
+            isDirectory: false
+        ) == #"put -p "/tmp/Local Folder" "/srv/file.bin""#
     )
     #expect(
         try SFTPService.downloadCommand(
             remotePath: "/srv/file.bin",
             localURL: local,
-            isDirectory: false,
-            resume: true
-        ) == #"reget -p "/srv/file.bin" "/tmp/Local Folder""#
+            isDirectory: false
+        ) == #"get -p "/srv/file.bin" "/tmp/Local Folder""#
     )
 }
 

@@ -498,11 +498,13 @@ enum SFTPService {
 
     static func list(
         settings: SSHConnectionSettings,
-        directory: String
+        directory: String,
+        control: SFTPProcessControl? = nil
     ) throws -> [SFTPRemoteEntry] {
         let output = try runBatch(
             settings: settings,
-            commands: ["ls -la \(try quotedPath(directory))"]
+            commands: ["ls -la \(try quotedPath(directory))"],
+            control: control
         )
         let entries = parseListing(output, directory: directory)
         if entries.isEmpty, listingContainsUnparsedEntries(output) {
@@ -533,7 +535,6 @@ enum SFTPService {
         remotePath: String,
         localURL: URL,
         isDirectory: Bool = false,
-        resume: Bool = false,
         control: SFTPProcessControl? = nil
     ) throws {
         _ = try runBatch(
@@ -542,8 +543,7 @@ enum SFTPService {
                 try downloadCommand(
                     remotePath: remotePath,
                     localURL: localURL,
-                    isDirectory: isDirectory,
-                    resume: resume
+                    isDirectory: isDirectory
                 )
             ],
             control: control
@@ -553,27 +553,17 @@ enum SFTPService {
     static func upload(
         settings: SSHConnectionSettings,
         localURL: URL,
-        remotePath: String,
-        isDirectory: Bool? = nil,
-        resume: Bool = false,
-        control: SFTPProcessControl? = nil
+        destination: SFTPUploadDestination,
+        retry: Bool,
+        control: SFTPProcessControl
     ) throws {
-        let directory = isDirectory ?? (
-            (try? localURL.resourceValues(forKeys: [.isDirectoryKey]).isDirectory)
-                ?? localURL.hasDirectoryPath
-        )
-        _ = try runBatch(
-            settings: settings,
-            commands: [
-                try uploadCommand(
-                    localURL: localURL,
-                    remotePath: remotePath,
-                    isDirectory: directory,
-                    resume: resume
-                )
-            ],
-            control: control
-        )
+        // Keep the existing lease until staged publication or cleanup has finished.
+        try control.checkCancellation()
+        retainMasterConnection(settings: settings)
+        defer { releaseMasterConnection(settings: settings) }
+        try destination.send(localURL, retry: retry, control: control) { command, current in
+            _ = try runBatch(settings: settings, commands: [command], control: current)
+        }
     }
 
     static func uploadFileContents(
@@ -1249,23 +1239,19 @@ enum SFTPService {
     static func downloadCommand(
         remotePath: String,
         localURL: URL,
-        isDirectory: Bool,
-        resume: Bool = false
+        isDirectory: Bool
     ) throws -> String {
         let flags = isDirectory ? "-pR" : "-p"
-        let verb = resume && !isDirectory ? "reget" : "get"
-        return "\(verb) \(flags) \(try quotedPath(remotePath)) \(try quotedPath(localURL.path))"
+        return "get \(flags) \(try quotedPath(remotePath)) \(try quotedPath(localURL.path))"
     }
 
     static func uploadCommand(
         localURL: URL,
         remotePath: String,
-        isDirectory: Bool,
-        resume: Bool = false
+        isDirectory: Bool
     ) throws -> String {
         let flags = isDirectory ? "-pR" : "-p"
-        let verb = resume && !isDirectory ? "reput" : "put"
-        return "\(verb) \(flags) \(try quotedPath(localURL.path)) \(try quotedPath(remotePath))"
+        return "put \(flags) \(try quotedPath(localURL.path)) \(try quotedPath(remotePath))"
     }
 
     static func uploadFileContentsCommand(
@@ -1324,6 +1310,7 @@ enum SFTPService {
         commands: [String],
         control: SFTPProcessControl? = nil
     ) throws -> String {
+        try control?.checkCancellation()
         guard FileManager.default.isExecutableFile(atPath: executable),
               FileManager.default.isExecutableFile(atPath: sshExecutable)
         else {
@@ -1348,6 +1335,7 @@ enum SFTPService {
         process.standardOutput = output
         process.standardError = output
 
+        try control?.checkCancellation()
         do {
             try process.run()
             control?.attach(process)
@@ -1370,7 +1358,7 @@ enum SFTPService {
         return text
     }
 
-    private static func quotedPath(_ path: String) throws -> String {
+    static func quotedPath(_ path: String) throws -> String {
         guard !path.contains("\0"),
               !path.contains(where: \.isNewline)
         else {
