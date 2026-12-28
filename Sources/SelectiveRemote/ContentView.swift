@@ -2693,7 +2693,8 @@ struct ContentView: View {
             notificationAccountEndpoint = endpoint.absoluteString
         }
         let sourceRevision = notificationCenter.sessionRevision
-        guard let user = try? await cloudClient.currentUser(endpoint: endpoint),
+        let poll = CloudNotificationPoll(client: cloudClient, endpoint: endpoint)
+        guard let user = try? await poll.currentUser(),
               cloudEndpoint == sourceEndpoint, cloudSessionAvailable,
               notificationCenter.sessionRevision == sourceRevision
         else { return }
@@ -2705,7 +2706,7 @@ struct ContentView: View {
             notificationCenter.applySyncSnapshot(syncPresentation.personal)
             notificationCenter.applySyncSnapshot(syncPresentation.team)
         }
-        if let invitations = try? await cloudClient.pendingTeamInvitations(endpoint: endpoint),
+        if let invitations = try? await poll.pendingTeamInvitations(),
            cloudEndpoint == sourceEndpoint, cloudSessionAvailable,
            notificationAccountID == user.id,
            notificationCenter.currentAccountID == user.id,
@@ -2714,8 +2715,9 @@ struct ContentView: View {
                 (id: $0.id, teamID: $0.teamID)
             })
         }
-        async let legacyDevices = try? await cloudClient.pendingDeviceIDs(endpoint: endpoint)
-        guard let signed = try? await cloudClient.deviceTrustRequests(endpoint: endpoint),
+        // A denial on the legacy list must stop the signed-list read before another prompt.
+        let devices = try? await poll.pendingDeviceIDs()
+        guard let signed = try? await poll.deviceTrustRequests(),
               !Task.isCancelled, cloudEndpoint == sourceEndpoint, cloudSessionAvailable,
               notificationAccountID == user.id,
               notificationCenter.currentAccountID == user.id,
@@ -2740,7 +2742,6 @@ struct ContentView: View {
             try? await trust.answerPairedDeviceChallenge(offered)
         }()
 
-        let devices = await legacyDevices
         guard !Task.isCancelled, cloudEndpoint == sourceEndpoint, cloudSessionAvailable,
               notificationCenter.sessionRevision == accountRevision,
               UUID(uuidString: cloudDeviceID) == ownID

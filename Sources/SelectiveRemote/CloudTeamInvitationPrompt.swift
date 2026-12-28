@@ -111,11 +111,12 @@ struct SelectiveRemoteCloudTeamInvitationPrompt: ViewModifier {
             return
         }
         do {
-            let user = try await client.currentUser(endpoint: url)
-            let pending = try await client.pendingTeamInvitations(endpoint: url)
-            guard let confirmed = try? await client.currentUser(endpoint: url),
+            let poll = CloudNotificationPoll(client: client, endpoint: url)
+            let user = try await poll.currentUser()
+            let pending = try await poll.pendingTeamInvitations()
+            guard let confirmed = try? await poll.currentUser(),
                   confirmed.id == user.id,
-                  await client.hasStoredSession(endpoint: url),
+                  await client.hasPollingSession(endpoint: url, epoch: poll.epoch),
                   !Task.isCancelled,
                   endpoint == configuredEndpoint,
                   MacNotificationCenter.shared.sessionRevision == revision else { return }

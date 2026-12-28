@@ -94,6 +94,128 @@ struct CloudSessionAvailabilityTests {
         #expect(store.reads == 3)
     }
 
+    @Test("Notification polling respects a late denial after the session indicator turned on",
+          arguments: [errSecAuthFailed, errSecUserCanceled], [false, true])
+    func notificationDenial(status: OSStatus, restored: Bool) async throws {
+        let store = CountingStore()
+        store.setError(nil)
+        let client = SelectiveRemoteCloudAPIClient(tokenStore: store, dataLoader: { _ in
+            Issue.record("Denied notification refresh must not reach the network")
+            throw URLError(.badURL)
+        })
+        try #require(await availability.check(endpoint: endpoint, deviceID: deviceID, client: client))
+        if restored { availability.didRestoreAccount(at: endpoint) }
+        store.setError(status)
+        for _ in 0..<2 {
+            // Each cycle starts by verifying the current notification account.
+            let poll = CloudNotificationPoll(client: client, endpoint: endpoint)
+            _ = try? await poll.currentUser()
+            _ = try? await poll.pendingTeamInvitations()
+            _ = try? await poll.pendingDeviceIDs()
+            _ = try? await poll.deviceTrustRequests()
+        }
+        #expect(store.reads == 2)
+        store.setError(nil)
+        #expect(await availability.check(endpoint: endpoint, deviceID: deviceID, client: client) == false)
+        #expect(store.reads == 2)
+        #expect(await availability.check(endpoint: endpoint, deviceID: deviceID, client: client, userInitiated: true))
+        #expect(store.reads == 3)
+    }
+
+    @Test("Notification polling retries transient errors and stops when the account changes")
+    func notificationSessionChange() async throws {
+        let store = CountingStore()
+        store.setError(nil)
+        let client = SelectiveRemoteCloudAPIClient(tokenStore: store, dataLoader: { request in
+            #expect(request.url?.path == "/v1/devices")
+            return (Data(#"{"devices":[]}"#.utf8),
+                    HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        })
+        try #require(await availability.check(endpoint: endpoint, deviceID: deviceID, client: client))
+        let poll = CloudNotificationPoll(client: client, endpoint: endpoint)
+        store.setError(errSecNotAvailable)
+        _ = try? await poll.pendingDeviceIDs()
+        store.setError(nil)
+        #expect(try await poll.pendingDeviceIDs().isEmpty)
+        let prior = store.reads
+        SelectiveRemotePublicationLifecycle.invalidate(endpoint: endpoint)
+        await #expect(throws: CancellationError.self) { try await poll.pendingDeviceIDs() }
+        #expect(store.reads == prior)
+    }
+
+    @Test("A canceled device list prevents a second prompt, then an explicit retry reads both lists")
+    func notificationDeviceListDenial() async throws {
+        let store = CountingStore()
+        store.setError(nil)
+        let client = SelectiveRemoteCloudAPIClient(tokenStore: store, dataLoader: { request in
+            let path = request.url?.path
+            #expect(path == "/v1/devices" || path == "/v1/device-trust/requests")
+            let json = path == "/v1/devices" ? #"{"devices":[]}"# : #"{"requests":[]}"#
+            return (Data(json.utf8), HTTPURLResponse(
+                url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil
+            )!)
+        })
+        try #require(await availability.check(endpoint: endpoint, deviceID: deviceID, client: client))
+        let poll = CloudNotificationPoll(client: client, endpoint: endpoint)
+        store.setError(errSecUserCanceled)
+        _ = try? await poll.pendingDeviceIDs()
+        await #expect(throws: CancellationError.self) { try await poll.deviceTrustRequests() }
+        #expect(store.reads == 2)
+        store.setError(nil)
+        try #require(await availability.check(
+            endpoint: endpoint, deviceID: deviceID, client: client, userInitiated: true
+        ))
+        let retry = CloudNotificationPoll(client: client, endpoint: endpoint)
+        #expect(try await retry.pendingDeviceIDs().isEmpty)
+        #expect(try await retry.deviceTrustRequests().isEmpty)
+    }
+
+    @Test("A notification response from before a session reset is discarded", arguments: [false, true])
+    func staleNotificationResponse(restore: Bool) async throws {
+        let store = CountingStore()
+        store.setError(nil)
+        let (started, signal) = AsyncStream.makeStream(of: Void.self)
+        let (resume, finish) = AsyncStream.makeStream(of: Void.self)
+        let client = SelectiveRemoteCloudAPIClient(tokenStore: store, dataLoader: { request in
+            signal.yield()
+            for await _ in resume { break }
+            return (Data(#"{"devices":[]}"#.utf8),
+                    HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        })
+        try #require(await availability.check(endpoint: endpoint, deviceID: deviceID, client: client))
+        let poll = CloudNotificationPoll(client: client, endpoint: endpoint)
+        let pending = Task { try await poll.pendingDeviceIDs() }
+        for await _ in started { break }
+        if restore { availability.didRestoreAccount(at: endpoint) }
+        else { SelectiveRemotePublicationLifecycle.invalidate(endpoint: endpoint) }
+        finish.yield()
+        await #expect(throws: CancellationError.self) { try await pending.value }
+    }
+
+    @Test("Opening notifications during the timer's credential prompt cannot enqueue another read",
+          .timeLimit(.minutes(1)))
+    func overlappingNotificationRefresh() async throws {
+        let (started, signal) = AsyncStream.makeStream(of: Void.self)
+        let release = DispatchSemaphore(value: 0)
+        let store = CountingStore {
+            signal.yield()
+            if release.wait(timeout: .now() + 2) == .timedOut {
+                Issue.record("The second refresh waited for the pending prompt")
+            }
+        }
+        let client = SelectiveRemoteCloudAPIClient(tokenStore: store, dataLoader: { _ in
+            throw URLError(.badURL)
+        })
+        let first = CloudNotificationPoll(client: client, endpoint: endpoint)
+        let second = CloudNotificationPoll(client: client, endpoint: endpoint)
+        let pending = Task { _ = try? await first.currentUser() }
+        for await _ in started { break }
+        _ = try? await second.currentUser()
+        release.signal()
+        await pending.value
+        #expect(store.reads == 1)
+    }
+
     @Test("A background poll after a refusal cannot consume an explicit retry")
     func racingRetry() async {
         let store = CountingStore()

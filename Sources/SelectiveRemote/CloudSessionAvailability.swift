@@ -45,8 +45,10 @@ final class CloudSessionAvailability {
 private final class CloudPollingSessionReads: @unchecked Sendable {
     static let shared = CloudPollingSessionReads()
     private final class Scope {
+        let id = UUID()
         let epoch: UUID
         let admission = NSLock()
+        var notificationClients = Set<ObjectIdentifier>()
         var refusal: OSStatus?
         init(_ epoch: UUID) { self.epoch = epoch }
     }
@@ -61,11 +63,8 @@ private final class CloudPollingSessionReads: @unchecked Sendable {
         }
     }
 
-    func read(
-        endpoint: URL, epoch: UUID, userInitiated: Bool = false,
-        _ operation: () throws -> SelectiveRemoteCloudSessionBinding
-    ) throws -> SelectiveRemoteCloudSessionBinding {
-        let scope = try SelectiveRemotePublicationLifecycle.withCurrent(endpoint: endpoint, expectedEpoch: epoch) {
+    private func currentScope(endpoint: URL, epoch: UUID) throws -> Scope {
+        try SelectiveRemotePublicationLifecycle.withCurrent(endpoint: endpoint, expectedEpoch: epoch) {
             state.withLock {
                 if let current = scopes[endpoint], current.epoch == epoch { return current }
                 let next = Scope(epoch)
@@ -73,6 +72,17 @@ private final class CloudPollingSessionReads: @unchecked Sendable {
                 return next
             }
         }
+    }
+
+    func notificationScopeID(endpoint: URL, epoch: UUID) -> UUID? {
+        try? currentScope(endpoint: endpoint, epoch: epoch).id
+    }
+
+    func read(
+        endpoint: URL, epoch: UUID, userInitiated: Bool = false,
+        _ operation: () throws -> SelectiveRemoteCloudSessionBinding
+    ) throws -> SelectiveRemoteCloudSessionBinding {
+        let scope = try currentScope(endpoint: endpoint, epoch: epoch)
         return try scope.admission.withLock {
             try Task.checkCancellation()
             guard SelectiveRemotePublicationLifecycle.epoch(endpoint: endpoint) == epoch else {
@@ -99,14 +109,38 @@ private final class CloudPollingSessionReads: @unchecked Sendable {
     // The API rechecks its session both before and after a request. Associate a
     // later refusal with the original scope, even if restoration finishes first.
     func observeRefusal<T: Sendable>(
-        for session: SelectiveRemoteCloudSessionBinding, _ operation: @Sendable () async throws -> T
+        endpoint: URL, epoch: UUID, notification: (scopeID: UUID, clientID: ObjectIdentifier)? = nil,
+        _ operation: @Sendable () async throws -> T
     ) async throws -> T {
-        let scope = state.withLock { scopes[session.endpoint] }
+        let scope = state.withLock { scopes[endpoint] }
+        // Opening the center can overlap its timer. Do not enqueue a second
+        // credential read on the same client while the first is unresolved.
+        if let notification {
+            guard let scope, scope.id == notification.scopeID,
+                  state.withLock({ scope.notificationClients.insert(notification.clientID).inserted })
+            else { throw CancellationError() }
+        }
+        defer {
+            if let notification, let scope {
+                _ = state.withLock { scope.notificationClients.remove(notification.clientID) }
+            }
+        }
+        func checkNotification() throws {
+            guard notification != nil else { return }
+            try Task.checkCancellation()
+            guard SelectiveRemotePublicationLifecycle.epoch(endpoint: endpoint) == epoch,
+                  let scope,
+                  state.withLock({ scopes[endpoint] === scope && scope.refusal == nil })
+            else { throw CancellationError() }
+        }
         do {
-            return try await operation()
+            try checkNotification()
+            let result = try await operation()
+            try checkNotification()
+            return result
         } catch let KeychainError.unexpectedStatus(status)
             where status == errSecAuthFailed || status == errSecUserCanceled {
-            if let scope, scope.epoch == session.epoch {
+            if let scope, scope.epoch == epoch {
                 state.withLock { scope.refusal = status }
             }
             throw KeychainError.unexpectedStatus(status)
@@ -116,6 +150,45 @@ private final class CloudPollingSessionReads: @unchecked Sendable {
     func didRestoreAccount(at endpoint: URL) {
         // Detach any in-flight read. Its eventual refusal belongs to its old scope.
         state.withLock { scopes[endpoint] = nil }
+    }
+}
+
+/// The notification timers can outlive the initial successful session check.
+/// Scope only background reads. Each API call still validates its own credentials.
+struct CloudNotificationPoll: Sendable {
+    private let client: SelectiveRemoteCloudAPIClient
+    private let endpoint: URL
+    private let scopeID: UUID?
+    let epoch: UUID
+
+    init(client: SelectiveRemoteCloudAPIClient, endpoint: URL) {
+        self.client = client
+        self.endpoint = endpoint
+        epoch = SelectiveRemotePublicationLifecycle.epoch(endpoint: endpoint)
+        scopeID = CloudPollingSessionReads.shared.notificationScopeID(endpoint: endpoint, epoch: epoch)
+    }
+
+    private func load<T: Sendable>(_ operation: @Sendable () async throws -> T) async throws -> T {
+        guard let scopeID else { throw CancellationError() }
+        return try await CloudPollingSessionReads.shared.observeRefusal(
+            endpoint: endpoint, epoch: epoch, notification: (scopeID, ObjectIdentifier(client)), operation
+        )
+    }
+
+    func currentUser() async throws -> SelectiveRemoteCloudUser {
+        try await load { try await client.currentUser(endpoint: endpoint) }
+    }
+
+    func pendingTeamInvitations() async throws -> [SelectiveRemoteCloudTeamInvitation] {
+        try await load { try await client.pendingTeamInvitations(endpoint: endpoint) }
+    }
+
+    func pendingDeviceIDs() async throws -> [UUID] {
+        try await load { try await client.pendingDeviceIDs(endpoint: endpoint) }
+    }
+
+    func deviceTrustRequests() async throws -> [SelectiveRemoteCloudDeviceTrustRequest] {
+        try await load { try await client.deviceTrustRequests(endpoint: endpoint) }
     }
 }
 
@@ -129,7 +202,7 @@ extension SelectiveRemoteCloudAPIClient {
     }
 
     func pollPersonalVault(session: SelectiveRemoteCloudSessionBinding) async throws -> SelectiveRemoteCloudPersonalVault {
-        try await CloudPollingSessionReads.shared.observeRefusal(for: session) {
+        try await CloudPollingSessionReads.shared.observeRefusal(endpoint: session.endpoint, epoch: session.epoch) {
             try await self.personalVault(endpoint: session.endpoint, session: session)
         }
     }
