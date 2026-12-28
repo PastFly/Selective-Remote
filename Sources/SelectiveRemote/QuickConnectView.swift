@@ -4,6 +4,14 @@ enum QuickConnectAction {
     case terminal
     case sftp
     case connect
+
+    func isSupported(by type: ConnectionType) -> Bool {
+        switch self {
+        case .terminal: type != .rdp
+        case .sftp: type == .ssh
+        case .connect: type == .rdp
+        }
+    }
 }
 
 struct QuickConnectView: View {
@@ -383,7 +391,7 @@ struct QuickConnectView: View {
                     }
                     Spacer()
                     if profile.connectionType != .rdp {
-                        Button("Terminal") { open(profile.id, .terminal) }
+                        Button(MainArea.terminal.title) { open(profile.id, .terminal) }
                             .buttonStyle(.bordered)
                         if profile.connectionType == .ssh {
                             Button("SFTP") { open(profile.id, .sftp) }
