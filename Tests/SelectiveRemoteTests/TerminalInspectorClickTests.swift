@@ -18,9 +18,12 @@ func terminalInspectorClickActions() throws {
         profileID: TerminalCommandHistoryStore.globalSnippetLibraryID, targetProfileIDs: []
     ))
     var actions = [String]()
-    func inspector(_ mode: TerminalWorkspaceInspectorMode, running: Bool, pane: UUID? = nil) -> some View {
+    func inspector(
+        _ mode: TerminalWorkspaceInspectorMode, running: Bool, pane: UUID? = nil,
+        owner: UUID? = nil, language: String = "en", activity: ControlActiveState = .key
+    ) -> some View {
         TerminalWorkspaceInspector(
-            store: store, mode: mode, profileID: profile, paneID: pane ?? profile, terminalTitle: "Test",
+            store: store, mode: mode, profileID: owner ?? profile, paneID: pane ?? profile, terminalTitle: "Test",
             sessionIsRunning: running, remoteContext: .empty, selectMode: { _ in },
             refreshRemoteContext: {}, close: {},
             insert: { actions.append("insert \($0)") },
@@ -29,6 +32,8 @@ func terminalInspectorClickActions() throws {
             openSnippetLibrary: {}
         )
         .frame(width: 380, height: 550)
+        .environment(\.locale, Locale(identifier: language))
+        .environment(\.controlActiveState, activity)
     }
     let host = NSHostingView(rootView: inspector(.snippets, running: true))
     let window = NSWindow(contentRect: NSRect(x: -4000, y: -4000, width: 380, height: 550),
@@ -71,6 +76,21 @@ func terminalInspectorClickActions() throws {
         RunLoop.current.run(until: Date().addingTimeInterval(0.1))
         try click(2, y: y)
         #expect(actions.isEmpty)
+    }
+    // Keep the same snippet ID and pane. Only its recipient or UI context changes.
+    for change in ["profile", "language", "window", "disconnect"] {
+        host.rootView = inspector(.snippets, running: true)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        try click(1, y: 205) {
+            host.rootView = inspector(
+                .snippets, running: change != "disconnect",
+                owner: change == "profile" ? UUID() : nil,
+                language: change == "language" ? "ru" : "en",
+                activity: change == "window" ? .inactive : .key
+            )
+            window.layoutIfNeeded()
+        }
+        #expect(actions.isEmpty, "Pending click survived \(change)")
     }
     // A line break sent to a PTY can submit the preceding line even without a final Return.
     let script = "status\nstatus"

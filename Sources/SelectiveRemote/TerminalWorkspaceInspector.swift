@@ -91,6 +91,7 @@ private enum TerminalWorkspaceInspectorFeedback {
 struct TerminalWorkspaceInspector: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.locale) private var locale
+    @Environment(\.controlActiveState) private var windowActivity
     @ObservedObject var store: TerminalCommandHistoryStore
 
     let mode: TerminalWorkspaceInspectorMode
@@ -306,6 +307,16 @@ struct TerminalWorkspaceInspector: View {
         }
     }
 
+    // Invalidate only the gesture when its recipient or window changes during
+    // click recognition. Keep the scroll position and keyboard focus intact.
+    private struct ClickContext: Hashable {
+        let profile: UUID
+        let command: String
+        let locale: Locale
+        let activity: ControlActiveState
+        let running: Bool
+    }
+
     // A Button plus a simultaneous double tap also inserted the command after running it.
     // Wait for the click count before sending anything to the active shell.
     private func commandAction<Label: View>(_ command: String, @ViewBuilder label: () -> Label) -> some View {
@@ -316,6 +327,10 @@ struct TerminalWorkspaceInspector: View {
                 case .second: insertCommand(command)
                 }
             })
+            .id(ClickContext(
+                profile: profileID, command: command, locale: locale,
+                activity: windowActivity, running: sessionIsRunning
+            ))
             .focusable(interactions: .activate)
             .onKeyPress(keys: [.space, .return], phases: .down) { _ in
                 insertCommand(command)
