@@ -2643,6 +2643,7 @@ struct ContentView: View {
 
     @MainActor
     private func refreshCloudSessionAvailability(
+        userInitiated: Bool = false,
         completion: @escaping @MainActor (Bool) -> Void = { _ in }
     ) {
         let request = UUID()
@@ -2652,7 +2653,9 @@ struct ContentView: View {
         Task { @MainActor in
             let available: Bool
             if let endpoint {
-                available = await cloudClient.hasStoredSession(endpoint: endpoint)
+                available = await CloudSessionAvailability.shared.check(
+                    endpoint: endpoint, deviceID: cloudDeviceID, client: cloudClient, userInitiated: userInitiated
+                )
             } else {
                 available = false
             }
@@ -2670,7 +2673,7 @@ struct ContentView: View {
     }
 
     private func openCloudManagement() {
-        refreshCloudSessionAvailability { available in
+        refreshCloudSessionAvailability(userInitiated: true) { available in
             if available { openWindow(id: SelectiveRemoteWindowID.teams) }
             else { showsCloudOnboarding = true }
         }
@@ -2758,7 +2761,7 @@ struct ContentView: View {
     }
 
     private func openCloudDevices() {
-        refreshCloudSessionAvailability { available in
+        refreshCloudSessionAvailability(userInitiated: true) { available in
             if available {
                 showsDeviceTrust = true
                 return
@@ -2780,7 +2783,7 @@ struct ContentView: View {
         case .syncError, .conflict:
             showsSyncCenter = true
         case .failClosed, .wrapperIssue, .accessGained, .accessLost:
-            refreshCloudSessionAvailability { available in
+            refreshCloudSessionAvailability(userInitiated: true) { available in
                 if available { openWindow(id: SelectiveRemoteWindowID.teams) }
                 else { showsSyncCenter = true }
             }
