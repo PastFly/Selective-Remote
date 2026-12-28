@@ -94,6 +94,91 @@ struct CloudSessionAvailabilityTests {
         #expect(store.reads == 3)
     }
 
+    @Test("Team publication refusal after preflight blocks only automatic session reads",
+          arguments: [errSecAuthFailed, errSecUserCanceled, errSecNotAvailable])
+    func teamPublicationRefusal(status: OSStatus) async throws {
+        let store = CountingStore(initialSuccesses: 1)
+        store.setError(status)
+        let client = SelectiveRemoteCloudAPIClient(tokenStore: store, dataLoader: { _ in
+            Issue.record("Denied publication must not send a request")
+            throw URLError(.badURL)
+        })
+        let team = SelectiveRemoteTeamVaultAutoSync(
+            remote: client, identityManager: .init(store: store),
+            snapshotStore: { Issue.record("Unexpected snapshot access"); throw CancellationError() },
+            snapshotConsumer: { _ in }
+        )
+        let id = try #require(UUID(uuidString: deviceID))
+        do {
+            _ = try await team.synchronizeOnce(endpoint: endpoint, deviceID: id)
+            Issue.record("Expected a second-read refusal")
+        } catch KeychainError.unexpectedStatus(let actual) {
+            #expect(actual == status)
+        }
+        try #require(store.reads == 2)
+        store.setError(nil)
+        let automatic = await availability.check(endpoint: endpoint, deviceID: deviceID, client: client)
+        if status == errSecNotAvailable {
+            #expect(automatic && store.reads == 3)
+            return
+        }
+        try #require(!automatic && store.reads == 2)
+        let report = try await team.synchronizeOnce(endpoint: endpoint, deviceID: id)
+        #expect(report.synchronizedVaults == 0)
+        #expect(store.reads == 2)
+        #expect(await availability.check(endpoint: endpoint, deviceID: deviceID, client: client, userInitiated: true))
+        #expect(store.reads == 3)
+    }
+
+    @Test("Restoring an account cancels the stale Team read but keeps the next poll scheduled")
+    func teamPollAfterRestore() async throws {
+        let store = CountingStore()
+        store.setError(nil)
+        let client = SelectiveRemoteCloudAPIClient(tokenStore: store, dataLoader: { _ in
+            Issue.record("A detached polling scope must not start a request")
+            throw URLError(.badURL)
+        })
+        let id = try #require(UUID(uuidString: deviceID))
+        let task = Task { [availability, endpoint] in
+            await SelectiveRemoteTeamVaultAutoSync.poll(interval: .milliseconds(5)) {
+                let epoch = SelectiveRemotePublicationLifecycle.epoch(endpoint: endpoint)
+                let available = await client.hasPollingSession(endpoint: endpoint, epoch: epoch)
+                guard available, store.reads == 1 else {
+                    #expect(available && store.reads == 2)
+                    // Cancel the actual worker, as stop() would.
+                    withUnsafeCurrentTask { $0?.cancel() }
+                    return
+                }
+                await availability.didRestoreAccount(at: endpoint)
+                do {
+                    _ = try await client.pollTeamPublicationSession(endpoint: endpoint, deviceID: id, epoch: epoch)
+                    Issue.record("Expected detached session to be canceled")
+                } catch is CancellationError {
+                    #expect(store.reads == 1)
+                    throw CancellationError()
+                }
+            }
+        }
+        await task.value
+        #expect(store.reads == 2)
+    }
+
+    @Test("A Personal poll captured before a refusal cannot read again after it")
+    func personalPollAfterRefusal() async throws {
+        let store = CountingStore()
+        store.setError(nil)
+        let client = SelectiveRemoteCloudAPIClient(tokenStore: store, dataLoader: { _ in
+            Issue.record("Unexpected request after background refusal")
+            throw URLError(.badURL)
+        })
+        let session = try await client.sessionBinding(endpoint: endpoint)
+        store.setError(errSecUserCanceled)
+        try #require(await availability.check(endpoint: endpoint, deviceID: deviceID, client: client) == false)
+        try #require(store.reads == 2)
+        _ = try? await client.pollPersonalVault(session: session)
+        #expect(store.reads == 2)
+    }
+
     @Test("Notification polling respects a late denial after the session indicator turned on",
           arguments: [errSecAuthFailed, errSecUserCanceled], [false, true])
     func notificationDenial(status: OSStatus, restored: Bool) async throws {
@@ -313,7 +398,11 @@ private final class CountingStore: SelectiveRemoteCloudTokenStore, @unchecked Se
     private var count = 0
     private var status: OSStatus? = errSecAuthFailed
 
-    init(onRead: @escaping @Sendable () -> Void = {}) { self.onRead = onRead }
+    private let initialSuccesses: Int
+    init(initialSuccesses: Int = 0, onRead: @escaping @Sendable () -> Void = {}) {
+        self.initialSuccesses = initialSuccesses
+        self.onRead = onRead
+    }
     var reads: Int { lock.withLock { count } }
     func setError(_ value: OSStatus?) { lock.withLock { status = value } }
 
@@ -321,7 +410,7 @@ private final class CountingStore: SelectiveRemoteCloudTokenStore, @unchecked Se
         onRead()
         return try lock.withLock {
             count += 1
-            if let status { throw KeychainError.unexpectedStatus(status) }
+            if let status, count > initialSuccesses { throw KeychainError.unexpectedStatus(status) }
             return String(repeating: "x", count: 43)
         }
     }

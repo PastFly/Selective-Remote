@@ -125,19 +125,25 @@ private final class CloudPollingSessionReads: @unchecked Sendable {
                 _ = state.withLock { scope.notificationClients.remove(notification.clientID) }
             }
         }
-        func checkNotification() throws {
-            guard notification != nil else { return }
+        func checkScope() throws {
             try Task.checkCancellation()
             guard SelectiveRemotePublicationLifecycle.epoch(endpoint: endpoint) == epoch,
-                  let scope,
-                  state.withLock({ scopes[endpoint] === scope && scope.refusal == nil })
+                  let scope, scope.epoch == epoch
             else { throw CancellationError() }
+            try state.withLock {
+                guard scopes[endpoint] === scope else { throw CancellationError() }
+                if let status = scope.refusal {
+                    if notification != nil { throw CancellationError() }
+                    throw KeychainError.unexpectedStatus(status)
+                }
+            }
         }
+        // A different poll may have received a denial since our preflight.
+        // Only a fresh error from the operation may latch a new refusal.
+        try checkScope()
+        let result: T
         do {
-            try checkNotification()
-            let result = try await operation()
-            try checkNotification()
-            return result
+            result = try await operation()
         } catch let KeychainError.unexpectedStatus(status)
             where status == errSecAuthFailed || status == errSecUserCanceled {
             if let scope, scope.epoch == epoch {
@@ -145,6 +151,8 @@ private final class CloudPollingSessionReads: @unchecked Sendable {
             }
             throw KeychainError.unexpectedStatus(status)
         }
+        try checkScope()
+        return result
     }
 
     func didRestoreAccount(at endpoint: URL) {
@@ -199,6 +207,14 @@ extension SelectiveRemoteCloudAPIClient {
         ) {
             try sessionBinding(endpoint: endpoint, expectedEpoch: epoch)
         }) != nil
+    }
+
+    func pollTeamPublicationSession(
+        endpoint: URL, deviceID: UUID, epoch: UUID
+    ) async throws -> SelectiveRemotePublicationSession? {
+        try await CloudPollingSessionReads.shared.observeRefusal(endpoint: endpoint, epoch: epoch) {
+            try await self.publicationSession(endpoint: endpoint, deviceID: deviceID)
+        }
     }
 
     func pollPersonalVault(session: SelectiveRemoteCloudSessionBinding) async throws -> SelectiveRemoteCloudPersonalVault {
