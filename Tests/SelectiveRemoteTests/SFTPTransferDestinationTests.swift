@@ -20,12 +20,18 @@ private func disposableDirectory() throws -> URL {
 }
 
 // Both ends are system OpenSSH processes joined by pipes. No account, network or listener.
-private func batch(_ line: String, in root: URL) throws {
+private enum ServerPolicy: String {
+    case writable = ""
+    case denyRead = " -P read"
+    case readOnly = " -R"
+}
+
+private func batch(_ line: String, in root: URL, policy: ServerPolicy = .writable) throws {
     let process = Process()
     process.executableURL = URL(fileURLWithPath: "/usr/bin/sftp")
     process.currentDirectoryURL = root
     process.environment = ["HOME": root.path, "PATH": "/usr/bin:/bin", "LC_ALL": "C"]
-    process.arguments = ["-D", "/usr/libexec/sftp-server", "-F", "/dev/null", "-b", "-"]
+    process.arguments = ["-D", "/usr/libexec/sftp-server" + policy.rawValue, "-F", "/dev/null", "-b", "-"]
     let input = Pipe()
     process.standardInput = input
     process.standardOutput = FileHandle.nullDevice
@@ -35,6 +41,45 @@ private func batch(_ line: String, in root: URL) throws {
     try process.run()
     process.waitUntilExit()
     if process.terminationStatus != 0 { throw CocoaError(.fileWriteUnknown) }
+}
+
+@Test("OpenSSH denies READ, staged PUT or final RENAME without losing the previous bytes",
+      arguments: ["read", "put", "rename"])
+func sftpIntegrityOpenSSHDenial(step: String) throws {
+    let root = try disposableDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let file = root.appendingPathComponent("target")
+    let source = root.appendingPathComponent("source")
+    try sentinel.write(to: file)
+    try replacement.write(to: source)
+    let restriction: ServerPolicy = step == "read" ? .denyRead : .readOnly
+    try batch("ls -la .", in: root, policy: restriction)
+    var denied = false
+    func attempt(_ command: String) throws {
+        let restrict = command.hasPrefix((step == "read" ? "get" : step) + " ")
+        do {
+            try batch(command, in: root, policy: restrict ? restriction : .writable)
+        } catch {
+            // Cleanup may also report a missing payload after a denied PUT.
+            if restrict { denied = true }
+            throw error
+        }
+    }
+    #expect(throws: CocoaError.self) {
+        if step == "read" {
+            let download = SFTPDownloadDestination(url: file, isDirectory: false, replace: true)
+            try download.receive(control: SFTPProcessControl()) { output in
+                try attempt(SFTPService.downloadCommand(remotePath: "source", localURL: output, isDirectory: false))
+            }
+        } else {
+            let upload = SFTPUploadDestination(path: "target", isDirectory: false, localSource: source) { _ in true }
+            try upload.send(source, retry: false, control: SFTPProcessControl()) { cmd, _ in try attempt(cmd) }
+        }
+    }
+    #expect(denied)
+    try verifyFile(file, matches: sentinel)
+    try verifyFile(source, matches: replacement)
+    #expect(try FileManager.default.contentsOfDirectory(atPath: root.path).sorted() == ["source", "target"])
 }
 
 @Test("Replace keeps the original download through denied reads and cancellation")
