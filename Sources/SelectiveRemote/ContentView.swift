@@ -35,9 +35,10 @@ enum RDPSystemSettings {
     static func afterDismissal(of sheet: NSWindow?, perform: @escaping @MainActor () async -> Void) {
         Task { @MainActor in
             if let parent = sheet?.sheetParent {
+                // Swift 6.0 cannot send Notification across the main actor boundary.
                 let ended = NotificationCenter.default.notifications(
                     named: NSWindow.didEndSheetNotification, object: parent
-                )
+                ).map { @Sendable _ in () }
                 for await _ in ended { break }
             }
             await perform()
