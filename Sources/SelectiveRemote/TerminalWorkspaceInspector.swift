@@ -84,6 +84,7 @@ private enum TerminalWorkspaceInspectorFeedback {
 
 struct TerminalWorkspaceInspector: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.locale) private var locale
     @ObservedObject var store: TerminalCommandHistoryStore
 
     let mode: TerminalWorkspaceInspectorMode
@@ -123,9 +124,7 @@ struct TerminalWorkspaceInspector: View {
     }
 
     private var catalogEntries: [TerminalBuiltInCommand] {
-        TerminalBuiltInCommandCatalog.entries.filter { entry in
-            matchesQuery(entry)
-        }
+        Self.catalogEntries(locale: locale, normalizedQuery: normalizedQuery)
     }
 
     private var remoteEntries: [TerminalRemoteSuggestion] {
@@ -426,22 +425,26 @@ struct TerminalWorkspaceInspector: View {
         }
     }
 
+    static func commandLabel(command: String, description: String, category: String) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(command)
+                .font(.callout.monospaced())
+                .foregroundStyle(.primary)
+                .lineLimit(3)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Text("\(category) · \(description)")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .lineLimit(2)
+        }
+    }
+
     private func commandRow(command: String, description: String, category: String) -> some View {
         Button { insertCommand(command) } label: {
-            VStack(alignment: .leading, spacing: 5) {
-                Text(command)
-                    .font(.callout.monospaced())
-                    .foregroundStyle(.primary)
-                    .lineLimit(3)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                Text("\(category) · \(description)")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
-            }
-            .padding(10)
-            .background(rowBackground, in: RoundedRectangle(cornerRadius: 10))
-            .contentShape(Rectangle())
+            Self.commandLabel(command: command, description: description, category: category)
+                .padding(10)
+                .background(rowBackground, in: RoundedRectangle(cornerRadius: 10))
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .simultaneousGesture(TapGesture(count: 2).onEnded { runCommand(command) })
@@ -601,12 +604,15 @@ struct TerminalWorkspaceInspector: View {
             : UpdateLocalization.text(ru: "Поиск команд", en: "Search Commands")
     }
 
-    private func matchesQuery(_ entry: TerminalBuiltInCommand) -> Bool {
-        normalizedQuery.isEmpty
-            || entry.command.localizedLowercase.contains(normalizedQuery)
-            || entry.description.localizedLowercase.contains(normalizedQuery)
-            || entry.category.localizedLowercase.contains(normalizedQuery)
-            || entry.keywords.localizedLowercase.contains(normalizedQuery)
+    static func catalogEntries(locale: Locale, normalizedQuery: String) -> [TerminalBuiltInCommand] {
+        let entries = TerminalBuiltInCommandCatalog.entries(english: locale.identifier.lowercased().hasPrefix("en"))
+        guard !normalizedQuery.isEmpty else { return entries }
+        return entries.filter { entry in
+            entry.command.localizedLowercase.contains(normalizedQuery)
+                || entry.description.localizedLowercase.contains(normalizedQuery)
+                || entry.category.localizedLowercase.contains(normalizedQuery)
+                || entry.keywords.localizedLowercase.contains(normalizedQuery)
+        }
     }
 
     private func insertCommand(_ command: String) {

@@ -503,7 +503,7 @@ struct ForwardingManagerView: View {
         VStack(alignment: .leading, spacing: compact ? 12 : 16) {
             header
             publishedForwardingSection
-            summary(snapshot, compact: compact)
+            Self.summary(snapshot, compact: compact)
             if compact {
                 toolbar(items: items)
                 compactTunnelList(items: items, now: now)
@@ -612,80 +612,84 @@ struct ForwardingManagerView: View {
         .fixedSize(horizontal: true, vertical: false)
     }
 
-    private func summary(
+    static func summary(
         _ snapshot: ForwardingManagerSnapshot,
-        compact: Bool
+        compact: Bool,
+        english: Bool = UpdateLocalization.usesEnglish
     ) -> some View {
-        LazyVGrid(
+        func total(_ count: Int) -> String {
+            english ? "of \(count) total" : "из \(count) всего"
+        }
+        return LazyVGrid(
             columns: [GridItem(.adaptive(minimum: compact ? 125 : 155), spacing: 12)],
             alignment: .leading,
             spacing: 12
         ) {
             statCard(
-                title: ForwardingManagerCopy.summaryTitle(.active),
+                title: ForwardingManagerCopy.summaryTitle(.active, english: english),
                 value: snapshot.activeCount,
-                detail: UpdateLocalization.text(ru: "из \(snapshot.items.count) всего", en: "of \(snapshot.items.count) total"),
+                detail: total(snapshot.items.count),
                 systemImage: "arrow.left.arrow.right",
                 color: .green
             )
             statCard(
-                title: ForwardingManagerCopy.summaryTitle(.profile),
+                title: ForwardingManagerCopy.summaryTitle(.profile, english: english),
                 value: snapshot.profileActiveCount,
-                detail: UpdateLocalization.text(ru: "из \(snapshot.profileCount) всего", en: "of \(snapshot.profileCount) total"),
+                detail: total(snapshot.profileCount),
                 systemImage: "person.crop.square",
                 color: .blue
             )
             statCard(
-                title: ForwardingManagerCopy.summaryTitle(.independent),
+                title: ForwardingManagerCopy.summaryTitle(.independent, english: english),
                 value: snapshot.independentActiveCount,
-                detail: UpdateLocalization.text(ru: "из \(snapshot.independentCount) всего", en: "of \(snapshot.independentCount) total"),
+                detail: total(snapshot.independentCount),
                 systemImage: "shippingbox",
                 color: .indigo
             )
             statCard(
-                title: ForwardingManagerCopy.summaryTitle(.errors),
+                title: ForwardingManagerCopy.summaryTitle(.errors, english: english),
                 value: snapshot.errorCount,
-                detail: ForwardingManagerCopy.errorDetail(hasErrors: snapshot.errorCount > 0),
+                detail: ForwardingManagerCopy.errorDetail(hasErrors: snapshot.errorCount > 0, english: english),
                 systemImage: "exclamationmark.triangle.fill",
                 color: snapshot.errorCount == 0 ? .secondary : .red
             )
         }
     }
 
-    private func statCard(
+    private static func statCard(
         title: String,
         value: Int,
         detail: String,
         systemImage: String,
         color: Color
     ) -> some View {
-        HStack(spacing: 12) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    .fill(color.opacity(0.13))
+        // The narrowest grid cell is 125 pt. Keep both labels out of the icon row.
+        VStack(alignment: .leading, spacing: 5) {
+            Text(title)
+                .font(.caption.weight(.medium))
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, minHeight: 28, alignment: .topLeading)
+#if DEBUG
+                .background(SelectiveRemoteLayoutProbe(name: "tunnels.summary.title"))
+#endif
+            HStack(spacing: 8) {
                 Image(systemName: systemImage)
-                    .font(.system(size: 18, weight: .semibold))
+                    .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(color)
-            }
-            .frame(width: 42, height: 42)
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
-                    .minimumScaleFactor(0.82)
-                    .layoutPriority(1)
+                    .frame(width: 26, height: 26)
+                    .background(color.opacity(0.13), in: RoundedRectangle(cornerRadius: 7))
+                    .accessibilityHidden(true)
                 Text("\(value)")
                     .font(.title2.bold().monospacedDigit())
-                Text(detail)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
             }
-            Spacer(minLength: 0)
+            Text(detail)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(13)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(10)
+        .accessibilityElement(children: .combine)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: 14, style: .continuous)

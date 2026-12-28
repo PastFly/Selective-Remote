@@ -292,14 +292,15 @@
         });
     }
 
-    const builtInCommandCatalog = (window.selectiveTerminalCommandCatalog || [])
+    const localizedCatalog = () => (window.selectiveTerminalCommandCatalog?.(snippetLanguage) || [])
         .map((entry, index) => ({
-        ...entry,
-        id: `catalog-${index}`,
-        source: "catalog",
-        useCount: 0,
-        lastUsedAt: 0
-    }));
+            ...entry,
+            id: `catalog-${index}`,
+            source: "catalog",
+            useCount: 0,
+            lastUsedAt: 0
+        }));
+    let builtInCommandCatalog = localizedCatalog();
 
     let historyEntries = [];
     let historyEnabled = true;
@@ -2262,8 +2263,19 @@
                 : button.dataset.action;
             button.textContent = snippetText(key);
         });
-        if (panelMode === "snippets") {
-            renderSnippetsPanel();
+        builtInCommandCatalog = localizedCatalog();
+        if (!suggestionsElement.hidden) {
+            const selected = currentSuggestions[selectedSuggestionIndex];
+            renderSuggestions();
+            if (selected) {
+                selectedSuggestionIndex = currentSuggestions.findIndex(entry =>
+                    entry.id === selected.id && entry.command === selected.command
+                );
+                updateSelectedSuggestion();
+            }
+        }
+        if (panelMode !== "hidden") {
+            renderHistoryPanel();
         }
     };
 
