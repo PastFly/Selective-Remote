@@ -19,6 +19,20 @@ enum SFTPServiceError: LocalizedError, Sendable {
         ))
     }
 
+    // The master has already authenticated. A file or directory can still deny access.
+    static func batchFailure(status: Int32, output: String) -> SFTPServiceError {
+        let message = output.trimmingCharacters(in: .whitespacesAndNewlines)
+        if status == 1, message == "Permission denied" || message.hasSuffix(": Permission denied") {
+            return .commandFailed(UpdateLocalization.text(
+                ru: "Нет доступа к файлу или папке. Проверьте права на чтение и запись.",
+                en: "Access to the file or folder was denied. Check read and write permissions."
+            ))
+        }
+        return .commandFailed(message.isEmpty
+            ? UpdateLocalization.text(ru: "команда завершилась с кодом \(status)", en: "command exited with code \(status)")
+            : String(message.suffix(4_000)))
+    }
+
     var errorDescription: String? {
         switch self {
         case .executableUnavailable:
@@ -1191,7 +1205,9 @@ enum SFTPService {
                 "-o", "ServerAliveCountMax=3"
             ]
         }
-        arguments.append(settings.host)
+        // SSH BatchMode only suppresses prompts. SFTP needs its own batch mode
+        // to fail the process when a command read from stdin fails.
+        arguments += ["-b", "-", settings.host]
         return arguments
     }
 
@@ -1349,14 +1365,7 @@ enum SFTPService {
         control?.detach(process)
         let text = String(data: data, encoding: .utf8) ?? ""
         guard process.terminationStatus == 0 else {
-            let message = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            if message.localizedCaseInsensitiveContains("Permission denied") {
-                throw SFTPServiceError.authenticationRequired
-            }
-            throw SFTPServiceError.commandFailed(
-                message.isEmpty ? UpdateLocalization.text(ru: "команда завершилась с кодом \(process.terminationStatus)", en: "command exited with code \(process.terminationStatus)")
-                    : String(message.suffix(4_000))
-            )
+            throw SFTPServiceError.batchFailure(status: process.terminationStatus, output: text)
         }
         return text
     }

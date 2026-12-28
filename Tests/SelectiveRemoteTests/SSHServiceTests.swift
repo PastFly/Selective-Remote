@@ -110,10 +110,11 @@ func reusesActiveSSHControlSocketForSFTP() throws {
     #expect(arguments.contains("BatchMode=yes"))
     #expect(!arguments.contains("ControlMaster=auto"))
     #expect(!arguments.contains("NumberOfPasswordPrompts=1"))
-    #expect(!arguments.contains("-b"))
+    #expect(arguments.suffix(3).elementsEqual(["-b", "-", settings.host]))
     #expect(controlPath.utf8.count < 100)
 
     let masterArguments = SFTPService.persistentMasterArguments(settings: settings)
+    #expect(!masterArguments.contains("-b"))
     #expect(masterArguments.contains("ControlPath=\(controlPath)"))
     #expect(masterArguments.contains("ControlMaster=yes"))
     #expect(masterArguments.contains("ControlPersist=600"))
