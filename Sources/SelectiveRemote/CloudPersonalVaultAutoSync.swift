@@ -590,8 +590,8 @@ actor SelectiveRemotePersonalVaultAutoSync {
         guard let material = try keyStore.material(endpoint: endpoint, deviceID: deviceID)
         else { return .setupRequired }
         if !material.allowsUpload, !compareInitialImport { return .initialDownloadRequired(nil) }
-        let remote = try await client.personalVault(endpoint: endpoint, session: session)
-        guard await client.hasStoredSession(endpoint: endpoint),
+        let remote = try await client.pollPersonalVault(session: session)
+        guard await client.hasPollingSession(endpoint: endpoint, epoch: sessionEpoch),
               SelectiveRemotePublicationLifecycle.epoch(endpoint: endpoint) == sessionEpoch,
               try keyStore.material(endpoint: endpoint, deviceID: deviceID) == material
         else { return .unavailable }

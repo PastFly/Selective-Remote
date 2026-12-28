@@ -162,6 +162,39 @@ struct PersonalVaultAutoSyncCheckTests {
         #expect(tokenStore.reads.count == 2)
     }
 
+    @Test("Session refusal during a Vault request suppresses the next background poll",
+          arguments: [2, 3, 4])
+    func inboundCheckRemembersLateRefusal(deniedRead: Int) async throws {
+        let endpoint = URL(string: "https://session-late-\(UUID()).example.invalid")!
+        let fixture = try PersonalCheckFixture(remoteRevision: 5)
+        let tokenStore = PersonalCheckReadOnlySession(
+            failure: .unexpectedStatus(errSecUserCanceled), firstDeniedRead: deniedRead
+        )
+        let client = SelectiveRemoteCloudAPIClient(tokenStore: tokenStore, dataLoader: { request in
+            #expect(deniedRead > 2)
+            fixture.requests.record()
+            let response = try #require(HTTPURLResponse(
+                url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil
+            ))
+            return (fixture.remote.body, response)
+        })
+        let sync = SelectiveRemotePersonalVaultAutoSync(client: client, keyStore: fixture.keys)
+        for attempt in 0..<2 {
+            do {
+                let result = try await sync.checkForChanges(endpoint: endpoint, deviceID: Self.deviceID)
+                // A failed final availability check has always returned .unavailable.
+                guard deniedRead == 4, attempt == 0, case .unavailable = result else {
+                    Issue.record("Expected the original Keychain refusal")
+                    return
+                }
+            } catch KeychainError.unexpectedStatus(let status) {
+                #expect(status == errSecUserCanceled)
+            }
+            #expect(tokenStore.reads.count == deniedRead)
+            #expect(fixture.requests.count == (deniedRead == 2 ? 0 : 1))
+        }
+    }
+
     @Test("An inbound check propagates Keychain refusal without treating it as a signed-out session")
     func inboundCheckPropagatesKeychainRefusal() async throws {
         let endpoint = URL(string: "https://session-refused-\(UUID()).example.invalid")!
@@ -962,10 +995,11 @@ private final class PersonalCheckRequests: @unchecked Sendable {
 private struct PersonalCheckReadOnlySession: SelectiveRemoteCloudTokenStore {
     let reads = PersonalCheckRequests()
     var failure: KeychainError? = nil
+    var firstDeniedRead = 1
 
     func token(for endpoint: URL) throws -> String? {
         reads.record()
-        if let failure { throw failure }
+        if let failure, reads.count >= firstDeniedRead { throw failure }
         return String(repeating: "t", count: 43)
     }
 

@@ -140,6 +140,9 @@ struct CloudSessionAvailabilityTests {
         ready.setError(nil)
         let second = SelectiveRemoteCloudAPIClient(tokenStore: ready)
         #expect(await availability.check(endpoint: other, deviceID: deviceID, client: second))
+        if !changeSession {
+            #expect(await availability.check(endpoint: endpoint, deviceID: deviceID, client: second))
+        }
         finish.signal()
         #expect(await pending.value == false)
         #expect(await availability.check(endpoint: endpoint, deviceID: deviceID, client: second))

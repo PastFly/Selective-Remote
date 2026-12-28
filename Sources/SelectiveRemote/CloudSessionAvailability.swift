@@ -6,7 +6,7 @@ import Security
 @MainActor
 final class CloudSessionAvailability {
     static let shared = CloudSessionAvailability()
-    private var pending: [UUID: Task<Bool, Never>] = [:]
+    private var pending: [URL: (epoch: UUID, task: Task<Bool, Never>)] = [:]
 
     func check(
         endpoint: URL, deviceID: String, client: SelectiveRemoteCloudAPIClient,
@@ -19,20 +19,23 @@ final class CloudSessionAvailability {
             guard UUID(uuidString: deviceID)?.isSelectiveRemoteCloudUUID == true,
                   !CloudPollingSessionReads.shared.refused(endpoint: endpoint, epoch: epoch) else { return false }
         }
-        if let inFlight = pending[epoch] { return await inFlight.value }
+        if let inFlight = pending[endpoint], inFlight.epoch == epoch { return await inFlight.task.value }
+        pending[endpoint]?.task.cancel()
 
         let request = Task { () -> Bool in
-            defer { pending[epoch] = nil }
+            // An account restore can replace this task without changing the epoch.
+            defer { if !Task.isCancelled { pending[endpoint] = nil } }
             let available = await client.hasPollingSession(
                 endpoint: endpoint, epoch: epoch, userInitiated: userInitiated
             )
-            return available && SelectiveRemotePublicationLifecycle.epoch(endpoint: endpoint) == epoch
+            return !Task.isCancelled && available && SelectiveRemotePublicationLifecycle.epoch(endpoint: endpoint) == epoch
         }
-        pending[epoch] = request
+        pending[endpoint] = (epoch, request)
         return await request.value
     }
 
     func didRestoreAccount(at endpoint: URL) {
+        pending.removeValue(forKey: endpoint)?.task.cancel()
         CloudPollingSessionReads.shared.didRestoreAccount(at: endpoint)
     }
 }
@@ -83,13 +86,30 @@ private final class CloudPollingSessionReads: @unchecked Sendable {
             }
             do {
                 let session = try operation()
-                state.withLock { scope.refusal = nil }
+                if userInitiated { state.withLock { scope.refusal = nil } }
                 return session
             } catch let KeychainError.unexpectedStatus(status)
                 where status == errSecAuthFailed || status == errSecUserCanceled {
                 state.withLock { scope.refusal = status }
                 throw KeychainError.unexpectedStatus(status)
             }
+        }
+    }
+
+    // The API rechecks its session both before and after a request. Associate a
+    // later refusal with the original scope, even if restoration finishes first.
+    func observeRefusal<T: Sendable>(
+        for session: SelectiveRemoteCloudSessionBinding, _ operation: @Sendable () async throws -> T
+    ) async throws -> T {
+        let scope = state.withLock { scopes[session.endpoint] }
+        do {
+            return try await operation()
+        } catch let KeychainError.unexpectedStatus(status)
+            where status == errSecAuthFailed || status == errSecUserCanceled {
+            if let scope, scope.epoch == session.epoch {
+                state.withLock { scope.refusal = status }
+            }
+            throw KeychainError.unexpectedStatus(status)
         }
     }
 
@@ -106,6 +126,12 @@ extension SelectiveRemoteCloudAPIClient {
         ) {
             try sessionBinding(endpoint: endpoint, expectedEpoch: epoch)
         }) != nil
+    }
+
+    func pollPersonalVault(session: SelectiveRemoteCloudSessionBinding) async throws -> SelectiveRemoteCloudPersonalVault {
+        try await CloudPollingSessionReads.shared.observeRefusal(for: session) {
+            try await self.personalVault(endpoint: session.endpoint, session: session)
+        }
     }
 
     nonisolated func personalPollingSession(
