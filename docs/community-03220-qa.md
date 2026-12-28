@@ -31,6 +31,33 @@ bash -n scripts/build_app.sh
 - [Folder tests](../Tests/SelectiveRemoteTests/SFTPDirectoryPublicationTests.swift) cover conflicts, symlinks, modes and interruption. New directories are populated one file at a time. Existing directory trees are never replaced. An interruption can leave a partial tree or temporary files. Inspect the destination before retrying.
 - A separate writer can still change a path after the last check. Ordinary Replace compares the visible listing. The text editor also compares the original bytes. SFTP does not provide a conditional rename tied to that comparison. Replacing a file changes its inode. Extended ACLs, metadata outside the verified POSIX fields and other hard links are outside the preservation guarantee.
 
+## Follow-up on the installed Community 243
+
+We used the [published source](https://github.com/PastFly/Selective-Remote/commit/deafb0cbf618d6db81f6aa0db1271fd3e1230dba) and verified the 0.32.19 (243) image against SHA-256 `f6f564a659282e8aec122027290c2fe54713b2e930a2b8e6533b6e678281f3a5`. Both runs used Finder in the same macOS 26.6.2 ARM64 guest with synthetic profiles, pinned SSH host keys and an isolated loopback fixture. The original guest application, preferences and storage were restored after each run. Gatekeeper stayed enabled. The input image had no quarantine attribute, so these runs do not establish browser first-launch behavior.
+
+| Installed workflow | Result | Observation |
+|---|---|---|
+| Local SSH forwarding | PASS | The listener was absent before Start, returned the expected test payload through SSH and disappeared after Stop. |
+| Jump host and tabs | PASS | A second SSH handshake and terminal response succeeded over a forwarded channel. After switching tabs and returning, the selected remote session answered again. Explicit exit closed the channels. Both logical endpoints ran on the fixture. |
+| Worksets | PASS | Created, renamed, edited membership, starred, duplicated, sorted and deleted a copy. Preview did not connect. After quitting and reopening in Finder, both sets, the selected duplicate and name ordering matched the saved state. |
+| Quick Connect | PARTIAL | Toolbar search, arrow keys and Return opened a workset preview. The guest did not confirm the keyboard shortcut. When switching hosts, Terminal and SFTP sometimes needed a second selection because the first opened the remembered tab. |
+| Inspector snippets | FAIL | One click inserted a controlled command and Return ran it. Double-click ran it and left a second copy in the input line. The next Return submitted it again. A separate context-menu invocation was inconclusive. |
+| Profile export | PASS | The password-free, key-free export contained two expected profiles and no populated credential fields or private-key marker. The file still includes readable connection metadata. This check does not cover a full backup. |
+| Full backup and restore | NOT RUN | The full archive includes key material. Live restore remains disabled in this build. Neither action was performed. |
+
+## Source fixes after 243
+
+The combined [desktop source](https://github.com/PastFly/Selective-Remote/commit/14d1da6fb9814bafa6cec84bc8defc0c746e6202) passed **29 targeted Swift tests** in a separate local test home. **17 Node tests** passed on the same terminal resources. These are fixture results. No installed build contains these changes yet.
+
+| Change | Result | Evidence |
+|---|---|---|
+| [SFTP labels](https://github.com/PastFly/Selective-Remote/commit/19ff608ca7dda8cb4a946f19fcd4d6c1fc947c7e) | PASS | [Rendered picker and sizes](../Tests/SelectiveRemoteTests/SFTPTransferLocalizationTests.swift) cover Russian and English, empty files, transfer counts and preserving the conflict choice. |
+| [Quick Connect](https://github.com/PastFly/Selective-Remote/commit/ab0c3c809078d021cc1dbd8b5f4a5f5eec0ff812) | PASS | [Tab tests](../Tests/SelectiveRemoteTests/QuickConnectTabTests.swift) cover explicit selection, repeated SFTP requests, reopening, type changes and rejected actions. |
+| [Terminal catalog and forwarding cards](https://github.com/PastFly/Selective-Remote/commit/81bcb79518a1217d2f7fda9a688420c54b8a1e6f) | PASS | [SwiftUI tests](../Tests/SelectiveRemoteTests/TerminalCatalogLanguageTests.swift) cover light and dark rendering in both languages. All 320 original commands, categories, descriptions and keywords matched the previous catalog byte for byte after parsing. English display text was added separately. |
+| [Inspector actions](https://github.com/PastFly/Selective-Remote/commit/14d1da6fb9814bafa6cec84bc8defc0c746e6202) | PASS | [Window events](../Tests/SelectiveRemoteTests/TerminalInspectorClickTests.swift) reproduced insert → run → insert before the fix. The fixed inspector emits one action and cancels a pending click on a pane change. [Terminal host tests](../Tests/TerminalResourcesTests/terminal-catalog-language.test.js) cover language switching, multiline completion, variable expansion and explicit execution. The handlers used synthetic input without a shell. |
+
+On the next installed package, repeat the two-host Terminal and SFTP switch in each direction, including a second SFTP tab. Check the keyboard shortcut, context menu, focus and accessibility. Verify that double-click leaves no pending command and that multiline insertion sends no bytes. Run only an explicitly selected harmless test command.
+
 ## Remaining acceptance
 
 1. Recheck branch and build reservations. Use a separate authorized build on macOS 15 ARM64 with the exact candidate SHA. Verify the image digest, both bundles, signatures, dependencies, architectures and minimum OS for every Mach-O.
