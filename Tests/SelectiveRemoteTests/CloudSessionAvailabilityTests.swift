@@ -43,6 +43,57 @@ struct CloudSessionAvailabilityTests {
         #expect(store.reads == 3)
     }
 
+    @Test("Personal and Team polling honor a denied background session read",
+          arguments: [errSecAuthFailed, errSecUserCanceled])
+    func pollingAfterDenial(status: OSStatus) async throws {
+        let store = CountingStore()
+        store.setError(status)
+        let client = SelectiveRemoteCloudAPIClient(tokenStore: store, dataLoader: { _ in
+            Issue.record("An unavailable session must not start a request")
+            throw URLError(.badURL)
+        })
+        let personal = SelectiveRemotePersonalVaultAutoSync(client: client, keyStore: store)
+        let team = SelectiveRemoteTeamVaultAutoSync(
+            remote: client, identityManager: .init(store: store), snapshotConsumer: { _ in }
+        )
+        let id = try #require(UUID(uuidString: deviceID))
+        let epoch = SelectiveRemotePublicationLifecycle.epoch(endpoint: endpoint)
+        #expect(await availability.check(endpoint: endpoint, deviceID: deviceID, client: client) == false)
+        for _ in 0..<2 {
+            let report = try await team.synchronizeOnce(endpoint: endpoint, deviceID: id)
+            #expect(report.synchronizedVaults == 0)
+            do {
+                _ = try await personal.checkForChanges(endpoint: endpoint, deviceID: id)
+                Issue.record("Personal sync must surface the original Keychain refusal")
+            } catch KeychainError.unexpectedStatus(let error) {
+                #expect(error == status)
+            }
+            await personal.schedule(
+                endpoint: endpoint, deviceID: id, expectedSessionEpoch: epoch,
+                profiles: [], snippets: [], forwarding: [], sshKeys: []
+            ).value
+        }
+        #expect(store.reads == 1)
+        store.setError(nil)
+        #expect(await availability.check(endpoint: endpoint, deviceID: deviceID, client: client, userInitiated: true))
+        #expect(store.reads == 2)
+
+        SelectiveRemotePublicationLifecycle.invalidate(endpoint: endpoint)
+        store.setError(status)
+        let next = SelectiveRemotePublicationLifecycle.epoch(endpoint: endpoint)
+        async let teamAttempt = team.synchronizeOnce(endpoint: endpoint, deviceID: id)
+        async let indicator = availability.check(endpoint: endpoint, deviceID: deviceID, client: client)
+        await personal.schedule(
+            endpoint: endpoint, deviceID: id, expectedSessionEpoch: next,
+            profiles: [], snippets: [], forwarding: [], sshKeys: []
+        ).value
+        let report = try await teamAttempt
+        let available = await indicator
+        #expect(report.synchronizedVaults == 0)
+        #expect(!available)
+        #expect(store.reads == 3)
+    }
+
     @Test("An explicit restore still finds a session with missing device preferences")
     func restore() async {
         let store = CountingStore()
@@ -98,4 +149,24 @@ private final class CountingStore: SelectiveRemoteCloudTokenStore, @unchecked Se
 
     func saveToken(_ token: String, for endpoint: URL) throws { Issue.record("Unexpected write") }
     func removeToken(for endpoint: URL) throws { Issue.record("Unexpected removal") }
+}
+
+extension CountingStore: SelectiveRemoteTeamDeviceKeyStore, SelectiveRemotePersonalVaultKeyStore {
+    func privateKeyRepresentation(for endpoint: URL, deviceID: UUID) throws -> Data? { throw unexpected() }
+    func savePrivateKeyIfAbsent(_ representation: Data, for endpoint: URL, deviceID: UUID) throws -> Data {
+        throw unexpected()
+    }
+    func removePrivateKey(for endpoint: URL, deviceID: UUID) throws { throw unexpected() }
+    func material(endpoint: URL, deviceID: UUID) throws -> SelectiveRemotePersonalVaultKeyMaterial? {
+        throw unexpected()
+    }
+    func save(_ material: SelectiveRemotePersonalVaultKeyMaterial, endpoint: URL, deviceID: UUID) throws {
+        throw unexpected()
+    }
+    func remove(endpoint: URL, deviceID: UUID) throws { throw unexpected() }
+
+    private func unexpected() -> Error {
+        Issue.record("Unexpected Vault key access after session denial")
+        return KeychainError.invalidData
+    }
 }

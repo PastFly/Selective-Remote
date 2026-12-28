@@ -155,7 +155,13 @@ actor SelectiveRemoteTeamVaultAutoSync {
         }
         var report = SelectiveRemoteTeamVaultAutoSyncReport()
         let cycleGeneration = generation
-        let hasSession = await self.remote.hasStoredSession(endpoint: endpoint)
+        let hasSession: Bool
+        if let client = self.remote as? SelectiveRemoteCloudAPIClient {
+            let epoch = SelectiveRemotePublicationLifecycle.epoch(endpoint: endpoint)
+            hasSession = await client.hasPollingSession(endpoint: endpoint, epoch: epoch)
+        } else {
+            hasSession = await self.remote.hasStoredSession(endpoint: endpoint)
+        }
         guard eligible, generation == cycleGeneration else { throw CancellationError() }
         guard hasSession else {
             await snapshotConsumer([])

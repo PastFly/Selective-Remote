@@ -515,7 +515,7 @@ actor SelectiveRemotePersonalVaultAutoSync {
         legacyAppliedRevision: Int? = nil,
         onFailure: (@Sendable (SyncIssue) async -> Void)? = nil
     ) -> Task<Void, Never> {
-        guard (try? client.personalVaultSessionBinding(
+        guard (try? client.personalPollingSession(
             endpoint: endpoint, deviceID: deviceID, expectedEpoch: expectedSessionEpoch
         )) != nil else {
             return Task { }
@@ -580,7 +580,7 @@ actor SelectiveRemotePersonalVaultAutoSync {
         let sessionEpoch = SelectiveRemotePublicationLifecycle.epoch(endpoint: endpoint)
         let session: SelectiveRemoteCloudSessionBinding
         do {
-            session = try client.personalVaultSessionBinding(
+            session = try client.personalPollingSession(
                 endpoint: endpoint, deviceID: deviceID, expectedEpoch: sessionEpoch
             )
         } catch SelectiveRemoteCloudError.authenticationRequired {
@@ -674,7 +674,7 @@ actor SelectiveRemotePersonalVaultAutoSync {
         uploadID: UUID,
         sessionEpoch: UUID
     ) async throws -> UploadResult {
-        let session = try client.personalVaultSessionBinding(
+        let session = try client.personalPollingSession(
             endpoint: endpoint, deviceID: deviceID, expectedEpoch: sessionEpoch
         )
         try Task.checkCancellation()
