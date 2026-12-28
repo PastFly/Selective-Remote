@@ -2,9 +2,10 @@
 
 Changes since Community 0.32.19 (243).
 
-- If RDP returns ERRCONNECT_CONNECT_FAILED before the desktop opens, the alert now offers a System Settings… button. The alert closes first so that the client window does not cover System Settings.
+- If RDP returns ERRCONNECT_CONNECT_FAILED before the desktop opens and no more specific cause is available, the alert now offers a System Settings… button. The alert closes first so that the client window does not cover System Settings.
 - Check the address and port in your profile first. For a server on your local network, go to Privacy & Security → Local Network. If access is off for Selective Remote, you can allow it and click Connect again. The app never changes permissions on your behalf.
 - The button applies only to the initial connection error. It stays out of alerts about an interrupted desktop session or an invalid password.
+- If Cloud is not set up, the status indicator and invitation checks skip Keychain access at startup. If you deny access, these background checks stop asking for the same session. Open Cloud management to try again.
 
 ## 0.32.19
 
