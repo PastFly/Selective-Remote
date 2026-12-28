@@ -2,19 +2,22 @@
 
 Changes since Community 0.32.19 (243).
 
-- Double-clicking a command in the terminal inspector runs it once without leaving another copy at the prompt. Switching panes cancels a pending click.
+- Double-clicking a command in the terminal inspector runs it once without leaving another copy at the prompt. Switching panes, profiles or languages or moving focus to another window cancels a pending click.
 - A single click inserts a one-line command. Pasting several lines into a terminal could run some commands immediately. For a multiline snippet, use Copy or explicitly choose Run Here.
 - Quick Connect opens the requested Terminal or SFTP tab when switching profiles and remembers the previous profile’s tab.
 - Built-in command hints, SFTP conflict choices and file sizes follow the app language. Tunnel headings have more room in narrow windows.
 - The SFTP editor uploads a temporary copy and checks the original text, permissions, owner and group before replacing the file. If the file changed or the server declined the save, the draft stays open. Copy it before reopening the file.
 - SFTP reports rejected file operations. When you replace a local file, the previous copy stays in place until the download completes. Retry starts over and never appends to another copy. Slow size checks no longer delay the queue.
+- SFTP checks the server listing again before renaming. If the new name is taken or the listing shows that the original item changed, refresh and select the item again. If another folder replaces a queued upload’s source, select the folder again.
 - Creating a new remote file without overwriting an existing one requires server support for hard links. New folders are populated one file at a time. After an interruption, check the folder before retrying. Existing folders cannot be replaced.
 - Quick Connect sorts only matching profiles. Nested folders keep their order when you combine manual and automatic sorting.
 - When Windows reports an RDP graphics subsystem failure, the app distinguishes the original error from the outcome of a reconnect.
+- If the address, port, user, gateway or certificate policy changes while RDP is waiting to reconnect, the client cancels the retry. Review the profile and reconnect manually.
 - If RDP returns ERRCONNECT_CONNECT_FAILED before the desktop opens and no more specific cause is available, the alert now offers a System Settings… button. The alert closes first so that the client window does not cover System Settings.
 - Check the address and port in your profile first. For a server on your local network, go to Privacy & Security → Local Network. If access is off for Selective Remote, you can allow it and click Connect again. The app never changes permissions on your behalf.
 - The button applies only to the initial connection error. It stays out of alerts about an interrupted desktop session or an invalid password.
 - If Cloud is not set up, the status indicator and invitation checks skip Keychain access at startup. If you deny access, these background checks stop asking for the same session. Open Cloud management to try again.
+- Personal and Team background session checks respect a Keychain denial even when the first check succeeded. Restoring an account during a Team check no longer stops subsequent polls.
 
 ## 0.32.19
 
