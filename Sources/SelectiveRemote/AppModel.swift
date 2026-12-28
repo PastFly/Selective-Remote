@@ -58,7 +58,9 @@ enum AppErrorPresentation {
         return failure.offersLocalNetworkSettings
     }
 
-    static func session(log: String, status: Int32) -> Self {
+    static func session(
+        log: String, status: Int32, failure: RDPFailurePresentation? = nil
+    ) -> Self {
         // An ordinary denial is non-fatal and is handled as a disabled
         // optional channel. Keep a focused message only for an actual TCC
         // process crash caused by a malformed/missing usage declaration.
@@ -75,7 +77,7 @@ enum AppErrorPresentation {
         if status == SIGTERM || status == SIGKILL {
             return .text(UpdateLocalization.text(ru: "RDP-процесс был остановлен без штатной команды \(AppBrand.name). Откройте журнал — причина внутреннего отключения помечается совместимой строкой «SelectiveRemote Host».", en: "The RDP process stopped without a normal \(AppBrand.name) command. Open the log; the internal disconnect reason is marked with “SelectiveRemote Host”."))
         }
-        return .rdp(RDPFailureClassifier.presentation(status: status, log: log))
+        return .rdp(failure ?? RDPFailureClassifier.presentation(status: status, log: log))
     }
 }
 
@@ -6508,6 +6510,10 @@ final class AppModel: NSObject, ObservableObject {
             log: log,
             disconnectRequested: runtime.disconnectRequested
         )
+        // Activity, Smart Reconnect and the alert refer to the same final log.
+        // Keep the result only for this termination and skip parsing on normal exit.
+        lazy var failure = RDPFailureClassifier.presentation(status: status, log: log)
+        lazy var alert = AppErrorPresentation.session(log: log, status: status, failure: failure)
         let previousReconnectAttempt = runtime.smartReconnectAttempt
         let interruption = runtime.interruption
         if let activityID = rdpActivityIDs.removeValue(forKey: profileID) {
@@ -6522,7 +6528,7 @@ final class AppModel: NSObject, ObservableObject {
                 activityID,
                 outcome: activityOutcome,
                 errorMessage: activityOutcome == .failed
-                    ? AppErrorPresentation.session(log: log, status: status).message
+                    ? alert.message
                     : runtime.interruptionReason
             )
         }
@@ -6573,12 +6579,12 @@ final class AppModel: NSObject, ObservableObject {
            let profile = profiles.first(where: { $0.id == profileID }),
            profile.autoReconnect,
            passwordStoredProfileIDs.contains(profileID.uuidString),
-           SmartReconnectClassifier.shouldRetryRDP(status: status, log: log) {
+           SmartReconnectClassifier.shouldRetryRDP(status: status, failure: failure) {
             reconnectCandidateProfileIDs.insert(profileID)
             scheduleRDPSmartReconnect(
                 profileID: profileID,
                 attempt: (previousReconnectAttempt ?? 0) + 1,
-                reason: SmartReconnectClassifier.rdpReason(log: log)
+                reason: failure.reconnectReason
             )
             if selectedProfileID == profileID {
                 errorMessage = nil
@@ -6597,7 +6603,7 @@ final class AppModel: NSObject, ObservableObject {
                 errorMessage = nil
             } else {
                 statusMessage = UpdateLocalization.text(ru: "FreeRDP завершился с кодом \(status)", en: "FreeRDP exited with code \(status)")
-                presentedError = .session(log: log, status: status)
+                presentedError = alert
             }
         }
     }

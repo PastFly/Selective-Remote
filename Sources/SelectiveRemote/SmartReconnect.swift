@@ -371,7 +371,11 @@ enum SmartReconnectClassifier {
 
     static func shouldRetryRDP(status: Int32, log: String) -> Bool {
         guard status != 0 else { return false }
-        return RDPFailureClassifier.presentation(status: status, log: log).retryable
+        return shouldRetryRDP(status: status, failure: RDPFailureClassifier.presentation(status: status, log: log))
+    }
+
+    static func shouldRetryRDP(status: Int32, failure: RDPFailurePresentation) -> Bool {
+        status != 0 && failure.retryable
     }
 
     static func sshReason(output: String) -> String {
@@ -392,10 +396,6 @@ enum SmartReconnectClassifier {
             return UpdateLocalization.text(ru: "SSH-сервер временно отклонил соединение", en: "The SSH server temporarily refused the connection")
         }
         return UpdateLocalization.text(ru: "Временный сбой SSH-транспорта", en: "Temporary SSH transport failure")
-    }
-
-    static func rdpReason(log: String) -> String {
-        RDPFailureClassifier.presentation(status: 1, log: log).reconnectReason
     }
 
     private static func containsAuthenticationFailure(_ text: String) -> Bool {

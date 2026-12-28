@@ -64,6 +64,26 @@ struct RDPGraphicsFailureTests {
         }
     }
 
+    @Test func oneDiagnosisPreservesRetryAndPresentationBoundaries() {
+        LocalizationTestLanguageLock.acquire()
+        defer { LocalizationTestLanguageLock.release() }
+        for trace in [wire, cancel, "ERRCONNECT_LOGON_FAILURE", "Connection timed out",
+                      "ERRCONNECT_CONNECT_TRANSPORT_FAILED", "Unknown error"] {
+            for status: Int32 in [0, 1, 47, SIGTERM, SIGKILL] {
+                let failure = RDPFailureClassifier.presentation(status: status, log: trace)
+                #expect(SmartReconnectClassifier.shouldRetryRDP(status: status, failure: failure)
+                    == (status != 0 && failure.retryable))
+                let presentation = AppErrorPresentation.session(log: trace, status: status, failure: failure)
+                #expect(presentation.message == AppErrorPresentation.session(log: trace, status: status).message)
+                if status == SIGTERM || status == SIGKILL {
+                    if case .rdp = presentation { Issue.record("Signal must keep its dedicated alert") }
+                } else {
+                    #expect(presentation.message == failure.message)
+                }
+            }
+        }
+    }
+
     @Test func newerServerLogoffWins() {
         let signOut = "[INFO][com.freerdp.core] - [rdp_print_errinfo]: ERRINFO_LOGOFF_BY_USER (0x0000000C):"
         let log = [desktop, wire, "Broken pipe", retry, signOut].joined(separator: "\n")
