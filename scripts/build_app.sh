@@ -8,7 +8,7 @@ VERSION="0.32.20"
 # CFBundleVersion is an internal monotonically increasing identifier required
 # by macOS and the update comparator. It is deliberately not shown as part of
 # the public application version.
-BUILD_NUMBER="253"
+BUILD_NUMBER="255"
 TEST_DMG="${SELECTIVEREMOTE_TEST_DMG:-0}"
 if [[ "$TEST_DMG" != "0" ]]; then
     if [[ "$TEST_DMG" != "1" || "${SELECTIVEREMOTE_RELEASE_MODE:-}" != "community" ]]; then
