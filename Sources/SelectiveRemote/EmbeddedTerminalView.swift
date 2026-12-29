@@ -2589,10 +2589,10 @@ struct TerminalConnectionEditor: View {
     let onSave: (TerminalTabConnection, String, String?) -> Void
     let allowsInteractivePassword: Bool
     let allowsTemporaryPassword: Bool
-    let actionTitle: String
+    let actionTitle: LocalizedStringKey
     let heading: String
     let message: String
-    let customAuthenticationMessage: String?
+    let customAuthenticationMessage: LocalizedStringKey?
 
     @State private var kind: TerminalTabConnection.Kind
     @State private var selectedProfileID: UUID?
@@ -2615,10 +2615,10 @@ struct TerminalConnectionEditor: View {
         initialConnection: TerminalTabConnection,
         allowsInteractivePassword: Bool = true,
         allowsTemporaryPassword: Bool = true,
-        actionTitle: String = "Подключить",
+        actionTitle: LocalizedStringKey = "Подключить",
         heading: String = "Подключение вкладки",
         message: String = "Выберите сохранённое подключение или создайте временное SSH, Telnet либо Serial-подключение.",
-        customAuthenticationMessage: String? = nil,
+        customAuthenticationMessage: LocalizedStringKey? = nil,
         onSave: @escaping (TerminalTabConnection, String, String?) -> Void
     ) {
         self.profiles = profiles
@@ -2727,6 +2727,7 @@ struct TerminalConnectionEditor: View {
                             )
                             .font(.caption2)
                             .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                         }
                         .padding(.top, 4)
                     } label: {
@@ -2750,12 +2751,15 @@ struct TerminalConnectionEditor: View {
                     Label("Сохранение", systemImage: "bookmark")
                 }
 
-                Text(
-                    customAuthenticationMessage
-                        ?? (allowsInteractivePassword
+                Group {
+                    if let customAuthenticationMessage {
+                        Text(customAuthenticationMessage)
+                    } else {
+                        Text(allowsInteractivePassword
                             ? UpdateLocalization.key("terminal.remote.temporary_interactive_help")
                             : UpdateLocalization.key("terminal.remote.temporary_background_help"))
-                )
+                    }
+                }
                 .font(.caption)
                 .foregroundStyle(.secondary)
             } else if kind == .telnet {
