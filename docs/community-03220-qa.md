@@ -1,6 +1,17 @@
 # Community 0.32.20 · desktop integration checkpoint
 
-29 December 2026 · **PARTIAL** · Working branch only. The private build passed packaging checks for Apple silicon on macOS 15 or newer. In testing, a Jump channel stayed open after the app quit. Distribution is on hold. The [published 243](https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.19-preview.243) and [Stable 213](https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.17) are unchanged.
+29 December 2026 · **PARTIAL** · Working branch only. Distribution is on hold. Community 251 left a Jump channel open after Quit. Community 253 requires a separate package and installed verification. The [published 243](https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.19-preview.243) and [Stable 213](https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.17) are unchanged.
+
+## 29 December 2026 · Community 253 and Test 254
+
+**PASS on local fixtures.** The [tested source](https://github.com/PastFly/Selective-Remote/commit/e126c64a1d68c555e74704c270ca791ab10c05dc) passed **104 targeted Swift tests** in a separate test home, including the affected file operations and interface checks. Five package identity tests, helper type checking, shell syntax and lint for Test DMG and Release passed. These counts overlap earlier runs. The unrelated Playwright workflow has an existing ShellCheck SC2034 warning.
+
+- [Session lifetime](https://github.com/PastFly/Selective-Remote/commit/cdb1b2349ba48e9230f619f6a3022519654b81a4) covers the [251 termination hook](https://github.com/PastFly/Selective-Remote/blob/567071436f74dcf3778dc274db4117cbe6fcc2e6/Sources/SelectiveRemote/AppModel.swift#L7262) and [persistent master](https://github.com/PastFly/Selective-Remote/blob/567071436f74dcf3778dc274db4117cbe6fcc2e6/Sources/SelectiveRemote/SFTPService.swift#L1271). The 251 hook left SFTP teardown to other paths. OpenSSH could persist independently for up to 600 idle seconds. That setting does not measure the channel lifetime. The last observation was at 242.981 seconds.
+- [Ownership tests](../Tests/SelectiveRemoteTests/SFTPOwnedMasterTests.swift) cover foreground mode, an independent process, shared tabs, a bounded control check, Quit and reopening while a staged write finishes. A cleanup timeout is reported. An old write still invalidates [peer listings](../Tests/SelectiveRemoteTests/SFTPDownloadRefreshTests.swift) without invoking the closed pane. [Deletion tests](../Tests/SelectiveRemoteTests/SFTPRemovalSessionTests.swift) cover a lost reply, cancellation, restricted SFTP, profile retirement and a file replaced by a directory.
+- [Connection sheets](https://github.com/PastFly/Selective-Remote/commit/c411ca2b3e5f4d514114b956bac20a219c11d28f) were rendered offscreen with synthetic profiles in Russian and English, light and dark, at 560 points. The 12 renders cover SFTP, terminal and tunnel actions and help. A language check failed before the change and passed afterward.
+- FreeRDP was 3.35.0 in 243 and the [249 build job](https://github.com/PastFly/Selective-Remote/actions/runs/52315206168/job/161834400847), and 3.35.1 in 251. No matched live reproduction establishes that an upstream SDL/GDI change resolved the earlier Windows graphics subsystem failure.
+
+**NOT RUN for the 253 package.** The next step is the sealed macOS 15 ARM64 job. Its packaged Jump smoke uses an SSH terminal. The installed SFTP test separately requires server counts and process observations, including an independent connection surviving Quit. Preserve 251 and 252 as historical reservations.
 
 ## 29 December 2026 · Community 251 and Test 252
 
@@ -111,15 +122,15 @@ actionlint .github/workflows/test-dmg.yml .github/workflows/release.yml
 
 **Packaging requirements.** The [Test DMG workflow](../.github/workflows/test-dmg.yml) selects macOS 15 and Xcode 16.2. Homebrew resolves FreeRDP and SDL3 at build time. Record the actual versions. The build script accepts FreeRDP 3.x starting at 3.34.2. The two workflow files passed actionlint and the packaging script passed shell syntax validation.
 
-The sealed 251 job passed both launch checks and packaged Jump after artifact upload. A regular PR build produces Test **252**. Keep the hosted upgrade from 183 separate from the guest Finder check on 213.
+The sealed 251 job passed both launch checks and packaged Jump after artifact upload. The new reservation for a regular PR build is Test **254**. Keep the hosted upgrade from 183 separate from the guest Finder check on 213.
 
 Verify the source, build, DMG SHA-256 and receipt together. The packaging script derives minimum OS values for both bundles but omits the update helper from that calculation. Inspect every embedded Mach-O independently, including the update helper. Require arm64 support, deployment targets and bundle minima compatible with macOS 15.0, resolved libraries and valid signatures.
 
 ## Remaining acceptance
 
-1. Resolve the Jump shutdown finding. The [termination handler](../Sources/SelectiveRemote/AppModel.swift#L7262) stops terminal sessions and managed tunnels. It does not explicitly close SFTP masters. [Closing a tab](../Sources/SelectiveRemote/SFTPWorkspace.swift#L228) disconnects the panes, and [releasing the final reference](../Sources/SelectiveRemote/SFTPService.swift#L278) schedules asynchronous teardown. [ControlPersist=600](../Sources/SelectiveRemote/SFTPService.swift#L1271) was already present on main. A retained connection is consistent with idle persistence. The observations do not establish its maximum lifetime. Verify that Quit closes only masters owned by this app process and that a second tab can still use a shared connection until the last tab closes.
+1. Verify the 253 [session owner](../Sources/SelectiveRemote/SFTPProcessOwner.swift) in the installed app. Confirm last-tab cleanup, continued use by a second tab, reconnect, Copy, Replace, Cancel and Retry. Require zero owned processes and channels after Quit before stopping the fixture. Keep the separate control session usable.
 2. **BLOCKED** for live RDP. No authorized password-free entry to the test Windows desktop was available. Check Local Network refusal and recovery, settings focus, desktop, input, reconnect and disconnect on the same profile. Three physical displays, saved Cloud-session Keychain cancellation, denial and explicit retry are **NOT RUN**.
 3. Check the [SFTP sheet](../Sources/SelectiveRemote/SFTPWorkspace.swift#L397) in both languages, including the action title. Verify shortcut delivery, inspector context menu, focus, accessibility, editor cancellation, conflict resolution, unsupported server operations and interrupted folder retries on the installed package.
-4. Keep 251 reserved for these exact bytes. Test 252 is a separate build. Any code fix needs a new pair, a new sealed package and repeat acceptance of the affected paths. Review the current base, required checks and open findings before merge. Verify post-merge CI before distribution.
+4. Keep 253 separate from Test 254. Any code fix needs a new pair, a new sealed package and repeat acceptance of the affected paths. Review the current base, required checks and open findings before merge. Verify post-merge CI before distribution.
 
 [Русский список изменений](../CHANGELOG.md) · [English changelog](../CHANGELOG_EN.md)
