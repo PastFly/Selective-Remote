@@ -58,6 +58,10 @@ enum ForwardingManagerCopy {
         }
     }
 
+    static func summaryTotal(_ count: Int, english: Bool) -> String {
+        english ? "of \(count) total" : "из \(count) всего"
+    }
+
     static func errorDetail(hasErrors: Bool, english: Bool = UpdateLocalization.usesEnglish) -> String {
         hasErrors
             ? (english ? "needs attention" : "требует внимания")
@@ -617,10 +621,7 @@ struct ForwardingManagerView: View {
         compact: Bool,
         english: Bool = UpdateLocalization.usesEnglish
     ) -> some View {
-        func total(_ count: Int) -> String {
-            english ? "of \(count) total" : "из \(count) всего"
-        }
-        return LazyVGrid(
+        LazyVGrid(
             columns: [GridItem(.adaptive(minimum: compact ? 125 : 155), spacing: 12)],
             alignment: .leading,
             spacing: 12
@@ -628,21 +629,21 @@ struct ForwardingManagerView: View {
             statCard(
                 title: ForwardingManagerCopy.summaryTitle(.active, english: english),
                 value: snapshot.activeCount,
-                detail: total(snapshot.items.count),
+                detail: ForwardingManagerCopy.summaryTotal(snapshot.items.count, english: english),
                 systemImage: "arrow.left.arrow.right",
                 color: .green
             )
             statCard(
                 title: ForwardingManagerCopy.summaryTitle(.profile, english: english),
                 value: snapshot.profileActiveCount,
-                detail: total(snapshot.profileCount),
+                detail: ForwardingManagerCopy.summaryTotal(snapshot.profileCount, english: english),
                 systemImage: "person.crop.square",
                 color: .blue
             )
             statCard(
                 title: ForwardingManagerCopy.summaryTitle(.independent, english: english),
                 value: snapshot.independentActiveCount,
-                detail: total(snapshot.independentCount),
+                detail: ForwardingManagerCopy.summaryTotal(snapshot.independentCount, english: english),
                 systemImage: "shippingbox",
                 color: .indigo
             )
