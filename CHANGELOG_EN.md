@@ -2,6 +2,9 @@
 
 Changes since Community 0.32.19 (243).
 
+- Closing the last SFTP tab releases its connection once an upload finishes or is cancelled. Quitting closes the app’s own SFTP connections, including those through a jump host. Separate SSH sessions stay independent.
+- If the server does not confirm a deletion, the client no longer repeats it over a different transport. Refresh the file list before trying again.
+- Connection buttons and help in the SFTP, terminal and tunnel editors follow the app language.
 - Double-clicking a command in the terminal inspector runs it once without leaving another copy at the prompt. Switching panes, profiles or languages or moving focus to another window cancels a pending click.
 - A single click inserts a one-line command. Pasting several lines into a terminal could run some commands immediately. For a multiline snippet, use Copy or explicitly choose Run Here.
 - Quick Connect opens the requested Terminal or SFTP tab when switching profiles and remembers the previous profile’s tab.
