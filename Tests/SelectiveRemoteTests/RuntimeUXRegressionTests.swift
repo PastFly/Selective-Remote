@@ -104,5 +104,5 @@ func runtimeSummaryCardsAllowTwoLineTitles() throws {
 
     let forwarding = try titleModifiers(in: "ForwardingManager", title: "Text(title)")
     #expect(forwarding.contains(".fixedSize(horizontal:false,vertical:true)"))
-    #expect(forwarding.range(of: #"\.lineLimit\((?:\.\.\.)?1[),]"#, options: .regularExpression) == nil)
+    #expect(forwarding.range(of: #"\.lineLimit\((?:1?\.\.\.)?1[),]"#, options: .regularExpression) == nil)
 }
