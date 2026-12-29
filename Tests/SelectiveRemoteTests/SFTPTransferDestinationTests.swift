@@ -164,7 +164,7 @@ func sftpIntegrityOpenSSHDownload() throws {
 }
 
 @Test("Remote Replace publishes only after a completed upload",
-      arguments: ["deny", "denyRename", "cancel", "cancelListing", "sourceEdit", "staleListing", "success", "empty"])
+      arguments: ["deny", "denyRename", "cancel", "cancelAfterMkdir", "cancelListing", "sourceEdit", "staleListing", "success", "empty"])
 func sftpIntegrityUpload(outcome: String) throws {
     let root = try disposableDirectory()
     defer { try? FileManager.default.removeItem(at: root) }
@@ -183,6 +183,10 @@ func sftpIntegrityUpload(outcome: String) throws {
         try target.send(local, retry: false, control: control) { command, _ in
             if command.hasPrefix("rename "), outcome == "denyRename" { throw CocoaError(.fileWriteNoPermission) }
             try batch(command, in: root)
+            if outcome == "cancelAfterMkdir" {
+                if command.hasPrefix("mkdir ") { control.cancel() }
+                #expect(command.hasPrefix("mkdir ") || command.hasPrefix("rmdir "))
+            }
             if command.hasPrefix("put ") {
                 #expect(try Data(contentsOf: file) == sentinel)
                 if outcome == "sourceEdit" { try sentinel.write(to: local) }

@@ -15,6 +15,7 @@ func sftpCancelEscalatesToSIGKILL() throws {
     )
     #expect(source.contains("asyncAfter"))
     #expect(source.contains("forceKillIfNeeded"))
+    #expect(source.contains("process === running, running.isRunning"))
     #expect(source.contains("Darwin.kill(pid, SIGKILL)"))
 }
 

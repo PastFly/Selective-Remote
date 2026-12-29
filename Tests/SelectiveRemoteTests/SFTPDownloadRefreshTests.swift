@@ -844,6 +844,37 @@ private func queuedRemoteWrite(for profileID: UUID, in directory: String = "/qa"
     )
 }
 
+@Test("Closing a pane during commit still invalidates peer listings without completing in the old pane")
+@MainActor
+func sftpTwoQueuesRemoteClosingDuringCommit() async throws {
+    let profile = UUID()
+    let queue = SFTPTransferQueue()
+    queue.remoteProfileID = profile
+    let peer = SFTPBrowserSession()
+    peer.transfers.remoteProfileID = profile
+    let request = queuedRemoteWrite(for: profile)
+    let committing = OSAllocatedUnfairLock(initialState: false)
+    let finish = DispatchSemaphore(value: 0)
+    defer { finish.signal() }
+    queue.enqueue(SFTPTransferRequest(
+        item: request.item, remoteTarget: request.remoteTarget,
+        operation: { _, control in
+            try control.beginCommit()
+            committing.withLock { $0 = true }
+            guard finish.wait(timeout: .now() + 5) == .success else { throw CancellationError() }
+        }, progressProbe: { nil }, completion: { Issue.record("Retired pane received a completion") }
+    ))
+    try await waitForSFTPRefresh { committing.withLock { $0 } }
+    queue.endSession()
+    queue.remoteProfileID = nil
+    finish.signal()
+    try await waitForSFTPRefresh { queue.completedCount == 1 }
+    let writes = peer.remote.unlistedNames(for: profile, in: "/qa")
+    #expect(writes[request.item.id] == "fixture.bin")
+    peer.remote.applyListing([], at: "/qa", after: writes)
+    #expect(peer.remote.unlistedNames(for: profile, in: "/qa").isEmpty)
+}
+
 @Test("Two tabs keep remote names reserved until each pane refreshes")
 @MainActor
 func sftpTwoQueuesRemote() async throws {

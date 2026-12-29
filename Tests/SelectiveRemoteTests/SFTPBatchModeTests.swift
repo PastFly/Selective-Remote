@@ -16,7 +16,7 @@ func sftpBatchRejectsUnwrittenCopy() throws {
     var profile = ConnectionProfile(connectionType: .ssh)
     profile.host = "fixture.invalid"
     let settings = try SSHConnectionSettings(profile: profile, identity: nil)
-    let arguments = SFTPService.connectionArguments(settings: settings)
+    let arguments = SFTPService.connectionArguments(settings: settings, controlPath: SSHService.newSFTPControlPath())
     try #require(arguments.last == settings.host)
 
     func run(_ command: String, readOnly: Bool = true) throws -> Int32 {

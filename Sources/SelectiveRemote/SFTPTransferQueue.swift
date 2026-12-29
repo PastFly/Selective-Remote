@@ -170,7 +170,7 @@ final class SFTPProcessControl: @unchecked Sendable {
         lock.lock()
         self.process = process
         let cancel = wantsCancel
-        if wantsPause && !cancel { Darwin.kill(process.processIdentifier, SIGSTOP) }
+        if wantsPause && !cancel && process.isRunning { Darwin.kill(process.processIdentifier, SIGSTOP) }
         lock.unlock()
         if cancel {
             terminate(process)
@@ -222,7 +222,7 @@ final class SFTPProcessControl: @unchecked Sendable {
         guard !committing, !wantsCancel else { lock.unlock(); return false }
         wantsPause = true
         pauseCount &+= 1
-        if let process { Darwin.kill(process.processIdentifier, SIGSTOP) }
+        if let process, process.isRunning { Darwin.kill(process.processIdentifier, SIGSTOP) }
         lock.unlock()
         return true
     }
@@ -231,7 +231,7 @@ final class SFTPProcessControl: @unchecked Sendable {
         lock.lock()
         wantsPause = false
         lock.broadcast()
-        if let process { Darwin.kill(process.processIdentifier, SIGCONT) }
+        if let process, process.isRunning { Darwin.kill(process.processIdentifier, SIGCONT) }
         lock.unlock()
     }
 
@@ -245,7 +245,7 @@ final class SFTPProcessControl: @unchecked Sendable {
         wantsPause = false
         lock.broadcast()
         lock.unlock()
-        if wasPaused, let running {
+        if wasPaused, let running, running.isRunning {
             Darwin.kill(running.processIdentifier, SIGCONT)
         }
         if let running {
@@ -255,22 +255,20 @@ final class SFTPProcessControl: @unchecked Sendable {
     }
 
     private func terminate(_ running: Process) {
-        let pid = running.processIdentifier
+        guard running.isRunning else { return }
         running.terminate()
         DispatchQueue.global(qos: .utility).asyncAfter(
             deadline: .now() + forceKillDelay
-        ) { [weak self] in
-            self?.forceKillIfNeeded(pid: pid)
+        ) { [weak self, weak running] in
+            if let running { self?.forceKillIfNeeded(running) }
         }
     }
 
-    private func forceKillIfNeeded(pid: Int32) {
+    private func forceKillIfNeeded(_ running: Process) {
         lock.lock()
-        let shouldKill = wantsCancel
-            && process?.processIdentifier == pid
-            && process?.isRunning == true
-        lock.unlock()
-        if shouldKill {
+        defer { lock.unlock() }
+        if wantsCancel, process === running, running.isRunning {
+            let pid = running.processIdentifier
             Darwin.kill(pid, SIGKILL)
         }
     }
@@ -613,11 +611,13 @@ final class SFTPTransferQueue: ObservableObject {
                 updateProgress(next, started: started, measured: nil, completed: true)
                 items[current].phase = .completed
                 items[current].errorMessage = nil
-                guard requests[next] != nil else { continue }
-                if request.item.isEditorSave { requests.removeValue(forKey: next) }
+                // A commit can finish after its originating pane has closed.
+                // Peers still need to invalidate their old directory listings.
                 if let target = request.remoteTarget {
                     publishWrite(next, target: target)
                 }
+                guard requests[next] != nil else { continue }
+                if request.item.isEditorSave { requests.removeValue(forKey: next) }
                 request.completion()
                 if request.item.direction == .download {
                     completedDownloads.send(URL(fileURLWithPath: request.item.destination, isDirectory: false))

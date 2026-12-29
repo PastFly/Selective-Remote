@@ -868,6 +868,11 @@ enum SSHService {
         return arguments + [settings.host]
     }
 
+    static func newSFTPControlPath() -> String {
+        // OpenSSH adds a temporary suffix before publishing this socket.
+        "\(controlDirectoryPath)/s-\(UUID().uuidString).sock"
+    }
+
     static func controlPath(
         settings: SSHConnectionSettings,
         processID: Int32 = Darwin.getpid()

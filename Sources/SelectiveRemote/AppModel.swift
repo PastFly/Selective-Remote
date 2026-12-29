@@ -7260,6 +7260,10 @@ final class AppModel: NSObject, ObservableObject {
     }
 
     @objc private func applicationWillTerminate() {
+        sftpWorkspace.cancelAllTransfers()
+        if !SFTPService.shutdown() {
+            NSLog("SFTP shutdown timed out while waiting for staged uploads or owned processes")
+        }
         updateChannelGeneration = UUID()
         updateCheckTask?.cancel()
         updateCheckTask = nil
