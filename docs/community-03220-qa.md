@@ -1,6 +1,6 @@
 # Community 0.32.20 · desktop integration checkpoint
 
-29 December 2026 · **PARTIAL** · Working branch only. Distribution is on hold. Community 251 left a Jump channel open after Quit. Community 253 requires a separate package and installed verification. The [published 243](https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.19-preview.243) and [Stable 213](https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.17) are unchanged.
+29 December 2026 · **PARTIAL** · Working branch only. Distribution is on hold. Community 251 left a Jump channel open after Quit. Community 253 passed CI. Its encrypted package is unavailable for installed verification. The [published 243](https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.19-preview.243) and [Stable 213](https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.17) are unchanged.
 
 ## 29 December 2026 · Community 253 and Test 254
 
@@ -11,7 +11,9 @@
 - [Connection sheets](https://github.com/PastFly/Selective-Remote/commit/c411ca2b3e5f4d514114b956bac20a219c11d28f) were rendered offscreen with synthetic profiles in Russian and English, light and dark, at 560 points. The 12 renders cover SFTP, terminal and tunnel actions and help. A language check failed before the change and passed afterward.
 - FreeRDP was 3.35.0 in 243 and the [249 build job](https://github.com/PastFly/Selective-Remote/actions/runs/52315206168/job/161834400847), and 3.35.1 in 251. No matched live reproduction establishes that an upstream SDL/GDI change resolved the earlier Windows graphics subsystem failure.
 
-**NOT RUN for the 253 package.** The next step is the sealed macOS 15 ARM64 job. Its packaged Jump smoke uses an SSH terminal. The installed SFTP test separately requires server counts and process observations, including an independent connection surviving Quit. Preserve 251 and 252 as historical reservations.
+**PASS in CI.** [Run 52479345418, attempt 1](https://github.com/PastFly/Selective-Remote/actions/runs/52479345418/job/162362740740) built [b0efd2e](https://github.com/PastFly/Selective-Remote/commit/b0efd2e6b464c80a3c594c1c909914800723e978), tree `fcb290a238431f19cfdea1cad5ff1f7527ac1b9b`. All 1,228 Swift tests, the packaged managed Jump transport, a clean launch and an upgrade from 183 passed on macOS 15 ARM64 with Xcode 16.2. The build used FreeRDP 3.35.1 and SDL3 3.4.22. Its Jump test exercises the terminal transport. Closing SFTP through Jump still requires an installed test.
+
+**BLOCKED for local package acceptance.** The one-time recipient exited before the job ran. Its key existed only in process memory. The exact reason for the exit is unknown. GitHub reported encrypted artifact `18128858137` with ZIP SHA-256 `fedd144a6be8cd0c100e93e82041400eeba38013b5749173b1ed7cb56410f3ca`. The hosted checks reported DMG SHA-256 `a9caf8d56caf78fe472dfefacd577e61c2f6718081dfffe3c9d1ce512a2be07c`. There was no independent local verification of those DMG bytes. Finder, rollback, the full Mach-O inventory and installed QA were **NOT RUN** for 253. Do not distribute this package or reuse 253 or 254.
 
 ## 29 December 2026 · Community 251 and Test 252
 
@@ -122,15 +124,15 @@ actionlint .github/workflows/test-dmg.yml .github/workflows/release.yml
 
 **Packaging requirements.** The [Test DMG workflow](../.github/workflows/test-dmg.yml) selects macOS 15 and Xcode 16.2. Homebrew resolves FreeRDP and SDL3 at build time. Record the actual versions. The build script accepts FreeRDP 3.x starting at 3.34.2. The two workflow files passed actionlint and the packaging script passed shell syntax validation.
 
-The sealed 251 job passed both launch checks and packaged Jump after artifact upload. The new reservation for a regular PR build is Test **254**. Keep the hosted upgrade from 183 separate from the guest Finder check on 213.
+The sealed 251 job passed both launch checks and packaged Jump after artifact upload. The corresponding Test numbers 252 and 254 are retired. Keep the hosted upgrade from 183 separate from the guest Finder check on 213.
 
 Verify the source, build, DMG SHA-256 and receipt together. The packaging script derives minimum OS values for both bundles but omits the update helper from that calculation. Inspect every embedded Mach-O independently, including the update helper. Require arm64 support, deployment targets and bundle minima compatible with macOS 15.0, resolved libraries and valid signatures.
 
 ## Remaining acceptance
 
-1. Verify the 253 [session owner](../Sources/SelectiveRemote/SFTPProcessOwner.swift) in the installed app. Confirm last-tab cleanup, continued use by a second tab, reconnect, Copy, Replace, Cancel and Retry. Require zero owned processes and channels after Quit before stopping the fixture. Keep the separate control session usable.
+1. Verify the [session owner](../Sources/SelectiveRemote/SFTPProcessOwner.swift) in the installed app. Confirm last-tab cleanup, continued use by a second tab, reconnect, Copy, Replace, Cancel and Retry. Require zero owned processes and channels after Quit before stopping the fixture. Keep the separate control session usable.
 2. **BLOCKED** for live RDP. No authorized password-free entry to the test Windows desktop was available. Check Local Network refusal and recovery, settings focus, desktop, input, reconnect and disconnect on the same profile. Three physical displays, saved Cloud-session Keychain cancellation, denial and explicit retry are **NOT RUN**.
 3. Check the [SFTP sheet](../Sources/SelectiveRemote/SFTPWorkspace.swift#L397) in both languages, including the action title. Verify shortcut delivery, inspector context menu, focus, accessibility, editor cancellation, conflict resolution, unsupported server operations and interrupted folder retries on the installed package.
-4. Keep 253 separate from Test 254. Any code fix needs a new pair, a new sealed package and repeat acceptance of the affected paths. Review the current base, required checks and open findings before merge. Verify post-merge CI before distribution.
+4. Keep Community and Test reservations separate. Any code fix needs a new pair, a new sealed package and repeat acceptance of the affected paths. Review the current base, required checks and open findings before merge. Verify post-merge CI before distribution.
 
 [Русский список изменений](../CHANGELOG.md) · [English changelog](../CHANGELOG_EN.md)
