@@ -1,6 +1,6 @@
 # Community 0.32.20 · desktop integration checkpoint
 
-29 December 2026 · **PARTIAL** · Working branch only. No DMG has been qualified from this integration. The intended target is Apple silicon on macOS 15 or newer. The [published 243](https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.19-preview.243) and [Stable 213](https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.17) are unchanged.
+29 December 2026 · **PARTIAL** · Working branch only. The private build passed packaging checks for Apple silicon on macOS 15 or newer. In testing, a Jump channel stayed open after the app quit. Distribution is on hold. The [published 243](https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.19-preview.243) and [Stable 213](https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.17) are unchanged.
 
 ## 29 December 2026 · Community 251 and Test 252
 
@@ -10,7 +10,23 @@
 
 The [tested revision](https://github.com/PastFly/Selective-Remote/commit/94a1b4066864f690921d0fd202fb651db91e9345) passed 10 targeted Swift tests in a separate local test home on macOS 26.6.2 ARM64. The rendered test covered both grid minima in English and Russian, light and dark. Five packaging metadata tests, shell syntax and workflow lint passed. The [new reservations](https://github.com/PastFly/Selective-Remote/commit/52c2ce1ad628b041909c2fa92514fdf8d46b6a54) retire build numbers 249 and 250.
 
-**NOT RUN on an installed 251.** Keep the full hosted run, sealed package verification and Finder acceptance separate from these local results. The earlier installed-app evidence below belongs to 243.
+**PASS on the closed package.** [Run 52466278390, attempt 1](https://github.com/PastFly/Selective-Remote/actions/runs/52466278390/job/162306951591) checked out [5670714](https://github.com/PastFly/Selective-Remote/commit/567071436f74dcf3778dc274db4117cbe6fcc2e6), tree `38304eac5bb0bbba227271ef050fcd21d9ac8f9b`. The only change from the locally tested revision was this report. All 1,214 Swift tests passed on macOS 15 ARM64 with Xcode 16.2. That count includes the two updated checks and the rendered geometry test. Packaged Jump, clean launch and an upgrade from 183 with a retained profile also passed. The job used FreeRDP 3.35.1 and SDL3 3.4.22.
+
+- Encrypted artifact `18121713387`, ZIP SHA-256 `e44175d0338f1a31739028a86d956d5b77d2b46f8069410cea4969c9afa144da`.
+- Community 0.32.20 (251), DMG SHA-256 `b96d11e6d589022a6e186d6886238db9cc5ce7cca3955c8d9b9825300e9f4865`. The receipt, image integrity, bundle metadata, relative library references and ad hoc signatures passed verification. All 54 Mach-O files were ARM64, including Session, Fn, MonitorInterposer and the updater. Minimum targets were macOS 15.0 for 45 and 14.0 for nine. The declared minimum is 15.0.
+- The Finder checks below used a private image on an isolated macOS 26.6.2 ARM64 guest with synthetic data. Gatekeeper stayed enabled. The image did not carry browser quarantine. First launch from a browser download remains unverified. The package is not Apple notarized.
+
+### Installed 251 on the QA Mac
+
+| Scope | Result | Observed behavior |
+|---|---|---|
+| Finder launch, profile and rollback | PASS | The first run confirmed Finder replacement of 213 and migration to 251. A test reader then expected the wrong synthetic ID, so that run stopped before rollback. A corrected run observed 213 → 251 → 251 restart → restored 213 with four distinct processes and visible windows. In that run the previous app had disappeared from the Finder list before pasting 251, so only the first run confirmed the forward replacement dialog. The profile ID, nondefault port and settings survived. Restoring the older app from the verified archive left the Worksets data intact. |
+| Local startup and Worksets | PASS | Two foreground observations of at least 65 seconds on 251 showed no authorization prompt. Both synthetic sets kept their order, favorite, selection and original profile reference. Opening a two-entry SSH/SFTP preview started no connection. These were local profiles without a saved Cloud session. |
+| SSH and snippets | PASS | Explicit direct and Jump terminal sessions opened on a loopback fixture. A multiline insert sent no bytes. One click inserted a command for Return. A double click ran it once. A subsequent empty Return did not run it again. |
+| SFTP downloads | PASS | Copy and drag both refreshed the local list without manual refresh. The directory, filter and existing selection stayed in place. Two distinct 10,265-byte copies matched the source digest. The original file was unchanged. |
+| Quick Connect | PARTIAL | The toolbar and keyboard navigation reached the preview. Explicit Terminal and SFTP choices switched correctly across both profiles. The guest received a letter instead of ⌘K. An English connection sheet still showed a Russian SFTP button. |
+| Jump shutdown in the mixed session | FAIL | After the terminal exited, two of two channels were closed. At the first observation after quitting with SFTP open, two of three were closed. No later counters were recorded in that run. This does not establish a leak. |
+| Isolated SFTP over Jump on Quit | FAIL | A separate run opened one channel for listing only, with no transfers or terminal session. No close was observed in the 150-second window or at the last check 242.981 seconds after the GUI process disappeared. The test server then stopped and the guest was restored. The connection’s full lifetime is unknown. |
 
 ## Code and evidence
 
@@ -21,8 +37,8 @@ The [tested revision](https://github.com/PastFly/Selective-Remote/commit/94a1b40
 | [Queue and retry](https://github.com/PastFly/Selective-Remote/commit/cd7bdae44ceca15db892004d41108ac5734cb773) | PASS on fixtures | Prior coverage includes rejected batch operations, stalled progress checks, cancellations, independent edits and path reservations across tabs. |
 | [SFTP editor and folders](https://github.com/PastFly/Selective-Remote/commit/a4ce8166ae72c0368b2694db485df56c7a03c0af) with [249 and 250 metadata](https://github.com/PastFly/Selective-Remote/commit/1572dcd0c2b0d5dbac963aeb6a3ecc420ab69cda) | PASS on fixtures | 70 targeted Swift tests, 5 packaging metadata tests and a shell syntax check. Synthetic SwiftUI editor in English and Russian, light and dark. Local macOS 26.6.2 ARM64, Swift 6.4.2, OpenSSH 10.3p1. |
 | [Editor retry](https://github.com/PastFly/Selective-Remote/commit/0e6ca4d67774118da032c2a8278c797f47bf38e9) | PASS on fixtures | One additional test through the editor model and local OpenSSH. A rejected WRITE leaves the draft open. A second save without hard link support replaces the explicitly edited file and preserves mode 0600. Only the test changed. |
-| Package and CI | PARTIAL | Community 249 stopped in Swift tests. Community 251 and Test 252 are the current build settings. |
-| Installed application | NOT RUN | No installed-app result for this revision. Previous package tests cannot establish acceptance of these bytes. |
+| Package and CI | PASS for 251 | Community 249 stopped in Swift tests. The new sealed build and the separate Test 252 reservation are described above. |
+| Installed application | PARTIAL for 251 | See the Finder, terminal and file transfer results above. The installed 243 baseline is recorded separately below. |
 
 The broader and narrower test sets overlap. Counts are tied to each checkpoint and must not be added together. This branch has no Cloud service rollout.
 
@@ -57,7 +73,7 @@ We used the [published source](https://github.com/PastFly/Selective-Remote/commi
 
 ## Source fixes after 243
 
-The combined [desktop source](https://github.com/PastFly/Selective-Remote/commit/14d1da6fb9814bafa6cec84bc8defc0c746e6202) passed **29 targeted Swift tests** in a separate local test home. **17 Node tests** passed on the same terminal resources. These are fixture results. No installed build contains these changes yet.
+The combined [desktop source](https://github.com/PastFly/Selective-Remote/commit/14d1da6fb9814bafa6cec84bc8defc0c746e6202) passed **29 targeted Swift tests** in a separate local test home. **17 Node tests** passed on the same terminal resources. These are fixture results. The installed 251 checks above cover a subset of these paths.
 
 | Change | Result | Evidence |
 |---|---|---|
@@ -66,7 +82,7 @@ The combined [desktop source](https://github.com/PastFly/Selective-Remote/commit
 | [Terminal catalog and forwarding cards](https://github.com/PastFly/Selective-Remote/commit/81bcb79518a1217d2f7fda9a688420c54b8a1e6f) | PASS | [SwiftUI tests](../Tests/SelectiveRemoteTests/TerminalCatalogLanguageTests.swift) cover light and dark rendering in both languages. All 320 original commands, categories, descriptions and keywords matched the previous catalog byte for byte after parsing. English display text was added separately. |
 | [Inspector actions](https://github.com/PastFly/Selective-Remote/commit/14d1da6fb9814bafa6cec84bc8defc0c746e6202) | PASS | [Window events](../Tests/SelectiveRemoteTests/TerminalInspectorClickTests.swift) reproduced insert → run → insert before the fix. The fixed inspector emits one action and cancels a pending click on a pane change. [Terminal host tests](../Tests/TerminalResourcesTests/terminal-catalog-language.test.js) cover language switching, multiline completion, variable expansion and explicit execution. The handlers used synthetic input without a shell. |
 
-On the next installed package, repeat the two-host Terminal and SFTP switch in each direction, including a second SFTP tab. Check the keyboard shortcut, context menu, focus and accessibility. Verify that double-click leaves no pending command and that multiline insertion sends no bytes. Run only an explicitly selected harmless test command.
+The separate 251 run above exercised both profiles and repeated the double-click and multiline cases. Inspector context menu actions and accessibility still need installed checks.
 
 ## Final source review for Community 249 and Test 250
 
@@ -95,15 +111,15 @@ actionlint .github/workflows/test-dmg.yml .github/workflows/release.yml
 
 **Packaging requirements.** The [Test DMG workflow](../.github/workflows/test-dmg.yml) selects macOS 15 and Xcode 16.2. Homebrew resolves FreeRDP and SDL3 at build time. Record the actual versions. The build script accepts FreeRDP 3.x starting at 3.34.2. The two workflow files passed actionlint and the packaging script passed shell syntax validation.
 
-Use the exact approved SHA and a fresh public recipient certificate for a sealed Community **251** build. A regular PR build produces Test **252**. Do not reuse builds 247 through 250. Require a successful workflow through the packaged Jump test and both launch checks, since the encrypted archive is uploaded earlier. The CI upgrade baseline is 183. The standard 213 upgrade is a separate Finder check.
+The sealed 251 job passed both launch checks and packaged Jump after artifact upload. A regular PR build produces Test **252**. Keep the hosted upgrade from 183 separate from the guest Finder check on 213.
 
 Verify the source, build, DMG SHA-256 and receipt together. The packaging script derives minimum OS values for both bundles but omits the update helper from that calculation. Inspect every embedded Mach-O independently, including the update helper. Require arm64 support, deployment targets and bundle minima compatible with macOS 15.0, resolved libraries and valid signatures.
 
 ## Remaining acceptance
 
-1. Recheck branch and build reservations. Use a separate authorized build on macOS 15 ARM64 with the exact candidate SHA. Verify the image digest, both bundles, signatures, dependencies, architectures and minimum OS for every Mach-O.
-2. On the exact package, exercise Finder install, manual upgrade, profile retention and rollback. Verify Local Network denial and recovery, settings focus, RDP desktop, input, reconnect and disconnect. Test Keychain cancel and deny separately.
-3. Verify SSH, SFTP Copy, drag and drop, editor cancellation, conflict resolution, unsupported server operations, Worksets and list refresh in the installed interface. Verify hashes on both ends. Check interrupted folders before retrying.
-4. Review the current base, required CI and any release blockers before merge. Verify post-merge CI before considering distribution. Community signing and normal macOS first-launch restrictions still apply.
+1. Resolve the Jump shutdown finding. The [termination handler](../Sources/SelectiveRemote/AppModel.swift#L7262) stops terminal sessions and managed tunnels. It does not explicitly close SFTP masters. [Closing a tab](../Sources/SelectiveRemote/SFTPWorkspace.swift#L228) disconnects the panes, and [releasing the final reference](../Sources/SelectiveRemote/SFTPService.swift#L278) schedules asynchronous teardown. [ControlPersist=600](../Sources/SelectiveRemote/SFTPService.swift#L1271) was already present on main. A retained connection is consistent with idle persistence. The observations do not establish its maximum lifetime. Verify that Quit closes only masters owned by this app process and that a second tab can still use a shared connection until the last tab closes.
+2. **BLOCKED** for live RDP. No authorized password-free entry to the test Windows desktop was available. Check Local Network refusal and recovery, settings focus, desktop, input, reconnect and disconnect on the same profile. Three physical displays, saved Cloud-session Keychain cancellation, denial and explicit retry are **NOT RUN**.
+3. Check the [SFTP sheet](../Sources/SelectiveRemote/SFTPWorkspace.swift#L397) in both languages, including the action title. Verify shortcut delivery, inspector context menu, focus, accessibility, editor cancellation, conflict resolution, unsupported server operations and interrupted folder retries on the installed package.
+4. Keep 251 reserved for these exact bytes. Test 252 is a separate build. Any code fix needs a new pair, a new sealed package and repeat acceptance of the affected paths. Review the current base, required checks and open findings before merge. Verify post-merge CI before distribution.
 
 [Русский список изменений](../CHANGELOG.md) · [English changelog](../CHANGELOG_EN.md)
