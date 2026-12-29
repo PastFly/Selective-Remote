@@ -1,6 +1,16 @@
 # Community 0.32.20 · desktop integration checkpoint
 
-28 December 2026 · **PARTIAL** · Working branch only. No DMG has been qualified from this integration. The intended target is Apple silicon on macOS 15 or newer. The [published 243](https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.19-preview.243) and [Stable 213](https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.17) are unchanged.
+29 December 2026 · **PARTIAL** · Working branch only. No DMG has been qualified from this integration. The intended target is Apple silicon on macOS 15 or newer. The [published 243](https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.19-preview.243) and [Stable 213](https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.17) are unchanged.
+
+## 29 December 2026 · Community 251 and Test 252
+
+**FAIL on Community 249.** On 28 December [attempt 2](https://github.com/PastFly/Selective-Remote/actions/runs/52315206168/attempts/2) ran [69a78b3](https://github.com/PastFly/Selective-Remote/commit/69a78b3fce70fe5055c6fee236850fdcadfe7a25) on macOS 15 ARM64 with Xcode 16.2 and Swift 6.0.3. Swift reported two issues across 1,214 tests. The rendered tunnel card geometry passed. Two source checks still expected the previous English string syntax and title scaling. The job stopped before sealing, packaged Jump and launch checks. No artifact was produced.
+
+**PASS on local fixtures.** The [updated checks](https://github.com/PastFly/Selective-Remote/commit/b7afdadf1d04973630f760b172fe048725e25860) exercise the formatter used by all three count labels with `of 3 total` and `из 3 всего`. Connection Center retains its two-line and scaling checks. Forwarding Manager checks vertical expansion and rejects a forced single line on the summary title itself. The existing geometry test is unchanged.
+
+The [tested revision](https://github.com/PastFly/Selective-Remote/commit/94a1b4066864f690921d0fd202fb651db91e9345) passed 10 targeted Swift tests in a separate local test home on macOS 26.6.2 ARM64. The rendered test covered both grid minima in English and Russian, light and dark. Five packaging metadata tests, shell syntax and workflow lint passed. The [new reservations](https://github.com/PastFly/Selective-Remote/commit/52c2ce1ad628b041909c2fa92514fdf8d46b6a54) retire build numbers 249 and 250.
+
+**NOT RUN on an installed 251.** Keep the full hosted run, sealed package verification and Finder acceptance separate from these local results. The earlier installed-app evidence below belongs to 243.
 
 ## Code and evidence
 
@@ -11,7 +21,7 @@
 | [Queue and retry](https://github.com/PastFly/Selective-Remote/commit/cd7bdae44ceca15db892004d41108ac5734cb773) | PASS on fixtures | Prior coverage includes rejected batch operations, stalled progress checks, cancellations, independent edits and path reservations across tabs. |
 | [SFTP editor and folders](https://github.com/PastFly/Selective-Remote/commit/a4ce8166ae72c0368b2694db485df56c7a03c0af) with [249 and 250 metadata](https://github.com/PastFly/Selective-Remote/commit/1572dcd0c2b0d5dbac963aeb6a3ecc420ab69cda) | PASS on fixtures | 70 targeted Swift tests, 5 packaging metadata tests and a shell syntax check. Synthetic SwiftUI editor in English and Russian, light and dark. Local macOS 26.6.2 ARM64, Swift 6.4.2, OpenSSH 10.3p1. |
 | [Editor retry](https://github.com/PastFly/Selective-Remote/commit/0e6ca4d67774118da032c2a8278c797f47bf38e9) | PASS on fixtures | One additional test through the editor model and local OpenSSH. A rejected WRITE leaves the draft open. A second save without hard link support replaces the explicitly edited file and preserves mode 0600. Only the test changed. |
-| Package and CI | BLOCKED | No ARM64 macOS 15 build for this revision. Community 249 and Test 250 are branch settings. No release, tag, uploaded package or feed change. |
+| Package and CI | PARTIAL | Community 249 stopped in Swift tests. Community 251 and Test 252 are the current build settings. |
 | Installed application | NOT RUN | No installed-app result for this revision. Previous package tests cannot establish acceptance of these bytes. |
 
 The broader and narrower test sets overlap. Counts are tied to each checkpoint and must not be added together. This branch has no Cloud service rollout.
@@ -83,9 +93,9 @@ bash -n scripts/build_app.sh
 actionlint .github/workflows/test-dmg.yml .github/workflows/release.yml
 ```
 
-**BLOCKED for packaging.** The [Test DMG workflow](../.github/workflows/test-dmg.yml) selects macOS 15 and Xcode 16.2. Homebrew resolves FreeRDP and SDL3 at build time. Record the actual versions. The build script accepts FreeRDP 3.x starting at 3.34.2. The two workflow files passed actionlint and the packaging script passed shell syntax validation.
+**Packaging requirements.** The [Test DMG workflow](../.github/workflows/test-dmg.yml) selects macOS 15 and Xcode 16.2. Homebrew resolves FreeRDP and SDL3 at build time. Record the actual versions. The build script accepts FreeRDP 3.x starting at 3.34.2. The two workflow files passed actionlint and the packaging script passed shell syntax validation.
 
-Use the exact approved SHA and a fresh public recipient certificate for a sealed Community **249** build. A regular PR build produces Test **250**. Builds 247 and 248 are reserved separately. Require a successful workflow through the packaged Jump test and both launch checks, since the encrypted archive is uploaded earlier. The CI upgrade baseline is 183. The standard 213 upgrade is a separate Finder check.
+Use the exact approved SHA and a fresh public recipient certificate for a sealed Community **251** build. A regular PR build produces Test **252**. Do not reuse builds 247 through 250. Require a successful workflow through the packaged Jump test and both launch checks, since the encrypted archive is uploaded earlier. The CI upgrade baseline is 183. The standard 213 upgrade is a separate Finder check.
 
 Verify the source, build, DMG SHA-256 and receipt together. The packaging script derives minimum OS values for both bundles but omits the update helper from that calculation. Inspect every embedded Mach-O independently, including the update helper. Require arm64 support, deployment targets and bundle minima compatible with macOS 15.0, resolved libraries and valid signatures.
 
