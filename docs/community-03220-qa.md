@@ -2,6 +2,14 @@
 
 29 December 2026 · **PARTIAL** · Working branch only. Distribution is on hold. Community 251 left a Jump channel open after Quit. Community 253 passed CI. Its encrypted package is unavailable for installed verification. The [published 243](https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.19-preview.243) and [Stable 213](https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.17) are unchanged.
 
+## 29 December 2026 · Community 255 and Test 256
+
+**PASS for local packaging checks.** [5cb6bd9](https://github.com/PastFly/Selective-Remote/commit/5cb6bd926f1ea4079c42ecafbe5d6b5dd1fcc0f3) reserves 255 for the sealed Community build and 256 for a separate Test build. The application, tests and workflows are unchanged from 253. Five package identity tests and the Swift release metadata test passed. Shell syntax and workflow lint passed for the packaging paths. The 1,228 hosted tests below belong to 253.
+
+**PASS on a synthetic archive.** A fresh recipient process decrypted the fixture and checked its receipt after 247 seconds with no persistent process. It rejected a damaged archive and refused to retire the credential on an invalid receipt. A new process confirmed removal after successful verification. A separate age simulation covered the 24-hour and 48-hour boundaries.
+
+**NOT RUN on the new package.** Require a matching source and artifact receipt, local image and binary checks, then a Finder upgrade from 213 and rollback. First isolate a read-only SFTP listing through Jump, quit normally, time server channel closure and verify that an independent SSH connection remains responsive. Test transfers separately.
+
 ## 29 December 2026 · Community 253 and Test 254
 
 **PASS on local fixtures.** The [tested source](https://github.com/PastFly/Selective-Remote/commit/e126c64a1d68c555e74704c270ca791ab10c05dc) passed **104 targeted Swift tests** in a separate test home, including the affected file operations and interface checks. Five package identity tests, helper type checking, shell syntax and lint for Test DMG and Release passed. These counts overlap earlier runs. The unrelated Playwright workflow has an existing ShellCheck SC2034 warning.
