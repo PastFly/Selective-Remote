@@ -1,6 +1,47 @@
 # Community 0.32.20 · desktop integration checkpoint
 
-30 December 2026 · **PARTIAL** · Community 259 passed closed CI, package checks and the installed scenarios below. Gatekeeper blocked the quarantined Safari copy. Live Windows RDP remains blocked. Three later fixes passed targeted source tests. Distribution is on hold. The [published 243](https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.19-preview.243) and [Stable 213](https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.17) are unchanged.
+**PARTIAL · Community 261 remains private.** The installed app passed the transfer, snippet and forwarding checks below. Two tunnel labels needed corrections. The latest branch also changes directory size probes and progress calculations. Those changes have only been tested from source. [Public 243](https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.19-preview.243) and [Stable 213](https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.17) are unchanged.
+
+## 30 December 2026 · Community 261 verification
+
+**PASS · Closed build.** [Source beb429e3fbfa67179bae7c8d02913226ee86b82b](https://github.com/PastFly/Selective-Remote/commit/beb429e3fbfa67179bae7c8d02913226ee86b82b), tree `5c7b25092d5a0040022bb4f03f6b17585d44d191`. [Attempt 1](https://github.com/PastFly/Selective-Remote/actions/runs/52727718188/attempts/1) at 10:08:24 UTC could not acquire a runner. [Attempt 2](https://github.com/PastFly/Selective-Remote/actions/runs/52727718188/attempts/2) started at 11:09:31 UTC, acquired a runner at 11:19:40 and passed at 11:34:45 in [job 163222237296](https://github.com/PastFly/Selective-Remote/actions/runs/52727718188/job/163222237296) on macOS 15 ARM64 with Xcode 16.2. All 1,238 Swift tests passed. Packaged Jump, clean launch and replacement of build 183 passed on CI.
+
+- Sealed archive 18237051448 expires `2027-01-06T11:34:12Z`. SHA-256 `eb279e3f6bad098ad792f4191d0f1defebb03bb782d14436a3307c2fa8f18668`.
+- Verified `SelectiveRemote-0.32.20-arm64.dmg` (261), SHA-256 `219cb1ddd8f8c1b6cda0638c8b3e84575a667924136e428af29e3555053e44ab`. All 54 Mach-O files were ARM64. Minimum macOS was 15.0 for 45 and 14.0 for nine. Ad hoc signatures and dependencies passed inspection.
+- FreeRDP 3.35.1 in 261, up from 3.35.0 in 243. Library SHA-256 `1691f8de9b66da69080f9d5cb4db01fe81838ca214b8eee21308d35264214e40`. The historical RDP graphics failure `0x112F` remains unexplained.
+
+### Installed 261 on macOS 26.6.2 ARM64
+
+| Check | Result | Evidence |
+|---|---|---|
+| Finder | PASS | Synthetic profiles survived the manual 213 → 261 → 213 round trip in Applications. Worksets persisted across relaunch on 261. The closed test copy had no quarantine flag. Both 261 launches had more than 65 seconds of window observations with no authentication prompt. Rollback preserved the profile, settings and Worksets data. |
+| Listing-only SFTP through Jump | PASS | Listings rose from 2 to 7 with one authentication per hop. One channel opened and closed. Independent SSH answered eight times. |
+| Separate SFTP transfer run | PASS | Cancel and a denied Replace preserved the old file. Retry and a separate Copy produced identical 10,265-byte files on distinct inodes. The list refreshed automatically. Tabs reused a connection. Disconnect and reconnect created a new Jump connection. Observed 24 direct and 16 Jump listings, two balanced Jump channels and 20 independent SSH replies. |
+| Folder errors and refresh | PASS | A rejected folder creation stayed visible after three automatic listings over 14.938 s. A different folder copied successfully. Both the error and the completed transfer were visible together. Three more listings over 15.075 s showed the new folder without a manual refresh. |
+| Interrupted folder and Retry | PASS within fixture | A child operation failed after creation of the destination. The queue warned about partial contents. Retry refused to replace the existing folder. The editor read the same four bytes before and after Retry. No internal command prompt or staging marker appeared in either warning. |
+| Optional size request | PASS for explicit refusal | After navigation to the parent, the fixture recognized, refused and closed exactly one size request without executing it. The client kept one authentication and the same master. In the whole run the server counted 27 listings, two file reads and no file uploads. An independent SSH session answered 14 times. No owned clients were present at the first sample 13 ms after process exit. |
+| Terminal inspector | PASS | An ungrouped snippet appeared in the library and inspector. A single click inserted text without submitting it. Double-click produced exactly one more response from the synthetic terminal through Jump. Direct SFTP still refreshed after terminal exit. No matching clients at the first sample 14 ms after app exit. |
+| Dynamic forwarding | PASS | In English dark and Russian light modes the filter count changed from one to zero and back with correct number agreement. In each run Start opened one SOCKS5 listener. A loopback connection reached the expected SSH greeting. One channel opened and closed. Stop released the port before Quit. |
+| Tunnel labels | FAIL in 261 | Russian included a mixed-language footer. The English route diagram showed a Russian destination description. Both have source fixes below. |
+| Keyboard and accessibility | PARTIAL | Text entry, menu traversal, Return and context menus worked in the observed flows. Delivery of ⌘K in Tart remains unconfirmed. VoiceOver was not enabled for testing. |
+| Remote forwarding | NOT RUN | The isolated fixture supports direct channels. It does not implement server-side remote listeners. |
+| Cloud Keychain | NOT RUN live | The desktop tests used isolated synthetic profiles. No personal credentials or production service were used. |
+| Browser first launch | NOT RUN on 261 | Gatekeeper blocked the quarantined Safari copy of 259. This remains a release gate. Community lacks Apple notarization. |
+| Windows RDP | BLOCKED | No authorized password-free session. Local Network recovery, Settings focus, desktop input and reconnect from Applications remain unverified on 261. |
+
+In the listing-only and file transfer runs the first sample 7 ms after observed app exit found no matching clients. A test workspace name with incorrect capitalization stopped one rehearsal before any network activity. Two SFTP rehearsals hit the 300 s operator timeout before disconnect and reconnect. The same checks passed with a 450 s action window. The temporary key lifetime stayed at 480 s.
+
+The earlier folder fixture stalled after returning to the parent directory twice. In the second run two SSH clients were observed during 22 samples over about 4.93 seconds with one authentication. Neither the identity of that extra client nor a leak was established. The final fixture explicitly refused the optional size request. Its two root samples covered 239 ms. These tests used disposable files and a simulated child failure. They do not cover a network outage or concurrent users.
+
+### Changes after the sealed 261 package
+
+- [9b431c54](https://github.com/PastFly/Selective-Remote/commit/9b431c5472a186444f59e87f20e8cd6730e35314) corrects both tunnel labels. Separate footer and route renders covered Russian and English in light and dark modes.
+- [f958da81](https://github.com/PastFly/Selective-Remote/commit/f958da81a791db62e89c464bf6fe53b66a0ffecf) bounds the optional directory size read after launching its local SSH child. Two tests previously took about 1.5 seconds despite a 75 ms test deadline. The updated reader requires EOF and successful exit. The production limit is two seconds per probe. A failed size command may print a number. The client now rejects it and preserves confirmed zeroes and neighboring rows. The timeout requests termination of that local child only. Server-side cancellation has not been demonstrated.
+- [3b0f6d82](https://github.com/PastFly/Selective-Remote/commit/3b0f6d820beb9b31af2f5f262a74e266ee8ff4dc) checks progress totals and conversions for speed and remaining time. Unrepresentable values do not produce a misleading reading.
+- [70bd68ad](https://github.com/PastFly/Selective-Remote/commit/70bd68ad66e2c35cd0bd702ded540134e069754a) updates the [Russian](../CHANGELOG.md) and [English](../CHANGELOG_EN.md) notes. Both sections have 25 entries relative to 243. Earlier release text is unchanged. Sources subtree `cc7413a5f200daa3da499302c59a6557ecf66f41`, tests subtree `37e6c696aac933a323dd81990ce4ab97dffd2a0b`.
+- **PASS on source.** 50 focused Swift tests, including [child ownership and probe tests](../Tests/SelectiveRemoteTests/SFTPOwnedMasterTests.swift) and [range checks](../Tests/SelectiveRemoteTests/SFTPTransferLocalizationTests.swift). All 33 macOS Cloud source checks passed. The six release checks repeated after editing the notes overlap the Swift run. These results are separate from the 1,238 tests on the sealed source. Independent review of the changes after 261 found no remaining high-priority issue in that diff. Formal PR review remains open.
+
+**Release on hold.** Review the new source, reserve unused build numbers and qualify a new private ARM64 image on macOS 15. Test a slow directory probe alongside a working session, check channel closure and repeat both tunnel labels on the installed app. Confirm browser-download launch and Windows RDP on the candidate before deciding on distribution. The original 261 image and its receipts remain unchanged. No new package, PR, merge, feed or website update accompanied this report.
 
 ## 30 December 2026 · Community 261 and Test 262 preflight
 
@@ -8,9 +49,7 @@
 
 - A synthetic failed editor save reproduced four exposures of command or temporary path details. One long diagnostic lost the command prompt when shortened. Long errors are now checked before truncation. The editor and transfer row share the same message, and the initial listing failure is filtered before reaching the connection summary. These checks cover known SFTP command and staging markers in error messages.
 - The editor remained open, ordinary failure text survived and a permission denial remained a file error. The combined local run passed 42 focused Swift tests, including the three changes following 259, folder failures alongside a pending action, editor retry, bilingual UI and metadata. Five additional package metadata tests, workflow lint, script syntax and the diff check passed. The earlier 27 and six checks overlap this run.
-- Source tree `dfd5551d6c50ff366eb90ded0e543dc252233316`. Sources subtree `cee7cdced9689e93f4ed589a254532b16399f456`. Tests subtree `80a4188ee7ff4f719c5ef2eeb5c3e3a13411f0f9`. The workflow is unchanged from main. The next closed build must use a documentation-only child of this source and verify at least 1,238 Swift tests.
-
-**Release on hold.** Assess the exact new package independently. No live 259 checks carry over. Retain the browser refusal, Windows access and other limitations below until there is matched evidence.
+- Source tree `dfd5551d6c50ff366eb90ded0e543dc252233316`. Sources subtree `cee7cdced9689e93f4ed589a254532b16399f456`. Tests subtree `80a4188ee7ff4f719c5ef2eeb5c3e3a13411f0f9`. The workflow is unchanged from main. The build above used a documentation-only child of this source.
 
 ## 30 December 2026 · Community 259 and Test 260
 
