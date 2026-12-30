@@ -358,9 +358,11 @@ struct SFTPWorkspaceRegions<Files: View, Transfers: View>: View {
     var body: some View {
         GeometryReader { available in
             let compact = AdaptiveWorkspaceLayout.usesSingleSFTPPane(width: available.size.width)
-            // Reserve room for the file pane, compact switcher and disclosure header.
-            // Keep the queue reachable even when the window is too short for both minima.
-            let fileHeight: CGFloat = compact ? 400 : 360
+            // The 160-point list also needs the pane header, large navigation
+            // controls, path, filter, column headings and status. Give the
+            // compact switcher its own space above that panel.
+            let paneHeight: CGFloat = 428
+            let fileHeight = paneHeight + (compact ? 40 : 0)
             let queueHeight = min(220, max(88, available.size.height - fileHeight - 36))
             VStack(spacing: 10) {
                 GeometryReader { viewport in

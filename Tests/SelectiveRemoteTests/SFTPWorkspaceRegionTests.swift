@@ -22,10 +22,14 @@ func sftpWorkspaceTransferRegions() throws {
     // directory, starting a session or scheduling actual transfers.
     func pane() -> some View {
         VStack(spacing: 0) {
-            Color.clear.frame(height: 200)
+            // With large controls the real header and toolbar use 226 points
+            // above the list and the status uses another 28 below it.
+            Color.clear.frame(height: 226)
+                .background(RegionMarker(name: "header"))
             List(0..<20, id: \.self) { row in Text("fixture-\(row)") }
                 .frame(minHeight: 160)
                 .background(RegionMarker(name: "files"))
+            Color.clear.frame(height: 28)
         }
     }
 
@@ -84,9 +88,17 @@ func sftpWorkspaceTransferRegions() throws {
                 window.setContentSize(NSSize(width: width, height: height))
                 window.layoutIfNeeded()
                 host.layoutSubtreeIfNeeded()
+                var minimumHeaderY: CGFloat = 0
                 if width < 1100 {
                     let picker = try #require(frames(host, named: "picker", in: host).first)
                     #expect(picker.minY >= 0 && picker.height == 30)
+                    minimumHeaderY = picker.maxY + 8
+                }
+                let headers = frames(host, named: "header", in: host)
+                #expect(headers.count == (width < 1100 ? 1 : 2))
+                for header in headers {
+                    #expect(header.minY >= minimumHeaderY)
+                    #expect(header.height == 226)
                 }
                 let files = frames(host, named: "files", in: host)
                 #expect(files.count == (width < 1100 ? 1 : 2))
