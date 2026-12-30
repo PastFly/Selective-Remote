@@ -306,7 +306,8 @@ func sftpDirectorySizeStatus() throws {
     let sizes = SFTPService.directorySizes(
         settings: settings, directory: ".", names: ["empty", "partial", "denied", "ok"], directoryProbe: probe
     )
-    #expect(sizes == ["empty": 0, "ok": 17 * 1024])
+    let expected: [String: Int64] = ["empty": 0, "ok": 17_408]
+    #expect(sizes == expected)
     #expect(progress("partial") == nil)
     #expect(progress("denied") == nil)
     #expect(progress("empty") == 0)
