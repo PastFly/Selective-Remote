@@ -428,5 +428,8 @@ func sftpTransferDrawerKeepsTopAnchoredLayout() throws {
         ".frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)\n        .sheet(item: $connectionRequest)"
     ))
     #expect(workspace.contains("ScrollView(.vertical)"))
-    #expect(workspace.contains(".frame(maxHeight: 220)"))
+    #expect(workspace.contains("transferSummary(tab, maxHeight: height)"))
+    let drawer = try #require(workspace.components(separatedBy: "private func transferSummary(").last)
+    let summary = try #require(drawer.components(separatedBy: "private func transferRow(").first)
+    #expect(summary.contains(".frame(maxHeight: maxHeight)"))
 }

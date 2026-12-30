@@ -2581,9 +2581,21 @@ private struct TerminalConnectionEditorRequest: Identifiable {
     let initialConnection: TerminalTabConnection
 }
 
+#if DEBUG
+// SwiftPM tests run outside the localized app bundle. Read the actual
+// SwiftUI environment at the title, independently of the preference store.
+private struct ConnectionLocaleProbe: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSView { NSView() }
+    func updateNSView(_ view: NSView, context: Context) {
+        view.identifier = NSUserInterfaceItemIdentifier("connection.locale." + context.environment.locale.identifier)
+    }
+}
+#endif
+
 struct TerminalConnectionEditor: View {
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var model: AppModel
+    @ObservedObject private var language: AppLanguageStore
 
     let profiles: [ConnectionProfile]
     let onSave: (TerminalTabConnection, String, String?) -> Void
@@ -2619,8 +2631,10 @@ struct TerminalConnectionEditor: View {
         heading: String = "Подключение вкладки",
         message: String = "Выберите сохранённое подключение или создайте временное SSH, Telnet либо Serial-подключение.",
         customAuthenticationMessage: LocalizedStringKey? = nil,
+        language: AppLanguageStore = .shared,
         onSave: @escaping (TerminalTabConnection, String, String?) -> Void
     ) {
+        self.language = language
         self.profiles = profiles
         self.onSave = onSave
         self.allowsInteractivePassword = allowsInteractivePassword
@@ -2652,6 +2666,9 @@ struct TerminalConnectionEditor: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(LocalizedStringKey(heading))
                     .font(.title2.weight(.semibold))
+#if DEBUG
+                    .background(ConnectionLocaleProbe().allowsHitTesting(false))
+#endif
                 Text(LocalizedStringKey(message))
                     .foregroundStyle(.secondary)
             }
@@ -2676,7 +2693,7 @@ struct TerminalConnectionEditor: View {
                         Label(
                             profiles.first(where: { $0.id == selectedProfileID })
                                 .map { $0.friendlyName.isEmpty ? $0.host : $0.friendlyName }
-                                ?? UpdateLocalization.text(ru: "Выберите Host", en: "Select Host"),
+                                ?? (language.selection.usesEnglish ? "Select Host" : "Выберите Host"),
                             systemImage: "server.rack"
                         )
                         Spacer()
@@ -2756,8 +2773,8 @@ struct TerminalConnectionEditor: View {
                         Text(customAuthenticationMessage)
                     } else {
                         Text(allowsInteractivePassword
-                            ? UpdateLocalization.key("terminal.remote.temporary_interactive_help")
-                            : UpdateLocalization.key("terminal.remote.temporary_background_help"))
+                            ? language.localized("terminal.remote.temporary_interactive_help")
+                            : language.localized("terminal.remote.temporary_background_help"))
                     }
                 }
                 .font(.caption)
@@ -2858,6 +2875,9 @@ struct TerminalConnectionEditor: View {
         }
         .padding(22)
         .frame(width: 560)
+        // A presented sheet can inherit the system locale. Update the form
+        // in place so a language change preserves the connection draft.
+        .environment(\.locale, language.locale)
         .onChange(of: host) { _, value in
             if saveAsProfile, profileName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 profileName = value

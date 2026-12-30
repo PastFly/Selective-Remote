@@ -351,6 +351,32 @@ struct SFTPConflictPolicyPicker: View {
     }
 }
 
+struct SFTPWorkspaceRegions<Files: View, Transfers: View>: View {
+    @ViewBuilder let files: (Bool) -> Files
+    @ViewBuilder let transfers: (CGFloat) -> Transfers
+
+    var body: some View {
+        GeometryReader { available in
+            let compact = AdaptiveWorkspaceLayout.usesSingleSFTPPane(width: available.size.width)
+            // Reserve room for the file pane, compact switcher and disclosure header.
+            // Keep the queue reachable even when the window is too short for both minima.
+            let fileHeight: CGFloat = compact ? 400 : 360
+            let queueHeight = min(220, max(88, available.size.height - fileHeight - 36))
+            VStack(spacing: 10) {
+                GeometryReader { viewport in
+                    ScrollView(.vertical) {
+                        files(compact)
+                            .frame(maxWidth: .infinity, idealHeight: max(fileHeight, viewport.size.height))
+                    }
+                    .scrollBounceBehavior(.basedOnSize)
+                }
+
+                transfers(queueHeight)
+            }
+        }
+    }
+}
+
 struct SFTPWorkspaceView: View {
     @ObservedObject private var language = AppLanguageStore.shared
     @EnvironmentObject private var appModel: AppModel
@@ -375,18 +401,11 @@ struct SFTPWorkspaceView: View {
             workspaceTabBar
 
             let tab = workspace.selectedTab
-            GeometryReader { proxy in
-                workspacePanes(
-                    tab,
-                    compact: AdaptiveWorkspaceLayout.usesSingleSFTPPane(
-                        width: proxy.size.width
-                    )
-                )
+            SFTPWorkspaceRegions { compact in
+                workspacePanes(tab, compact: compact)
+            } transfers: { height in
+                transferSummary(tab, maxHeight: height)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .layoutPriority(1)
-
-            transferSummary(tab)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .sheet(item: $connectionRequest) { request in
@@ -634,7 +653,7 @@ struct SFTPWorkspaceView: View {
     }
 
     @ViewBuilder
-    private func transferSummary(_ tab: SFTPWorkspaceTab) -> some View {
+    private func transferSummary(_ tab: SFTPWorkspaceTab, maxHeight: CGFloat) -> some View {
         let panes = [tab.left, tab.right]
         let queuesWithItems = panes.filter { !$0.session.transfers.items.isEmpty }
         if !queuesWithItems.isEmpty {
@@ -689,7 +708,7 @@ struct SFTPWorkspaceView: View {
                     }
                     .padding(.top, 7)
                 }
-                .frame(maxHeight: 220)
+                .frame(maxHeight: maxHeight)
             } label: {
                 let active = panes.reduce(0) { $0 + $1.session.transfers.activeCount }
                 Label(
