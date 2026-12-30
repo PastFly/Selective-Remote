@@ -2,9 +2,17 @@
 
 **PARTIAL · Community 261 remains private.** The installed app passed the transfer, snippet and forwarding checks below. Two tunnel labels needed corrections. The latest branch also changes directory size probes and progress calculations. Those changes have only been tested from source. [Public 243](https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.19-preview.243) and [Stable 213](https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.17) are unchanged.
 
+## 30 December 2026 · Community 263 closed build
+
+**BLOCKED · no image.** [Source 60dda733](https://github.com/PastFly/Selective-Remote/commit/60dda733cbbf19614f59031210293a38adae93e9), tree `a980b0615caf48c085fa5b98774cb4b77c40ba7d`. The [first job](https://github.com/PastFly/Selective-Remote/actions/runs/52763857140/job/163311168345) received no runner and ran no steps. The [second job](https://github.com/PastFly/Selective-Remote/actions/runs/52763857140/job/163348040134) received a macOS 15 ARM64 runner. It passed the metadata checks and failed while compiling tests with Xcode 16.2 and Swift 6.0.3. No Swift suite result, sealed archive or DMG exists for 263. The single-use recipient was retired and absence confirmed in a new process.
+
+[Line 309](https://github.com/PastFly/Selective-Remote/blob/60dda733cbbf19614f59031210293a38adae93e9/Tests/SelectiveRemoteTests/SFTPOwnedMasterTests.swift#L309) inferred an Int multiplication inside a dictionary that needed Int64. [1654b701](https://github.com/PastFly/Selective-Remote/commit/1654b701c4ea96471ba1394a068d878b331cf127) declares a typed expected dictionary and still checks all keys and values, including 17 KiB as 17,408 bytes. Seven targeted tests passed locally on Swift 6.4.2. That compiler also accepted the original expression, so Swift 6.0.3 confirmation is required. The app source did not change.
+
+**PASS on source only.** Twelve offscreen SwiftUI captures covered both languages and themes. Out-of-range speed or time left was absent, and a normal row alongside stayed identical. The harness supplied synthetic queue entries. No transfer or installed app is implied.
+
 ## 30 December 2026 · Community 263 preflight
 
-**PASS on source. Distribution remains on hold.** [Reservation de3941ad](https://github.com/PastFly/Selective-Remote/commit/de3941ad558b665b1df4c860c5cc00e718472d29) follows [a6be3b7b](https://github.com/PastFly/Selective-Remote/commit/a6be3b7bf0d644b6c6f4733e08424fa2ce99db9b). Only the packaging numbers changed. Community uses 263 and Test reserves 264. The packaging checks and workflow are unchanged. The closed build must target the documentation-only child of this reservation.
+**PASS on source. Distribution remains on hold.** [Reservation de3941ad](https://github.com/PastFly/Selective-Remote/commit/de3941ad558b665b1df4c860c5cc00e718472d29) follows [a6be3b7b](https://github.com/PastFly/Selective-Remote/commit/a6be3b7bf0d644b6c6f4733e08424fa2ce99db9b). Only the packaging numbers changed. Community uses 263 and Test reserves 264. The packaging checks and workflow are unchanged. The closed run used a documentation-only child of this reservation.
 
 - Code tree `a92c6eca3470957d1095280d2e90109d2e147ed1`. Sources `cc7413a5f200daa3da499302c59a6557ecf66f41`. Tests `37e6c696aac933a323dd81990ce4ab97dffd2a0b`.
 - The local checks passed on this reservation. They covered 50 focused Swift tests, five metadata tests, shell syntax, workflow lint and whitespace. The Swift checks repeat the focused suite below. Seven new Swift tests since 261 bring the expected full count to at least 1,245. No installed checks from 261 qualify these bytes.
