@@ -2,6 +2,16 @@
 
 30 December 2026 · **PARTIAL** · Community 259 passed closed CI, package checks and the installed scenarios below. Gatekeeper blocked the quarantined Safari copy. Live Windows RDP remains blocked. Three later fixes passed targeted source tests. Distribution is on hold. The [published 243](https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.19-preview.243) and [Stable 213](https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.17) are unchanged.
 
+## 30 December 2026 · Community 261 and Test 262 preflight
+
+**PASS on source only.** [82381346](https://github.com/PastFly/Selective-Remote/commit/82381346f21081a86deeb92d52a4b351c34716b0) follows the [259 review](https://github.com/PastFly/Selective-Remote/commit/f0d75d250e749f83dc5112d6658dad632ff1c6ef). The new reservation is 261 for Community and 262 for Test. It leaves 259 and 260 in the history. No package acceptance is implied.
+
+- A synthetic failed editor save reproduced four exposures of command or temporary path details. One long diagnostic lost the command prompt when shortened. Long errors are now checked before truncation. The editor and transfer row share the same message, and the initial listing failure is filtered before reaching the connection summary. These checks cover known SFTP command and staging markers in error messages.
+- The editor remained open, ordinary failure text survived and a permission denial remained a file error. The combined local run passed 42 focused Swift tests, including the three changes following 259, folder failures alongside a pending action, editor retry, bilingual UI and metadata. Five additional package metadata tests, workflow lint, script syntax and the diff check passed. The earlier 27 and six checks overlap this run.
+- Source tree `dfd5551d6c50ff366eb90ded0e543dc252233316`. Sources subtree `cee7cdced9689e93f4ed589a254532b16399f456`. Tests subtree `80a4188ee7ff4f719c5ef2eeb5c3e3a13411f0f9`. The workflow is unchanged from main. The next closed build must use a documentation-only child of this source and verify at least 1,238 Swift tests.
+
+**Release on hold.** Assess the exact new package independently. No live 259 checks carry over. Retain the browser refusal, Windows access and other limitations below until there is matched evidence.
+
 ## 30 December 2026 · Community 259 and Test 260
 
 **PASS for the closed build and package verification.** [Run 52702884008, job 163106296766](https://github.com/PastFly/Selective-Remote/actions/runs/52702884008/job/163106296766) took [fdf4d219b9938db4df8a02276f4e56281de7f05a](https://github.com/PastFly/Selective-Remote/commit/fdf4d219b9938db4df8a02276f4e56281de7f05a) on the first attempt. Git tree `30e15efe7a99e0058a66f935738af79d22483655`. The last code change before that documentation commit was [ccf0798](https://github.com/PastFly/Selective-Remote/commit/ccf079831cd54c47632b5245734e2f4def38d439). The following receipts refer to Community 259 only. Test 260 remains reserved.
@@ -233,6 +243,6 @@ Verify the source, build, DMG SHA-256 and receipt together. The packaging script
 1. **BLOCKED for the downloaded 259 copy.** Gatekeeper refused the ordinary Finder launch. Retain quarantine and trust settings. A supported first launch on the exact new bytes must be demonstrated before making a download claim. Public browser delivery has not been tested.
 2. **BLOCKED for live RDP.** No authorized password-free entry to the test Windows desktop. Verify Local Network refusal and recovery, Settings focus, desktop, input, reconnect and disconnect from Applications. Three physical displays, saved Cloud-session Keychain cancellation, denial and explicit retry remain **NOT RUN**.
 3. **Open functional checks.** On a fresh qualified package check ungrouped snippets, single and double clicks, keyboard delivery and VoiceOver, tunnel counts, retained SFTP errors, interrupted folder upload and Retry. Remote forwarding requires an isolated server that supports it.
-4. **Integration decision required.** Preserve Community 259 and Test 260. Review the complete diff against current main and choose a fresh, unused pair before the next sealed build. Confirm source, archive and DMG hashes, actual dependencies, ARM64 deployment targets, signatures, migration and rollback on that package. Run required PR checks and review before merge, then verify post-merge CI before any manual pre-release or site update.
+4. **Integration decision required.** Preserve Community 259 and Test 260. Review the complete diff against current main. Community 261 and Test 262 are reserved for the next cycle. Confirm source, archive and DMG hashes, actual dependencies, ARM64 deployment targets, signatures, migration and rollback on that package. Run required PR checks and review before merge, then verify post-merge CI before any manual pre-release or site update.
 
 [Русский список изменений](../CHANGELOG.md) · [English changelog](../CHANGELOG_EN.md)
