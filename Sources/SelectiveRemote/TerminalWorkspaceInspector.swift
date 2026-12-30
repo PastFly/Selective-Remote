@@ -88,6 +88,38 @@ private enum TerminalWorkspaceInspectorFeedback {
     }
 }
 
+struct TerminalInspectorSnippetSection: Identifiable {
+    let id: UUID
+    let name: String?
+    let snippets: [TerminalCommandTemplate]
+
+    static func sections(
+        groups: [TerminalSnippetGroup], snippets: [TerminalCommandTemplate], normalizedQuery: String
+    ) -> [Self] {
+        var seen = Set<UUID>()
+        let matches = snippets.filter {
+            seen.insert($0.id).inserted && (
+                normalizedQuery.isEmpty
+                    || $0.title.localizedLowercase.contains(normalizedQuery)
+                    || $0.command.localizedLowercase.contains(normalizedQuery)
+                    || $0.category.localizedLowercase.contains(normalizedQuery)
+            )
+        }
+        var remaining = Dictionary(grouping: matches, by: \.groupID)
+        // No Group is a library root, not a stored folder. Keep its identity separate from folder names.
+        let root = TerminalCommandTemplate.legacyUnassignedGroupID
+        let ungrouped = remaining.removeValue(forKey: root)
+        var result = groups.compactMap { group -> Self? in
+            guard let entries = remaining.removeValue(forKey: group.id) else { return nil }
+            return Self(id: group.id, name: group.name, snippets: entries)
+        }
+        if let ungrouped {
+            result.append(Self(id: root, name: nil, snippets: ungrouped))
+        }
+        return result
+    }
+}
+
 struct TerminalWorkspaceInspector: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.locale) private var locale
@@ -119,15 +151,6 @@ struct TerminalWorkspaceInspector: View {
     private var historyEntries: [TerminalHistoryEntry] {
         store.entries(for: profileID).filter {
             normalizedQuery.isEmpty || $0.command.localizedLowercase.contains(normalizedQuery)
-        }
-    }
-
-    private var snippets: [TerminalCommandTemplate] {
-        store.templates().filter {
-            normalizedQuery.isEmpty
-                || $0.title.localizedLowercase.contains(normalizedQuery)
-                || $0.command.localizedLowercase.contains(normalizedQuery)
-                || $0.category.localizedLowercase.contains(normalizedQuery)
         }
     }
 
@@ -509,7 +532,10 @@ struct TerminalWorkspaceInspector: View {
     private var snippetsContent: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 12) {
-                if snippets.isEmpty {
+                let sections = TerminalInspectorSnippetSection.sections(
+                    groups: store.snippetGroups(), snippets: store.templates(), normalizedQuery: normalizedQuery
+                )
+                if sections.isEmpty {
                     emptyState(
                         title: UpdateLocalization.text(ru: "Сниппеты не найдены", en: "No Snippets found"),
                         message: normalizedQuery.isEmpty
@@ -517,22 +543,22 @@ struct TerminalWorkspaceInspector: View {
                             : UpdateLocalization.text(ru: "Измените поисковый запрос.", en: "Change the search query.")
                     )
                 } else {
-                    ForEach(store.snippetGroups()) { group in
-                        let groupSnippets = snippets.filter { $0.groupID == group.id }
-                        if !groupSnippets.isEmpty {
-                            VStack(alignment: .leading, spacing: 7) {
-                                HStack {
-                                    Label(group.name, systemImage: "folder.fill")
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(.secondary)
-                                    Spacer()
-                                    Text("\(groupSnippets.count)")
-                                        .font(.caption2.monospacedDigit())
-                                        .foregroundStyle(.tertiary)
-                                }
-                                ForEach(groupSnippets) { snippet in
-                                    snippetRow(snippet)
-                                }
+                    ForEach(sections) { section in
+                        VStack(alignment: .leading, spacing: 7) {
+                            HStack {
+                                Label(
+                                    section.name ?? UpdateLocalization.text(ru: "Без группы", en: "No Group"),
+                                    systemImage: section.name == nil ? "curlybraces" : "folder.fill"
+                                )
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                                Spacer()
+                                Text("\(section.snippets.count)")
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundStyle(.tertiary)
+                            }
+                            ForEach(section.snippets) { snippet in
+                                snippetRow(snippet)
                             }
                         }
                     }

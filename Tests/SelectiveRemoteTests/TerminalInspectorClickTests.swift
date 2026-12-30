@@ -105,4 +105,20 @@ func terminalInspectorClickActions() throws {
     #expect(actions.isEmpty)
     try click(2, y: 205)
     #expect(actions == ["run \(script)"])
+
+    // Match the default New Snippet form when the only snippet has no group.
+    try #require(store.saveTemplate(
+        id: template.id, title: "Probe", command: "status", category: "",
+        groupID: TerminalCommandTemplate.legacyUnassignedGroupID,
+        profileID: TerminalCommandHistoryStore.globalSnippetLibraryID, targets: [.sshProfile(profile)]
+    ))
+    for language in ["en", "ru"] {
+        host.rootView = inspector(.snippets, running: true, language: language)
+        window.layoutIfNeeded()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        try click(1, y: 205)
+        #expect(actions == ["insert status"])
+        try click(2, y: 205)
+        #expect(actions == ["run status"])
+    }
 }
