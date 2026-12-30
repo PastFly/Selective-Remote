@@ -64,6 +64,12 @@ func forwardingManagerDynamicDestinationIsNotInvented() {
     #expect(item.destination == "Dynamic / SOCKS")
 }
 
+@Test("The Dynamic route describes the destination in the selected language")
+func forwardingDynamicDestinationDetailLanguage() {
+    #expect(ForwardingManagerCopy.dynamicDestinationDetail(english: true) == "set by the SOCKS client")
+    #expect(ForwardingManagerCopy.dynamicDestinationDetail(english: false) == "задаётся SOCKS-клиентом")
+}
+
 @Test("Forwarding Manager сохраняет разные схемы Local Remote Dynamic и реальные route nodes")
 func forwardingManagerSourceContainsRequiredRouteBranches() throws {
     let projectRoot = URL(fileURLWithPath: #filePath)
@@ -83,6 +89,7 @@ func forwardingManagerSourceContainsRequiredRouteBranches() throws {
     #expect(source.contains("title: \"Jump Host\""))
     #expect(source.contains("title: \"Proxy\""))
     #expect(source.contains("title: \"Dynamic destination\""))
+    #expect(source.contains("detail: ForwardingManagerCopy.dynamicDestinationDetail()"))
     #expect(source.contains("Destination станет зелёным"))
 }
 

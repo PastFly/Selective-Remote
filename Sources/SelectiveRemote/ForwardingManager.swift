@@ -88,6 +88,10 @@ enum ForwardingManagerCopy {
             : (english ? "\(count) hops" : "\(count) узла")
     }
 
+    static func dynamicDestinationDetail(english: Bool = UpdateLocalization.usesEnglish) -> String {
+        english ? "set by the SOCKS client" : "задаётся SOCKS-клиентом"
+    }
+
     static func logHeading(english: Bool = UpdateLocalization.usesEnglish) -> String {
         english ? "SSH tunnel log" : "Журнал SSH-туннеля"
     }
@@ -2344,7 +2348,7 @@ struct ForwardingManagerView: View {
                     id: "dynamic",
                     role: .dynamicDestination,
                     title: "Dynamic destination",
-                    detail: "задаётся SOCKS-клиентом",
+                    detail: ForwardingManagerCopy.dynamicDestinationDetail(),
                     icon: "globe",
                     connectorAfter: nil
                 )
