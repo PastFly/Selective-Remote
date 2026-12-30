@@ -65,6 +65,9 @@ func sftpBatchFailurePreservesAuthentication() {
     }
     #expect(!message.isEmpty)
     #expect(message != "remote open: Permission denied")
+    let listing = SFTPServiceError.batchFailure(status: 1, output: "sftp> ls -la hidden-directory\nFailure")
+    #expect(!listing.localizedDescription.contains("hidden-directory"))
+    #expect(!listing.localizedDescription.contains("sftp>"))
     let other = SFTPServiceError.batchFailure(status: 1, output: "Permission denied.txt: No such file\n")
     guard case .commandFailed("Permission denied.txt: No such file") = other else {
         Issue.record("Other diagnostics must survive")

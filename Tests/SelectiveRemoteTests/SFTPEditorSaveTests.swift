@@ -245,3 +245,42 @@ func sftpEditorExternalConflict() throws {
     #expect(seen.withLock { $0 })
     #expect(try Data(contentsOf: file) == other)
 }
+
+@Test("Editor and queue retain the draft and hide failed batch commands and staging paths")
+@MainActor
+func sftpEditorFailurePresentation() async throws {
+    let root = try disposableDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    var profile = ConnectionProfile(connectionType: .ssh)
+    profile.host = "editor.example.invalid"
+    profile.username = "test"
+    let settings = try SSHConnectionSettings(profile: profile, identity: nil)
+    let session = SFTPBrowserSession()
+    session.settings = settings
+    let remote = session.remote
+    let queue = session.transfers
+    let doc = try opened(root, sessionID: queue.sessionID, profileID: profile.id)
+    remote.editorDocument = doc
+    for output in [
+        "sftp> put draft .sr-transfer-fixture/item\nFailure",
+        "stat SelectiveRemote-SFTP-Save-fixture/draft: Failure",
+        "sftp> put " + String(repeating: "x", count: 4_050) + " hidden-destination\nFailure"
+    ] {
+        remote.save(doc, text: draft, settings: settings) { _, _, _, _ in
+            throw SFTPServiceError.batchFailure(status: 1, output: output)
+        }
+        let deadline = ContinuousClock.now + .seconds(3)
+        while remote.editorSaveID != nil, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(remote.editorSaveID == nil)
+        let message = try #require(remote.editorMessage)
+        #expect(!message.isEmpty)
+        #expect(queue.items.last?.phase == .failed)
+        #expect(queue.items.last?.errorMessage == message)
+        #expect(remote.editorDocument == doc)
+        for marker in ["sftp>", ".sr-transfer-", "SelectiveRemote-SFTP-", "hidden-destination"] {
+            #expect(!message.contains(marker))
+        }
+    }
+}

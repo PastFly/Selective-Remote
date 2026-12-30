@@ -2064,7 +2064,7 @@ final class SFTPBrowserSession: ObservableObject {
             } else {
                 connectionState = .error
                 connectedAt = nil
-                lastErrorMessage = remote.errorMessage
+                lastErrorMessage = remote.errorMessage.map(SFTPFolderFailure.visible)
             }
             completion?(success)
         }

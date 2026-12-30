@@ -257,7 +257,7 @@ struct SFTPUploadDestination: Sendable {
 enum SFTPFolderFailure {
     // Batch output can include internal staging names and echoed commands.
     private static func isInternal(_ text: String) -> Bool {
-        text.contains("sftp>") || text.contains(".sr-transfer-")
+        text.contains("sftp>") || text.contains(".sr-transfer-") || text.contains("SelectiveRemote-SFTP-")
     }
 
     static func visible(_ detail: String) -> String {

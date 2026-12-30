@@ -624,10 +624,11 @@ final class SFTPTransferQueue: ObservableObject {
                 }
             case .failure(let error):
                 items[current].phase = .failed
-                items[current].errorMessage = error.localizedDescription
+                let message = SFTPFolderFailure.visible(error.localizedDescription)
+                items[current].errorMessage = message
                 if let failed = requests[next]?.editorFailure {
                     requests.removeValue(forKey: next)
-                    failed(error.localizedDescription)
+                    failed(message)
                 }
             }
         }

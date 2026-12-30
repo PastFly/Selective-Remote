@@ -28,9 +28,19 @@ enum SFTPServiceError: LocalizedError, Sendable {
                 en: "Access to the file or folder was denied. Check read and write permissions."
             ))
         }
+        // A tail alone can lose the command prompt and expose the rest of its arguments.
+        // Keep short diagnostics intact for the operation-specific folder messages.
+        if message.count > 4_000 {
+            return .commandFailed(String(SFTPFolderFailure.visible(message).suffix(4_000)))
+        }
         return .commandFailed(message.isEmpty
             ? UpdateLocalization.text(ru: "команда завершилась с кодом \(status)", en: "command exited with code \(status)")
-            : String(message.suffix(4_000)))
+            : message)
+    }
+
+    private static func commandDescription(_ message: String) -> String {
+        let detail = SFTPFolderFailure.visible(message)
+        return UpdateLocalization.text(ru: "Ошибка SFTP: \(detail)", en: "SFTP error: \(detail)")
     }
 
     var errorDescription: String? {
@@ -56,7 +66,7 @@ enum SFTPServiceError: LocalizedError, Sendable {
                 en: "The SSH server key changed. Verify it before reconnecting."
             )
         case let .commandFailed(message):
-            UpdateLocalization.text(ru: "Ошибка SFTP: \(message)", en: "SFTP error: \(message)")
+            Self.commandDescription(message)
         }
     }
 }
