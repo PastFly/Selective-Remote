@@ -1,6 +1,41 @@
 # Community 0.32.20 · desktop integration checkpoint
 
-**PARTIAL · Community 261 remains private.** The installed app passed the transfer, snippet and forwarding checks below. Two tunnel labels needed corrections. The latest branch also changes directory size probes and progress calculations. Those changes have only been tested from source. [Public 243](https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.19-preview.243) and [Stable 213](https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.17) are unchanged.
+**PARTIAL · Community 265 is private and ready for code review.** The hosted build and the targeted installed checks below passed. Browser delivery and a live Windows desktop remain open. [Public 243](https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.19-preview.243) and [Stable 213](https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.17) are unchanged.
+
+## 30 December 2026 · Community 265 verification
+
+[Build source](https://github.com/PastFly/Selective-Remote/commit/86339866e9ab3cc7e850e5cf042eeb8cfc708509) `86339866e9ab3cc7e850e5cf042eeb8cfc708509`, tree `b67a006e8f4e2c747d494fa550dacf8dc4771aea`. Later report edits are separate from the image.
+
+| Check | Observed evidence |
+| --- | --- |
+| PASS · [Closed job](https://github.com/PastFly/Selective-Remote/actions/runs/52812703944/job/163478283356) | One dispatch, attempt 1. macOS 15 ARM64, Xcode 16.2, 1,245 Swift tests including the corrected Swift 6.0 assertion, packaged Jump, clean launch and replacement of 183. Earlier focused tests overlap. |
+| PASS · Receipt | Encrypted artifact `18266409403`, 40,369,265 bytes, expiry 2027-01-06 18:48:19 UTC. A second download of the same archive completed after a timeout. Archive and inner image matched their digests. The single-use recipient was retired and absence verified separately. |
+| PASS · Image | All 54 Mach-O files support ARM64. 45 require macOS 15.0 and 9 require 14.0. Checked ad hoc signatures and dependencies. FreeRDP 3.35.1 versus 3.35.0 in 243. SDL3 and SDL3_ttf report Mach-O current versions 401.22.0 and 203.0.0 respectively. These are library version fields. No Apple notarization. |
+
+- Archive SHA-256 `811e37d9440173c88b1e47bae74436b9f801c638ac4501ef0acd41fd1bb2b90f`
+- DMG SHA-256 `8066a7063557770ab1926770fc169896906e5bbb80d6f7afd758893fe6fda21f`
+
+### Installed 265 on macOS 26.6.2 · isolated synthetic profiles
+
+| Check | Observed evidence |
+| --- | --- |
+| PASS · Finder | 213 → 265 → reopen 265 → 213. A driver interruption left an early request marker on the baseline. Finder Open, actual process and window were verified separately. Both 265 starts held focus without a credential prompt over 65 seconds each. Profile identity, port 3392, Workset order and selection survived. The image was outside browser quarantine. |
+| PASS · SFTP via Jump | Listing only, six listings, one tunnel. After Quit both ends closed and the app's processes were absent at the first sample 15 ms after exit. Independent SSH answered five times. |
+| PASS · Transfers | Two tabs shared a master. Cancel and refused Replace preserved the original. Retry and Copy produced independent files with matching contents. Local listing updated without Refresh. Reconnect worked and both tunnels closed. A prior workspace name mismatch stopped setup before connection. |
+| PASS · Optional sizes | Successful EOF produced 17,408 bytes, zero, unknown and 23,552 bytes in order. Refusal, numeric output with exit 9 and delay all left sizes unknown. Local helper exit was bracketed at 1,878–2,047 ms. The fixture finished its delay and requested close at 4,593 ms. Early remote cancellation was not observed. 23 listings, one authentication and 13 independent SSH replies. |
+| PASS · Interrupted folder | After an earlier setup timeout, a fresh fixture with the same limits retained the refusal through another transfer and refresh. Retry warned about the partial folder. Existing content was read intact before and after. |
+| PASS · Terminal | An ungrouped snippet inserted without execution on one click and ran once on double click. Direct SFTP remained usable during Jump terminal exit. Both connections closed. |
+| PASS · Forwarding | English and Russian, each in Light and Dark. Checked the localized footer and SOCKS destination in Overview and Diagram. Filtering changed one result to zero, disabled Start and restored the rule when cleared. Each of four independent runs connected through SOCKS5 to the guest SSH fixture. Stop closed the connection before Quit, with no remaining listener or owned SSH process. |
+
+**PASS on source only.** Twelve SwiftUI renders used the same Sources tree as 265. Overflow hid the affected speed or ETA while the neighbouring ordinary row remained unchanged. No oversized transfer was simulated in the installed application.
+
+### Separate browser check on the same image
+
+**PASS · guest download and installation.** A private Safari window downloaded the exact image from a one-use endpoint on guest loopback without external networking. The SHA-256 matched. Both the downloaded image and the Finder copy of 0.32.20 (265) in Applications carried natural quarantine.
+
+**BLOCKED · launch.** Finder Open produced “Selective Remote Not Opened”. No usable app window was observed. **FAIL · process assertion.** With the refusal dialog still present, the check for absence of the app and helper processes failed. It did not record which process matched. The strict review rejected the incomplete sequence. Do not infer zero processes or a working launch. No override, quarantine change or trust change was attempted.
+
+**PASS · restoration checked separately.** Guest cleanup removed the temporary download folder. The original app, support data, defaults, storage and Gatekeeper state were restored. All six retained copies matched by build, inode and code hash. Both guests were off after the run.
 
 ## 30 December 2026 · Community 265 preflight
 
@@ -301,9 +336,9 @@ Verify the source, build, DMG SHA-256 and receipt together. The packaging script
 
 ## Remaining acceptance
 
-1. **BLOCKED for the downloaded 259 copy.** Gatekeeper refused the ordinary Finder launch. Retain quarantine and trust settings. A supported first launch on the exact new bytes must be demonstrated before making a download claim. Public browser delivery has not been tested.
-2. **BLOCKED for live RDP.** No authorized password-free entry to the test Windows desktop. Verify Local Network refusal and recovery, Settings focus, desktop, input, reconnect and disconnect from Applications. Three physical displays, saved Cloud-session Keychain cancellation, denial and explicit retry remain **NOT RUN**.
-3. **Open functional checks.** On a fresh qualified package check ungrouped snippets, single and double clicks, keyboard delivery and VoiceOver, tunnel counts, retained SFTP errors, interrupted folder upload and Retry. Remote forwarding requires an isolated server that supports it.
-4. **Integration decision required.** Preserve Community 259 and Test 260. Review the complete diff against current main. Community 261 and Test 262 are reserved for the next cycle. Confirm source, archive and DMG hashes, actual dependencies, ARM64 deployment targets, signatures, migration and rollback on that package. Run required PR checks and review before merge, then verify post-merge CI before any manual pre-release or site update.
+1. **BLOCKED · first launch from a browser download.** Gatekeeper refused 265 in the isolated guest. A supported first launch with natural quarantine is required for an ordinary download claim. Public GitHub delivery is **NOT RUN**. Keep the original safeguards.
+2. **BLOCKED · live Windows desktop.** No authorized password-free session. Local Network denial, Settings focus, access recovery, desktop, input, reconnect and disconnect from Applications need a matched session. The FreeRDP version change does not establish that the historical graphics failure `0x112F` was fixed.
+3. **NOT RUN on 265.** Three physical displays, an existing Cloud session with Keychain cancel, denial and explicit retry, full keyboard and VoiceOver coverage, and remote forwarding on a supporting isolated server. The two quiet launches used local profiles.
+4. **Review and distribution on hold.** Compare [main and the package source](https://github.com/PastFly/Selective-Remote/compare/05609ae4ede8a6ccfde048dac88bce2220e52ac1...86339866e9ab3cc7e850e5cf042eeb8cfc708509). Retain reservations through 265/266. The closed job covers the package source only. Opening a PR to main triggers more CI. Required review, PR checks, merge and post-merge CI are outstanding. A limited manual pre-release would require an explicit decision on the open criteria, transparent limitations and a separate publication decision. No change to either update channel, the site or production.
 
 [Русский список изменений](../CHANGELOG.md) · [English changelog](../CHANGELOG_EN.md)
