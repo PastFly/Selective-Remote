@@ -2,6 +2,12 @@
 
 **PARTIAL · Community 261 remains private.** The installed app passed the transfer, snippet and forwarding checks below. Two tunnel labels needed corrections. The latest branch also changes directory size probes and progress calculations. Those changes have only been tested from source. [Public 243](https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.19-preview.243) and [Stable 213](https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.17) are unchanged.
 
+## 30 December 2026 · Community 265 preflight
+
+[Reservation e3fed2be](https://github.com/PastFly/Selective-Remote/commit/e3fed2bee292c8c15b071c9acb392a237e8b211a) reserves Community 265 and Test 266. The only changes since the 263 run are the typed expected value in one test, the two packaging files and this report. No change to application sources, resources or workflows.
+
+**PASS locally.** 50 focused Swift tests including the corrected assertion, five metadata tests, packaging syntax, workflow lint and diff checks. Code tree `d44227ae535f71e4adf16c6a4a8a41e68b0a1144`. Sources `cc7413a5f200daa3da499302c59a6557ecf66f41`. Tests `76ee986bf59affd0fc0576d47677a32fc3f80cef`. The closed run still requires compilation on Xcode 16.2, at least 1,245 passing Swift tests, packaged Jump and both hosted launch scenarios. Image inspection and interactive acceptance require the exact new artifact.
+
 ## 30 December 2026 · Community 263 closed build
 
 **BLOCKED · no image.** [Source 60dda733](https://github.com/PastFly/Selective-Remote/commit/60dda733cbbf19614f59031210293a38adae93e9), tree `a980b0615caf48c085fa5b98774cb4b77c40ba7d`. The [first job](https://github.com/PastFly/Selective-Remote/actions/runs/52763857140/job/163311168345) received no runner and ran no steps. The [second job](https://github.com/PastFly/Selective-Remote/actions/runs/52763857140/job/163348040134) received a macOS 15 ARM64 runner. It passed the metadata checks and failed while compiling tests with Xcode 16.2 and Swift 6.0.3. No Swift suite result, sealed archive or DMG exists for 263. The single-use recipient was retired and absence confirmed in a new process.
