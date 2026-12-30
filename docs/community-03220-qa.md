@@ -1,6 +1,6 @@
 # Community 0.32.20 · desktop integration checkpoint
 
-30 December 2026 · **PARTIAL** · Community 259 passed closed CI, package checks and the installed scenarios below. Live Windows RDP and first launch after a browser download remain open. Distribution is on hold. The [published 243](https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.19-preview.243) and [Stable 213](https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.17) are unchanged.
+30 December 2026 · **PARTIAL** · Community 259 passed closed CI, package checks and the installed scenarios below. Gatekeeper blocked the quarantined Safari copy. Live Windows RDP remains blocked. Three later fixes passed targeted source tests. Distribution is on hold. The [published 243](https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.19-preview.243) and [Stable 213](https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.17) are unchanged.
 
 ## 30 December 2026 · Community 259 and Test 260
 
@@ -24,13 +24,40 @@ The existing isolated guest used synthetic profiles, a temporary keychain and a 
 | Compact layout | PASS for three rows | At about 512 × 367 captured pixels, the queue label began 42 pixels below the selected first row and 7 below the list. The row and disclosure responded separately. Selection survived zooming to two panes and back, collapse and expansion. The taller Russian view scrolled between completed, cancelled and failed rows with the file selection still visible. Measurements describe screenshot pixels, not macOS points. |
 | Explicit Replace cancellation, RU | PASS | Separate GUI run with one authentication. Selected Replace before the delayed read, recorded cancellation at 6.89 s of a 27 s delay, and verified the single original file again at 31.32 s. A new Copy then produced the expected replacement. |
 | Terminal through Jump | PASS | Opened Terminal from Quick Connect, then selected Connect. Two status commands returned the expected reply around a refresh of a separate SFTP tab. One interactive terminal, one exit, two balanced Jump channels. Switching back reused the same client and proxy processes. SFTP still refreshed after terminal exit. |
-| Local forwarding | PASS for Start and Stop | One loopback listener and one completed channel. The client received an SSH greeting through the tunnel. Stop released the listener before Quit. Remote and dynamic modes were outside this run. The English footer displayed “1 tunnels” for one rule in 259. |
+| Local forwarding | PASS for Start and Stop | One loopback listener and one completed channel. The client received an SSH greeting through the tunnel. Stop released the listener before Quit. Dynamic mode was checked separately below. The English footer displayed “1 tunnels” for one rule in 259. |
 | Long queue | PASS for 18 actions | 18 individual Copy actions with Keep both. One expected server refusal, 17 distinct local files with verified hashes and one authentication. The list updated without Refresh. The list and queue scrolled separately. The failure remained visible near the end. Returning to compact view, collapsing and expanding kept the selected file and active tab. |
 | Windows RDP | BLOCKED | No authorized password-free desktop session. No end-to-end confirmation of Local Network refusal, Settings focus, recovery, input or reconnect from Applications on 259. The historical graphics error remains unexplained. |
-| First launch after browser download | BLOCKED | The isolated media share does not produce a normal Safari download. No approved private download route for these bytes was available in the guest. This ad hoc package has no Apple notarization. |
+| First launch after browser download | BLOCKED | The separate Safari loopback trial below produced a quarantined copy. Gatekeeper refused to open it. This ad hoc package has no Apple notarization. |
 | Release | NOT RUN | Keep distribution on hold. No PR, merge, release, feed change or site promotion. |
 
 Guest restoration and shutdown were checked after each completed run. The earlier 140 captures are rendered fixtures and the 34-test local run overlaps CI. Neither is added to the 1,230 CI count.
+
+### Additional installed checks on 259
+
+| Check | Result | Evidence and limits |
+|---|---|---|
+| Quick Connect and keyboard | PARTIAL | The menu opened Quick Connect. Escape dismissed it. Reopening accepted search input. Selecting Terminal showed the requested disconnected profile. Explicit Connect opened a terminal through Jump. Sending ⌘K via the VM left a literal k in the host search. Delivery of Command to the app remains unverified. |
+| Terminal inspector | FAIL on 259 | The terminal context menu opened and inspector search accepted input. A saved ungrouped snippet for the active target appeared in the library but was missing in the inspector after resizing, searching and reopening. One command returned a reply and a second tab refreshed. The fixture timed out during inspection. This diagnostic did not complete the second command or Exit. The earlier completed terminal run is separate. |
+| Remote editor | PASS | Context menu → Edit → Cancel → reopen restored the original bytes. Another writer changed the file during a staged save without changing its size or timestamp. The conflict kept the draft until explicit cancellation. Reopening showed the other writer’s bytes. Four reads, one temporary draft, no publication attempts, one authentication and 18 independent control replies. |
+| Folder failure and Retry | PASS for preservation, FAIL for feedback | Unsupported folder creation created nothing. No clear warning was visible in two observations. Copy created a root but the server rejected a staging subdirectory. Retry stopped at the existing root. Both attempts failed and preserved the local source. The queue clipped the recovery information. This exercised an operation refusal. A real transport interruption remains untested. |
+| Dynamic forwarding | PASS on loopback | Start opened one local SOCKS5 listener. One successful CONNECT reached the expected SSH greeting. The server recorded one channel opened and one closed. Stop released the port before Quit. An earlier probe incorrectly required an all-zero bind address and port. The follow-up parsed the reply and checked the destination greeting. Remote forwarding remains untested because the fixture lacks remote listen support. |
+| Safari download and quarantine | PASS on guest loopback | An isolated private window downloaded the exact 259 DMG from a single-use endpoint bound only to guest loopback. SHA-256 matched. Safari quarantine was present on the image and the Finder copy in Applications. This does not qualify a public GitHub download. |
+| Finder launch of the quarantined copy | BLOCKED | macOS displayed “Selective Remote Not Opened” and could not verify the app. No new app process was observed. The operator dismissed the refusal and restored the guest. No override or quarantine change. The earlier installation from isolated media remains separate evidence. |
+
+### Source changes after 259
+
+The starting [checkpoint](https://github.com/PastFly/Selective-Remote/commit/8e150bc4d6d279b732087b4a081e22e3fcb2cdc5) only documented 259. **None of the following changes are in that image.**
+
+| Change | Result on isolated fixtures |
+|---|---|
+| [Tunnel count](https://github.com/PastFly/Selective-Remote/commit/5a0dd0957d5b98ceccb66b9149d3235caa800ac7) | PASS. Six incorrect strings in the old footer. All 22 examples now match, covering 11 counts in two languages. |
+| [Ungrouped snippets](https://github.com/PastFly/Selective-Remote/commit/b7375b0b7f00b774bddd2cd1fbc26e4c304708f4) | PASS. The old inspector produced no single or double click action in either language. The AppKit test now sees one insertion or one execution callback. Selection by identity, stored order, targets and search are covered. No command was sent to a live terminal by this test. |
+| [SFTP feedback](https://github.com/PastFly/Selective-Remote/commit/d5ae5c3480ed6cf5910436e600e7c55193e7985b) | PASS. A failed folder action stays visible across background listings and adjacent completions. A partial upload warns users to check the remote tree. Command echoes and internal staging markers are filtered. If a completion arrives during a pending or failed action the next background listing picks up the change. The existing no-replace rule remains in effect. |
+| [RU/EN notes](https://github.com/PastFly/Selective-Remote/commit/caa4c6935eba4d29374163a73c339f82f95d44f0) | PASS on source. Six release metadata and notes checks. Last build input tree `4c6507feb779fdaedea258e53956a4c2815cea8f`. No new DMG or CI. |
+
+**Targeted checks.** 27 Swift tests passed in one combined run on the changed code. Earlier narrower runs overlap it. The six notes checks were separate. A synthetic AppKit window rendered the three-row queue in English and Russian in light and dark modes. Twenty captures covered widths of 690 and 1180 points and heights from 530 to 800. Four more at 690 × 530 checked independent scrolling, retained selection, the error and the Retry control. At that height scroll the file pane and transfer queue to see both messages. These are source checks. VoiceOver and the new installed UI remain open.
+
+**Build comparison.** [Public 243](https://github.com/PastFly/Selective-Remote/commit/deafb0cbf618d6db81f6aa0db1271fd3e1230dba) used FreeRDP 3.35.0. The 259 job used 3.35.1. The [package workflow](../.github/workflows/test-dmg.yml) installs FreeRDP through Homebrew. Record the resolved version again for the next build. The package manifest and workflows did not change from 243 to 259. The build script changed the version and number and the metadata checker advanced Test reservations. The earlier local RDP failure from Applications on 243 and the historical Windows graphics error 0x112F are distinct. Neither is established as resolved.
 
 ### Previous failure and source-level regressions
 
@@ -203,9 +230,9 @@ Verify the source, build, DMG SHA-256 and receipt together. The packaging script
 
 ## Remaining acceptance
 
-1. Verify a normal first launch of the exact DMG after a private browser download. Keep Gatekeeper and quarantine intact. The installed language and compact layout fixes, idle refresh, transfers and local tunnel have separate results above.
-2. **BLOCKED** for live RDP. No authorized password-free entry to the test Windows desktop was available. Check Local Network refusal and recovery, settings focus, desktop, input, reconnect and disconnect on the same profile. Three physical displays, saved Cloud-session Keychain cancellation, denial and explicit retry are **NOT RUN**.
-3. Verify shortcut delivery, inspector actions, keyboard focus, accessibility, editor cancellation, external changes, unsupported server operations and interrupted folder retries on the installed package. Correct the singular tunnel count in a subsequent source candidate. A separate local formatter patch passed 22 isolated examples and is outside 259.
-4. Keep Community and Test reservations separate. Any code fix needs a new pair, a new sealed package and repeat acceptance of the affected paths. Review the current base, required checks and open findings before merge. Verify post-merge CI before distribution.
+1. **BLOCKED for the downloaded 259 copy.** Gatekeeper refused the ordinary Finder launch. Retain quarantine and trust settings. A supported first launch on the exact new bytes must be demonstrated before making a download claim. Public browser delivery has not been tested.
+2. **BLOCKED for live RDP.** No authorized password-free entry to the test Windows desktop. Verify Local Network refusal and recovery, Settings focus, desktop, input, reconnect and disconnect from Applications. Three physical displays, saved Cloud-session Keychain cancellation, denial and explicit retry remain **NOT RUN**.
+3. **Open functional checks.** On a fresh qualified package check ungrouped snippets, single and double clicks, keyboard delivery and VoiceOver, tunnel counts, retained SFTP errors, interrupted folder upload and Retry. Remote forwarding requires an isolated server that supports it.
+4. **Integration decision required.** Preserve Community 259 and Test 260. Review the complete diff against current main and choose a fresh, unused pair before the next sealed build. Confirm source, archive and DMG hashes, actual dependencies, ARM64 deployment targets, signatures, migration and rollback on that package. Run required PR checks and review before merge, then verify post-merge CI before any manual pre-release or site update.
 
 [Русский список изменений](../CHANGELOG.md) · [English changelog](../CHANGELOG_EN.md)
