@@ -62,6 +62,20 @@ enum ForwardingManagerCopy {
         english ? "of \(count) total" : "из \(count) всего"
     }
 
+    static func footerCount(_ count: Int, english: Bool) -> String {
+        if english {
+            return "\(count) \(count == 1 ? "tunnel" : "tunnels")"
+        }
+        let noun: String
+        switch (count % 100, count % 10) {
+        case (11...14, _): noun = "туннелей"
+        case (_, 1): noun = "туннель"
+        case (_, 2...4): noun = "туннеля"
+        default: noun = "туннелей"
+        }
+        return "\(count) \(noun)"
+    }
+
     static func errorDetail(hasErrors: Bool, english: Bool = UpdateLocalization.usesEnglish) -> String {
         hasErrors
             ? (english ? "needs attention" : "требует внимания")
@@ -1129,10 +1143,7 @@ struct ForwardingManagerView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
             Spacer()
-            Text(UpdateLocalization.text(
-                ru: "\(items.count) туннелей",
-                en: "\(items.count) tunnels"
-            ))
+            Text(ForwardingManagerCopy.footerCount(items.count, english: UpdateLocalization.usesEnglish))
                 .font(.caption.monospacedDigit())
                 .foregroundStyle(.secondary)
         }

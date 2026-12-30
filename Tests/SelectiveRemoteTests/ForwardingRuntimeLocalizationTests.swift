@@ -3,6 +3,26 @@ import Testing
 
 @Suite("Forwarding Manager runtime copy")
 struct ForwardingRuntimeLocalizationTests {
+    @Test("Footer tunnel count follows English and Russian number agreement")
+    func footerCount() {
+        for (count, en, ru) in [
+            (0, "0 tunnels", "0 туннелей"),
+            (1, "1 tunnel", "1 туннель"),
+            (2, "2 tunnels", "2 туннеля"),
+            (4, "4 tunnels", "4 туннеля"),
+            (5, "5 tunnels", "5 туннелей"),
+            (11, "11 tunnels", "11 туннелей"),
+            (12, "12 tunnels", "12 туннелей"),
+            (14, "14 tunnels", "14 туннелей"),
+            (21, "21 tunnels", "21 туннель"),
+            (22, "22 tunnels", "22 туннеля"),
+            (111, "111 tunnels", "111 туннелей")
+        ] {
+            #expect(ForwardingManagerCopy.footerCount(count, english: true) == en)
+            #expect(ForwardingManagerCopy.footerCount(count, english: false) == ru)
+        }
+    }
+
     @Test("Summary, direct route, and log heading follow the selected language")
     func visibleLabels() {
         #expect(ForwardingManagerCopy.summaryTitle(.active, english: true) == "Active tunnels")
