@@ -1,10 +1,21 @@
 # Community 0.32.20 · desktop integration checkpoint
 
-30 December 2026 · **PARTIAL** · Community 257 is a source candidate only. Do not distribute 255. The [published 243](https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.19-preview.243) and [Stable 213](https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.17) are unchanged.
+30 December 2026 · **PARTIAL** · Community 257 failed in CI before packaging. The next source candidate reserves 259. Distribution is on hold. The [published 243](https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.19-preview.243) and [Stable 213](https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.17) are unchanged.
+
+## 30 December 2026 · Community 259 and Test 260
+
+**FAIL on 257, no package.** [Run 52698882370, job 163093199073](https://github.com/PastFly/Selective-Remote/actions/runs/52698882370/job/163093199073) took [aa977e4](https://github.com/PastFly/Selective-Remote/commit/aa977e4d0f777dd3674c87a9225f9558b2dc9027) on macOS 15 ARM64 on its first attempt. The 1,230-test Swift run reported two issues in one [sheet test](https://github.com/PastFly/Selective-Remote/blob/aa977e4d0f777dd3674c87a9225f9558b2dc9027/Tests/SelectiveRemoteTests/SFTPConnectionSheetLanguageTests.swift#L86). The initial locale matched. The immediate post-switch read still saw the previous locale in each direction. The failure does not establish whether a subsequent display pass on macOS 15 would have updated it. There were no artifacts. The one-time recipient was retired and its absence verified. No capacity retry applies.
+
+| Check | Result | Evidence and limits |
+|---|---|---|
+| [Pane height](https://github.com/PastFly/Selective-Remote/commit/da894834b0e69393f82ba4b378ebd2a0831b7711) | PASS on fixtures | The first simplified test missed a second collision. With large controls at 690 × 530 points, the switcher ended at y=109 and the pane header started at y=92. The wide layout clipped the header. The new minimum accounts for navigation and status controls. The header starts at y=117 in the compact fixture. The visible list ends at 408 and the queue label starts at 422. The [regression](../Tests/SelectiveRemoteTests/SFTPWorkspaceRegionTests.swift) now checks both headers and the switcher. |
+| Rendered panels | PASS on fixtures | 140 captures in RU/EN and light/dark with 0, 1, 3 or 18 transfers. Each sequence used a 690-point workspace at heights 590, 530 and 800, then 1180 × 590 and back to 690 × 590. The views used synthetic entries, no transport and no credentials. In two window-event checks, the file list and queue scrolled independently. The active tab, selection and queue survived resizing and collapse/reopen. |
+| [Language and packaging](https://github.com/PastFly/Selective-Remote/commit/ccf079831cd54c47632b5245734e2f4def38d439) | PASS locally | The [test](../Tests/SelectiveRemoteTests/SFTPConnectionSheetLanguageTests.swift) waits up to two seconds for the mounted title in each direction, switches back and verifies the draft. Separate window fixtures exercised Cancel and Escape, reopening in the other language without committing edits. 34 targeted Swift tests passed in a single isolated run on macOS 26.6.2 ARM64, plus five metadata tests. Shell syntax, workflow lint and diff checks passed. |
+| Release | NOT RUN on 259 | Require exact-head macOS 15 CI, sealed image verification and live Finder, migration, rollback, SSH/SFTP, Jump, Worksets and UI acceptance. Check idle listing count independently of authentication and channel lifetime. Live Windows input and real Keychain prompts are outside these fixtures. Keep the 243 RDP and first-launch caveats. |
 
 ## 30 December 2026 · Community 257 and Test 258
 
-[Source 8018e02](https://github.com/PastFly/Selective-Remote/commit/8018e02b49d08a9d930778fbe31e4994b5dda21e) reserves Community 257 and Test 258. The next commit adds this report only. The build must use that exact checkout and its matching candidate SHA. The workflow is unchanged.
+[Source 8018e02](https://github.com/PastFly/Selective-Remote/commit/8018e02b49d08a9d930778fbe31e4994b5dda21e) reserves Community 257 and Test 258. The report-only commit aa977e4 was the checkout used by CI. The workflow is unchanged.
 
 | Check | Result | Evidence and limits |
 |---|---|---|
