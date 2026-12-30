@@ -1,10 +1,24 @@
 # Community 0.32.20 · desktop integration checkpoint
 
-**PARTIAL · Community 265 is private and ready for code review.** The hosted build and the targeted installed checks below passed. Browser delivery and a live Windows desktop remain open. [Public 243](https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.19-preview.243) and [Stable 213](https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.17) are unchanged.
+**PARTIAL · Community 265 is private and ready for code review.** The hosted build and the functional checks on the private image passed. Gatekeeper blocked the Safari copy of 265. A live Windows desktop is still unverified. [Public 243](https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.19-preview.243) and [Stable 213](https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.17) are unchanged.
+
+## Review scope for Community 0.32.20
+
+[Compare main with the source of 265](https://github.com/PastFly/Selective-Remote/compare/05609ae4ede8a6ccfde048dac88bce2220e52ac1...86339866e9ab3cc7e850e5cf042eeb8cfc708509). The [first QA report](https://github.com/PastFly/Selective-Remote/commit/43903b734163ab137bae31f14da360910cda4355) and the following wording corrections are separate from the tested image.
+
+- **SFTP and Jump.** Stage file replacements, recheck editor and rename targets, restart retries and keep partial folders visible. Safe creation of new remote files requires hard-link support. Close owned connections without disrupting independent SSH sessions. Keep the compact queue clear of the file list and suppress invalid speed and ETA values.
+- **Folder sizes.** The two-second timeout applies to the local wait after the helper starts. A missing, incomplete or failed result leaves the size unknown. A valid zero remains zero. The check can take time and the remote command may continue. See the separate local and server timings below.
+- **Terminal and hosts.** Separate snippet insertion from execution, cancel pending clicks when the destination changes and show ungrouped snippets. Preserve the selected tab in Quick Connect, sort matching profiles and keep nested folders together. Localize connection forms, file operations and tunnel status in both languages.
+- **RDP and Cloud client.** Keep the initial graphics error distinct from reconnect results, cancel retries after a target change and dismiss the initial connection alert before opening System Settings. Scope background Keychain refusals to the Cloud session and leave an explicit retry. No Cloud server, browser client or workflow changes.
+- **Packaging and documentation.** Reserve Community 265 and Test 266, update regression tests and point the Russian README to the Russian guides. The [packaging script](https://github.com/PastFly/Selective-Remote/blob/86339866e9ab3cc7e850e5cf042eeb8cfc708509/scripts/build_app.sh#L790-L791) copies both changelogs into the app. The closed DMG retains the earlier wording. The revised RU/EN text is in the branch only.
+
+**Source comparison.** The only paths changed since the DMG commit are `CHANGELOG.md`, `CHANGELOG_EN.md` and this report. The Git trees for `Sources` (`cc7413a5f200daa3da499302c59a6557ecf66f41`), `Native` (`a104d1b60ed5391d40939ac269b90d91d0c6d1fa`) and `Resources` (`edbc128fa9b77f17d556afdefbc08223476be02c`) match 265. Tests, build scripts and workflows match as well. The full repository tree differs. The CI and installed results below cover the original image only.
+
+**RDP history.** [The 243 release notes](https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.19-preview.243) describe a macOS 26.6.2 guest with previous installations. Local RDP failed from `/Applications` even with Local Network access enabled. The same account connected from `~/Applications` after permission and retry. The cause of that difference remains unknown. This observation is separate from both the historical Windows graphics error `0x112F` and the blocked live RDP test on 265.
 
 ## 30 December 2026 · Community 265 verification
 
-[Build source](https://github.com/PastFly/Selective-Remote/commit/86339866e9ab3cc7e850e5cf042eeb8cfc708509) `86339866e9ab3cc7e850e5cf042eeb8cfc708509`, tree `b67a006e8f4e2c747d494fa550dacf8dc4771aea`. Later report edits are separate from the image.
+[Build source](https://github.com/PastFly/Selective-Remote/commit/86339866e9ab3cc7e850e5cf042eeb8cfc708509) `86339866e9ab3cc7e850e5cf042eeb8cfc708509`, tree `b67a006e8f4e2c747d494fa550dacf8dc4771aea`.
 
 | Check | Observed evidence |
 | --- | --- |
