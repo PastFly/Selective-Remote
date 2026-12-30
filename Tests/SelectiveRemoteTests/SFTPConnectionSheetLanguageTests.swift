@@ -50,27 +50,31 @@ func sftpConnectionSheetLanguage() throws {
 #if DEBUG
 @MainActor
 @Test("Other Server uses the app language even in a differently localized sheet and preserves edits")
-func sftpConnectionSheetRuntimeLanguage() throws {
+func sftpConnectionSheetRuntimeLanguage() async throws {
     let suite = "ConnectionSheetFixture-\(UUID())"
     let defaults = try #require(UserDefaults(suiteName: suite))
     defer { defaults.removePersistentDomain(forName: suite) }
     let language = AppLanguageStore(defaults: defaults)
-    language.selection = .russian
 
     func descendants(_ view: NSView) -> [NSView] {
         [view] + view.subviews.flatMap { descendants($0) }
     }
 
     for outer in ["en", "ru"] {
+        let initial: AppLanguage = outer == "en" ? .russian : .english
+        let switched: AppLanguage = outer == "en" ? .english : .russian
+        language.selection = initial
         let editor = TerminalConnectionEditor(
             profiles: [], initialConnection: .custom(host: "fixture.invalid", username: "tester"),
             actionTitle: "Подключить SFTP", heading: "Подключение SFTP", language: language,
             onSave: { _, _, _ in Issue.record("Changing the language must not connect") }
         )
         let host = NSHostingView(rootView: editor.environment(\.locale, Locale(identifier: outer)))
-        host.frame = CGRect(x: 0, y: 0, width: 560, height: 640)
-        let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        let window = NSWindow(contentRect: CGRect(x: -4000, y: -4000, width: 560, height: 640),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
         window.contentView = host
+        window.orderBack(nil)
+        defer { window.orderOut(nil) }
         window.layoutIfNeeded()
         host.layoutSubtreeIfNeeded()
         func titleLocale() -> String? {
@@ -81,10 +85,20 @@ func sftpConnectionSheetRuntimeLanguage() throws {
             .first { $0.stringValue == "fixture.invalid" })
         field.stringValue = "draft.invalid"
         NotificationCenter.default.post(name: NSControl.textDidChangeNotification, object: field)
-        language.selection = outer == "en" ? .english : .russian
-        host.layoutSubtreeIfNeeded()
-        #expect(titleLocale() == "connection.locale." + language.locale.identifier)
-        #expect(descendants(host).contains { ($0 as? NSTextField)?.stringValue == "draft.invalid" })
+        for choice in [switched, initial] {
+            let expected = "connection.locale." + choice.locale.identifier
+            language.selection = choice
+            // AppKit may deliver the observed change on a later display pass.
+            // Read the mounted title without replacing its root or the draft.
+            let deadline = ContinuousClock.now + .seconds(2)
+            while titleLocale() != expected && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(16))
+                window.layoutIfNeeded()
+                host.layoutSubtreeIfNeeded()
+            }
+            #expect(titleLocale() == expected)
+            #expect(descendants(host).contains { ($0 as? NSTextField)?.stringValue == "draft.invalid" })
+        }
     }
 }
 #endif
