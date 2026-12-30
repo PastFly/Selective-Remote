@@ -11,10 +11,12 @@ Changes since Community 0.32.19 (243).
 - Double-clicking a command in the terminal inspector runs it once without leaving another copy at the prompt. Switching panes, profiles or languages or moving focus to another window cancels a pending click.
 - A single click inserts a one-line command. Pasting several lines into a terminal could run some commands immediately. For a multiline snippet, use Copy or explicitly choose Run Here.
 - Quick Connect opens the requested Terminal or SFTP tab when switching profiles and remembers the previous profile’s tab.
-- The tunnel count at the bottom of the window now uses the correct singular and plural forms in English and Russian.
+- The tunnel count, status label and SOCKS destination description follow the app language. The count uses the correct singular and plural forms in English and Russian.
 - Built-in command hints, SFTP conflict choices and file sizes follow the app language. Tunnel headings have more room in narrow windows.
 - The SFTP editor uploads a temporary copy and checks the original text, permissions, owner and group before replacing the file. If the file changed or the server declined the save, the draft stays open. Copy it before reopening the file.
+- The SFTP editor, queue and connection window hide recognized command echoes and internal temporary file paths in error messages.
 - SFTP reports rejected file operations. When you replace a local file, the previous copy stays in place until the download completes. Retry starts over and never appends to another copy. Slow size checks no longer delay the queue.
+- If the server cannot measure a folder, its size stays unknown. A confirmed size of zero still displays as zero. Slow folder size checks now time out.
 - SFTP checks the server listing again before renaming. If the new name is taken or the listing shows that the original item changed, refresh and select the item again. If another folder replaces a queued upload’s source, select the folder again.
 - Creating a new remote file without overwriting an existing one requires server support for hard links. New folders are populated one file at a time. After an interruption, check the folder before retrying. Existing folders cannot be replaced.
 - Quick Connect sorts only matching profiles. Nested folders keep their order when you combine manual and automatic sorting.
