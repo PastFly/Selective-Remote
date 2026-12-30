@@ -1,6 +1,19 @@
 # Community 0.32.20 · desktop integration checkpoint
 
-29 December 2026 · **PARTIAL** · Working branch only. Distribution is on hold. Community 255 passed package verification, manual upgrade, rollback and installed SSH/SFTP lifecycle checks. Two SFTP interface defects and live RDP acceptance remain open. The [published 243](https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.19-preview.243) and [Stable 213](https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.17) are unchanged.
+30 December 2026 · **PARTIAL** · Community 257 is a source candidate only. Do not distribute 255. The [published 243](https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.19-preview.243) and [Stable 213](https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.17) are unchanged.
+
+## 30 December 2026 · Community 257 and Test 258
+
+[Source 8018e02](https://github.com/PastFly/Selective-Remote/commit/8018e02b49d08a9d930778fbe31e4994b5dda21e) reserves Community 257 and Test 258. The next commit adds this report only. The build must use that exact checkout and its matching candidate SHA. The workflow is unchanged.
+
+| Check | Result | Evidence and limits |
+|---|---|---|
+| Local regression | PASS | 34 targeted Swift tests in one isolated run on macOS 26.6.2 ARM64. Five packaging tests, shell syntax, workflow lint and diff checks passed. The rows below overlap that run. |
+| [Other Server sheet](../Tests/SelectiveRemoteTests/SFTPConnectionSheetLanguageTests.swift) | PASS on fixtures | The editor inherited the enclosing sheet’s locale in both mismatch directions. The editor now observes the app language. In a separate localized rendering fixture, 12 of 28 frames had the wrong language before the change and none after. All 12 live switches retained the edited address. Includes SFTP, Terminal and tunnel forms, both appearances and reopening SFTP. |
+| [Transfer queue](../Tests/SelectiveRemoteTests/SFTPWorkspaceRegionTests.swift) | PASS on fixtures | The pane could exceed the space its geometry reader reported. A three-row fixture at 690 × 500 points had the label at y=260 inside the list ending at y=398. After the change the visible list ends at 378 and the label starts at 392. 35 layouts cover zero, one, three and 18 rows, collapse, three heights, split view and return. Sizes refer to the file and queue area. The [drawer check](../Tests/SelectiveRemoteTests/SFTPWorkspaceSmartLinksTests.swift) follows the adaptive height and the rendered check verifies the 220-point cap. |
+| [Idle refresh](../Sources/SelectiveRemote/SFTPWorkspace.swift) | PARTIAL | A separate isolated replay of the panel timer and listing path produced four extra listings in 20.134 s on one control path. This explains how 2 → 6 subsystems could occur on 255. Old aggregate counts cannot attribute each request or prove a new authentication. Verify server timestamps, authentication count, channel close and unrelated session liveness on 257. |
+| Package, installation, live QA | NOT RUN on 257 | Require sealed macOS 15 ARM64 CI, Jump, both launch checks, signatures, dependencies and every Mach-O target. Then verify Finder 213 → 257 → 213, saved state, listing-only Jump, transfers, terminal, tunnels, Worksets and both interface fixes in the installed app. |
+| RDP and Cloud Keychain | BLOCKED for live confirmation | No Windows password entry or real Keychain access. The earlier graphics error remains unexplained. Normal browser-download launch and RDP from /Applications remain separate release gates. |
 
 ## 29 December 2026 · Community 255 and Test 256
 
