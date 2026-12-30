@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 enum SFTPServiceError: LocalizedError, Sendable {
@@ -697,7 +698,8 @@ enum SFTPService {
     @discardableResult
     private static func runRemoteShellCommand(
         settings: SSHConnectionSettings,
-        command: String
+        command: String,
+        directorySizeTimeout: Duration? = nil
     ) throws -> String {
         guard FileManager.default.isExecutableFile(atPath: sshExecutable) else {
             throw SFTPServiceError.executableUnavailable
@@ -724,8 +726,17 @@ enum SFTPService {
         process.standardOutput = output
         process.standardError = output
         try masterManager.owner.launch(process, for: session)
-        let data = output.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
+        return try shellResult(process, output: output, directorySizeTimeout: directorySizeTimeout)
+    }
+
+    static func shellResult(_ process: Process, output: Pipe, directorySizeTimeout: Duration?) throws -> String {
+        let data: Data
+        if let timeout = directorySizeTimeout {
+            data = try readDirectoryProbe(process, output: output, timeout: timeout)
+        } else {
+            data = output.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+        }
         let text = String(data: data, encoding: .utf8) ?? ""
         guard process.terminationStatus == 0 else {
             throw SFTPServiceError.commandFailed(
@@ -735,6 +746,48 @@ enum SFTPService {
             )
         }
         return text
+    }
+
+    /// A listing hint must not occupy a worker indefinitely. Wait for both EOF
+    /// and exit: an SSH mux peer can retain a pipe even after the client exits.
+    private static func readDirectoryProbe(_ process: Process, output: Pipe, timeout: Duration) throws -> Data {
+        let deadline = ContinuousClock.now + timeout
+        let reader = output.fileHandleForReading
+        let fd = reader.fileDescriptor
+        defer {
+            if process.isRunning { process.terminate() }
+            try? reader.close()
+        }
+        let flags = fcntl(fd, F_GETFL)
+        guard flags >= 0, fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        var bytes = Data()
+        var chunk = [UInt8](repeating: 0, count: 8192)
+        var truncated = false
+        while ContinuousClock.now < deadline {
+            try Task.checkCancellation()
+            let count = Darwin.read(fd, &chunk, chunk.count)
+            if count > 0 {
+                bytes.append(chunk, count: count)
+                if bytes.count > 65_536 {
+                    // Retain the diagnostic tail, never parse a shifted list of sizes.
+                    bytes.removeFirst(bytes.count - 65_536)
+                    truncated = true
+                }
+                continue
+            }
+            if count == 0, !process.isRunning {
+                if truncated && process.terminationStatus == 0 { throw POSIXError(.EOVERFLOW) }
+                return bytes
+            }
+            if count < 0 && errno != EAGAIN && errno != EINTR {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
+            Thread.sleep(forTimeInterval: 0.01)
+        }
+        if !process.isRunning && process.terminationStatus != 0 { return bytes }
+        throw POSIXError(.ETIMEDOUT)
     }
 
     /// Returns the current byte size of a remote file. Prefer one lightweight
@@ -756,6 +809,8 @@ enum SFTPService {
         return try? remoteSize(settings: settings, remotePath: remotePath)
     }
 
+    typealias DirectorySizeProbe = (SSHConnectionSettings, String, Duration?) throws -> String
+
     /// Returns the current transferred byte count for either a file or a
     /// directory. Directory progress uses one lightweight `du` over the
     /// existing SSH master connection; restricted SFTP-only accounts simply
@@ -763,20 +818,16 @@ enum SFTPService {
     static func transferItemSize(
         settings: SSHConnectionSettings,
         remotePath: String,
-        isDirectory: Bool
+        isDirectory: Bool,
+        directoryProbe: DirectorySizeProbe = runRemoteShellCommand
     ) -> Int64? {
         guard isDirectory else {
             return transferFileSize(settings: settings, remotePath: remotePath)
         }
-        guard let expression = try? shellPathExpression(remotePath),
-              let output = try? runRemoteShellCommand(
-                  settings: settings,
-                  command: "du -sk -- \(expression) 2>/dev/null | awk 'NR==1 {print $1}'"
-              ),
-              let first = output.split(whereSeparator: { $0.isWhitespace }).first,
-              let kib = Int64(first)
-        else { return nil }
-        return kib * 1024
+        // "." preserves the complete, unmodified path, including "~/" and absolute paths.
+        return directorySizes(
+            settings: settings, directory: ".", names: [remotePath], directoryProbe: directoryProbe
+        )[remotePath]
     }
 
     /// Calculates recursive sizes of the listed child directories in one SSH
@@ -785,7 +836,8 @@ enum SFTPService {
     static func directorySizes(
         settings: SSHConnectionSettings,
         directory: String,
-        names: [String]
+        names: [String],
+        directoryProbe: DirectorySizeProbe = runRemoteShellCommand
     ) -> [String: Int64] {
         let safeNames = names.filter { !$0.contains("\0") && !$0.contains(where: \.isNewline) }
         guard !safeNames.isEmpty else { return [:] }
@@ -798,16 +850,15 @@ enum SFTPService {
         guard expressions.count == safeNames.count else { return [:] }
         let joined = expressions.joined(separator: " ")
         let command = "for p in \(joined); do "
-            + "s=$(du -sk -- \"$p\" 2>/dev/null | awk 'NR==1 {print $1}'); "
-            + "printf '%s\\n' \"${s:-}\"; done"
-        guard let output = try? runRemoteShellCommand(settings: settings, command: command) else {
-            return [:]
-        }
+            + "s=$(du -sk -- \"$p\" 2>/dev/null) || s=''; "
+            + "printf '%s\\n' \"$s\" | awk 'NR==1 {print $1}'; done"
+        guard let output = try? directoryProbe(settings, command, .seconds(2)) else { return [:] }
         let lines = output.split(separator: "\n", omittingEmptySubsequences: false)
         var result: [String: Int64] = [:]
-        for (index, name) in safeNames.enumerated() where index < lines.count {
+        guard lines.count == safeNames.count + 1, lines.last == "" else { return [:] }
+        for (index, name) in safeNames.enumerated() {
             let value = lines[index].trimmingCharacters(in: .whitespacesAndNewlines)
-            if let kib = Int64(value) { result[name] = kib * 1024 }
+            if let kib = Int64(value), kib >= 0, kib <= Int64.max / 1024 { result[name] = kib * 1024 }
         }
         return result
     }

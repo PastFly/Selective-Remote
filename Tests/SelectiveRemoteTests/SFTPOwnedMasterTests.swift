@@ -181,3 +181,162 @@ func sftpOwnedMasterIncompletePublication() throws {
     }
     #expect(owner.shutdown())
 }
+
+@Test("Optional directory sizing times out without stopping the master or a sibling")
+func sftpOwnedDirectorySizeDeadline() throws {
+    let owner = SFTPProcessOwner()
+    let settings = try syntheticSettings()
+    try owner.retain(settings)
+    defer { _ = owner.shutdown() }
+    let session = try owner.session(for: settings)
+    let master = sleeper(), sibling = sleeper(), child = sleeper()
+    session.master = master
+    try owner.launch(master, for: session)
+    try owner.launch(sibling, for: session)
+    let output = Pipe()
+    child.arguments = ["1.5"]
+    child.standardOutput = output
+    child.standardError = output
+    try owner.launch(child, for: session)
+    let start = ContinuousClock.now
+    do {
+        _ = try SFTPService.shellResult(child, output: output, directorySizeTimeout: .milliseconds(75))
+        Issue.record("A stalled directory probe must not return a result")
+    } catch let error as POSIXError {
+        #expect(error.code == .ETIMEDOUT)
+    }
+    for _ in 0..<50 where child.isRunning { Thread.sleep(forTimeInterval: 0.01) }
+    #expect(start.duration(to: .now) < .seconds(1))
+    #expect(!child.isRunning)
+    #expect(master.isRunning && sibling.isRunning)
+    #expect(owner.shutdown())
+}
+
+@Test("An inherited pipe cannot turn partial zero into a size after the child exits")
+func sftpOwnedDirectorySizeHeldWriter() throws {
+    let owner = SFTPProcessOwner()
+    let settings = try syntheticSettings()
+    try owner.retain(settings)
+    defer { _ = owner.shutdown() }
+    let child = sleeper()
+    let output = Pipe()
+    child.arguments = ["0"]
+    child.standardOutput = output
+    child.standardError = output
+    // An unrelated writer keeps the pipe open even after the probe has exited.
+    let holder = sleeper()
+    holder.arguments = ["1.5"]
+    holder.standardOutput = output.fileHandleForWriting
+    try output.fileHandleForWriting.write(contentsOf: Data("0\n".utf8))
+    let session = try owner.session(for: settings)
+    try owner.launch(holder, for: session)
+    try owner.launch(child, for: session)
+    let start = ContinuousClock.now
+    do {
+        _ = try SFTPService.shellResult(child, output: output, directorySizeTimeout: .milliseconds(75))
+        Issue.record("An incomplete stream must not be parsed")
+    } catch let error as POSIXError {
+        #expect(error.code == .ETIMEDOUT)
+    }
+    #expect(start.duration(to: .now) < .seconds(1))
+    #expect(holder.isRunning)
+    #expect(owner.shutdown())
+}
+
+@Test("An ordinary failed directory probe keeps its command diagnostic")
+func sftpOwnedDirectorySizeFailure() throws {
+    let owner = SFTPProcessOwner()
+    let settings = try syntheticSettings()
+    try owner.retain(settings)
+    defer { _ = owner.shutdown() }
+    let child = sleeper()
+    let output = Pipe()
+    child.arguments = ["invalid-duration"]
+    child.standardOutput = output
+    child.standardError = output
+    try owner.launch(child, for: owner.session(for: settings))
+    do {
+        _ = try SFTPService.shellResult(child, output: output, directorySizeTimeout: .seconds(2))
+        Issue.record("A command failure is not an empty directory")
+    } catch SFTPServiceError.commandFailed(let text) {
+        #expect(text.contains("sleep"))
+    }
+}
+
+@Test("Directory progress and listing preserve du status, path identity and the two-second deadline")
+func sftpDirectorySizeStatus() throws {
+    let settings = try syntheticSettings()
+    let owner = SFTPProcessOwner()
+    try owner.retain(settings)
+    defer { _ = owner.shutdown() }
+    let session = try owner.session(for: settings)
+    let probe: SFTPService.DirectorySizeProbe = { _, command, timeout in
+        #expect(timeout == .seconds(2))
+        let child = Process()
+        let output = Pipe()
+        child.executableURL = URL(fileURLWithPath: "/bin/sh")
+        child.environment = ["HOME": "/synthetic-home", "PATH": "/no-tools", "LC_ALL": "C"]
+        // Fixed synthetic arguments only. No system du, SSH, credentials or real paths.
+        child.arguments = ["-c", """
+            du() {
+                case "$3" in
+                    partial) printf '37 partial\\n'; return 1 ;;
+                    denied) printf '0 denied\\n'; return 2 ;;
+                    empty) printf '0 empty\\n' ;;
+                    ok) echo 17 ;;
+                    /absolute) echo 18 ;;
+                    nested/dir) echo 19 ;;
+                    /synthetic-home) echo 20 ;;
+                    "/synthetic-home/sub dir") echo 21 ;;
+                    "a'b") echo 22 ;;
+                    *) return 3 ;;
+                esac
+            }
+            awk() { /usr/bin/awk "$@"; }
+            """ + "\n" + command]
+        child.standardInput = FileHandle.nullDevice
+        child.standardOutput = output
+        child.standardError = output
+        try owner.launch(child, for: session)
+        return try SFTPService.shellResult(child, output: output, directorySizeTimeout: timeout)
+    }
+    func progress(_ path: String) -> Int64? {
+        SFTPService.transferItemSize(settings: settings, remotePath: path, isDirectory: true, directoryProbe: probe)
+    }
+    let sizes = SFTPService.directorySizes(
+        settings: settings, directory: ".", names: ["empty", "partial", "denied", "ok"], directoryProbe: probe
+    )
+    #expect(sizes == ["empty": 0, "ok": 17 * 1024])
+    #expect(progress("partial") == nil)
+    #expect(progress("denied") == nil)
+    #expect(progress("empty") == 0)
+    for (offset, path) in ["ok", "/absolute", "nested/dir", "~", "~/sub dir", "a'b"].enumerated() {
+        #expect(progress(path) == Int64(17 + offset) * 1024)
+    }
+}
+
+@Test("Ambiguous or overflowing KiB rows are not directory sizes")
+func sftpDirectorySizeBounds() throws {
+    let settings = try syntheticSettings()
+    let largest = Int64.max / 1024
+    for reply in ["17", "0\n17\n", "-1\n", "\(largest + 1)\n", "\(Int64.max)\n", "\n"] {
+        let probe: SFTPService.DirectorySizeProbe = { _, _, _ in reply }
+        #expect(SFTPService.directorySizes(
+            settings: settings, directory: ".", names: ["a"], directoryProbe: probe
+        ).isEmpty)
+        #expect(SFTPService.transferItemSize(
+            settings: settings, remotePath: "a", isDirectory: true, directoryProbe: probe
+        ) == nil)
+    }
+    #expect(SFTPService.transferItemSize(
+        settings: settings, remotePath: "a", isDirectory: true, directoryProbe: { _, _, _ in "\(largest)\n" }
+    ) == largest * 1024)
+    for invalid in ["a\nb", "a\0b"] {
+        #expect(SFTPService.transferItemSize(
+            settings: settings, remotePath: invalid, isDirectory: true, directoryProbe: { _, _, _ in
+                Issue.record("Invalid path reached the shell")
+                return "0\n"
+            }
+        ) == nil)
+    }
+}
