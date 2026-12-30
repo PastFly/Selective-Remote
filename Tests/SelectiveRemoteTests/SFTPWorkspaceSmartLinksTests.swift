@@ -153,7 +153,7 @@ func sftpServerBridgeReportsTwoStageProgress() throws {
     )
 
     #expect(browser.contains("SFTPServerBridgeProgressState"))
-    #expect(browser.contains("snapshot.downloadedBytes + uploaded"))
+    #expect(browser.contains("SFTPTransferItem.combinedBytes(snapshot.downloadedBytes, uploaded)"))
     #expect(browser.contains("sourceTotalBytes.flatMap"))
     #expect(queue.contains("var etaText: String?"))
     #expect(queue.contains("передано"))

@@ -1329,7 +1329,7 @@ final class SFTPBrowserModel: ObservableObject {
                             remotePath: staging,
                             isDirectory: isDirectory
                         ) ?? 0
-                        return snapshot.downloadedBytes + uploaded
+                        return SFTPTransferItem.combinedBytes(snapshot.downloadedBytes, uploaded)
                     }
                 },
                 completion: { [weak self] in
@@ -1892,7 +1892,10 @@ final class SFTPBrowserModel: ObservableObject {
         for case let child as URL in enumerator {
             if let childValues = try? child.resourceValues(forKeys: keys),
                childValues.isDirectory != true {
-                total += Int64(childValues.fileSize ?? 0)
+                guard let size = SFTPTransferItem.combinedBytes(total, Int64(childValues.fileSize ?? 0)) else {
+                    return nil
+                }
+                total = size
             }
         }
         return total

@@ -132,19 +132,23 @@ struct SFTPTransferItem: Identifiable, Sendable {
         return phase.title
     }
 
+    static func combinedBytes(_ first: Int64, _ second: Int64) -> Int64? {
+        guard first >= 0, second >= 0, first <= Int64.max - second else { return nil }
+        return first + second
+    }
+
     func speedText(language: AppLanguage) -> String? {
-        guard bytesPerSecond > 0 else { return nil }
-        return language.sftpByteCount(Int64(bytesPerSecond.rounded())) + (language.usesEnglish ? "/s" : "/с")
+        guard bytesPerSecond > 0, let rounded = Int64(exactly: bytesPerSecond.rounded()) else { return nil }
+        return language.sftpByteCount(rounded) + (language.usesEnglish ? "/s" : "/с")
     }
 
     var etaText: String? {
-        guard let totalBytes,
+        guard let totalBytes, transferredBytes >= 0,
               totalBytes > transferredBytes,
               bytesPerSecond > 0
         else { return nil }
         let remaining = Double(totalBytes - transferredBytes) / bytesPerSecond
-        guard remaining.isFinite, remaining > 0 else { return nil }
-        let seconds = Int(remaining.rounded(.up))
+        guard remaining > 0, let seconds = Int(exactly: remaining.rounded(.up)) else { return nil }
         if seconds < 60 { return UpdateLocalization.text(ru: "\(seconds) с", en: "\(seconds) sec") }
         if seconds < 3_600 {
             return UpdateLocalization.text(ru: "\(seconds / 60) мин \(seconds % 60) с", en: "\(seconds / 60) min \(seconds % 60) sec")

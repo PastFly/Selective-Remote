@@ -77,3 +77,23 @@ func sftpTransferLocalizedPicker() async throws {
         #expect(snapshots[0] != snapshots[1])
     }
 }
+
+@Test("SFTP progress ignores counts, speeds and remaining times outside their display range")
+func sftpProgressRange() {
+    let largest = Int64.max / 1024 * 1024
+    #expect(SFTPTransferItem.combinedBytes(1023, largest) == Int64.max)
+    #expect(SFTPTransferItem.combinedBytes(1024, largest) == nil)
+    #expect(SFTPTransferItem.combinedBytes(42, -1) == nil)
+    #expect(SFTPTransferItem.combinedBytes(42, 58) == 100)
+    var transfer = SFTPTransferItem(
+        id: UUID(), direction: .serverToServer, name: "folder", source: "a",
+        destination: "b", totalBytes: Int64.max - 1, createdAt: Date(), phase: .running,
+        transferredBytes: 1, bytesPerSecond: 0.5, errorMessage: nil
+    )
+    #expect(transfer.etaText == nil)
+    transfer.bytesPerSecond = Double(largest) / 0.5
+    #expect(transfer.speedText(language: .english) == nil)
+    transfer.bytesPerSecond = 2048
+    #expect(transfer.speedText(language: .english) != nil)
+    #expect(transfer.etaText != nil)
+}
