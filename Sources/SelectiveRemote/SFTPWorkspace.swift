@@ -771,14 +771,22 @@ struct SFTPWorkspaceView: View {
                     if let eta = item.etaText {
                         Text("· ETA \(eta)")
                     }
-                    if let error = item.errorMessage {
-                        Text("· \(error)")
+                    if !item.isFolderUpload, let error = item.errorMessage {
+                        Text("· \(SFTPFolderFailure.visible(error))")
                             .foregroundStyle(.red)
                             .lineLimit(1)
                     }
                 }
                 .font(.caption)
                 .foregroundStyle(.secondary)
+
+                if item.isFolderUpload, let error = item.errorMessage {
+                    Text(verbatim: SFTPFolderFailure.visible(error))
+                        .font(.caption)
+                        .foregroundStyle(.primary)
+                        .lineLimit(4)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
 
             switch item.phase {
@@ -2687,8 +2695,9 @@ private func sftpWorkspaceStatus(_ message: String, error: String?) -> some View
         if let error {
             Image(systemName: "exclamationmark.triangle.fill")
                 .foregroundStyle(.orange)
-            Text(error)
-                .foregroundStyle(.orange)
+            Text(verbatim: SFTPFolderFailure.visible(error))
+                .foregroundStyle(.primary)
+                .lineLimit(2)
         } else {
             Text(message)
                 .foregroundStyle(.secondary)

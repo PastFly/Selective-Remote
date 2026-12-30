@@ -199,3 +199,89 @@ func sftpDirectorySafePublish(interrupt: Bool) throws {
         #expect(digest == SHA256.hash(data: Data(name.utf8)))
     }
 }
+
+@Test("Interrupted folder uploads lead with the recovery action without exposing batch commands",
+      arguments: [false, true])
+func sftpInterruptedFolderMessage(retry: Bool) throws {
+    let root = try disposableDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let child = root.appendingPathComponent("note")
+    let original = Data("unchanged".utf8)
+    try original.write(to: child)
+    var count = 0
+    do {
+        try SFTPUploadDestination(path: "out", isDirectory: true).send(
+            root, retry: retry, control: SFTPProcessControl()
+        ) { command, _ in
+            count += 1
+            if retry || command.contains(".sr-transfer-") {
+                throw SFTPServiceError.commandFailed("sftp> \(command)\nremote mkdir: Failure")
+            }
+        }
+        Issue.record("The failed folder upload must not complete")
+    } catch SFTPServiceError.commandFailed(let message) {
+        #expect(count == (retry ? 1 : 3))
+        #expect(message.hasPrefix(UpdateLocalization.text(
+            ru: "Часть файлов могла сохраниться.", en: "Some files may have been saved."
+        )))
+        #expect(!message.contains("sftp>"))
+        #expect(!message.contains(".sr-transfer-"))
+        if retry {
+            #expect(message.contains(UpdateLocalization.text(
+                ru: "Существующие папки не заменяются.", en: "Existing folders are not replaced."
+            )))
+        }
+    }
+    #expect(try Data(contentsOf: child) == original)
+}
+
+@Test("A failed manual mkdir retains permission guidance but hides command echoes")
+func sftpFolderCreationMessage() {
+    let raw = "sftp> mkdir \"blocked\"\nremote mkdir: Failure"
+    let message = SFTPFolderFailure.creation(raw).localizedDescription
+    #expect(!message.contains("sftp>"))
+    #expect(message.contains(UpdateLocalization.text(ru: "Не удалось создать папку.", en: "Could not create the folder.")))
+    #expect(SFTPFolderFailure.creation("denied").localizedDescription == SFTPServiceError.commandFailed("denied").localizedDescription)
+}
+
+@Test("Transfer callbacks and timer refreshes do not hide a rejected mkdir")
+@MainActor
+func sftpFolderFailureSurvivesAdjacentWrites() async throws {
+    var profile = ConnectionProfile(connectionType: .ssh)
+    profile.host = "example.invalid"
+    profile.username = "test"
+    let settings = try SSHConnectionSettings(profile: profile, identity: nil)
+    let model = SFTPBrowserModel(transfers: SFTPTransferQueue())
+    var reloads = 0
+    model.createDirectory(named: "blocked", settings: settings) { _, _ in
+        throw SFTPServiceError.commandFailed("sftp> mkdir blocked")
+    }
+    // The main actor cannot deliver the completion until this task first yields.
+    #expect(model.isBusy)
+    model.refreshAfterWrite { reloads += 1 }
+    let deadline = ContinuousClock.now + .seconds(5)
+    while model.isBusy && ContinuousClock.now < deadline { await Task.yield() }
+    let failed = try #require(model.errorMessage)
+    model.refreshAfterWrite { reloads += 1 }
+    model.clearRecoveredListingError()
+    #expect(model.errorMessage == failed)
+    model.createDirectory(named: "..", settings: settings) { _, _ in Issue.record("Invalid mkdir dispatched") }
+    model.refreshAfterWrite { reloads += 1 }
+    model.clearRecoveredListingError()
+    #expect(model.errorMessage == SFTPServiceError.invalidName.localizedDescription)
+    #expect(reloads == 0)
+    model.reset()
+    model.refreshAfterWrite { reloads += 1 }
+    #expect(reloads == 1)
+    #expect(model.errorMessage == nil)
+}
+
+@Test("Raw staging details are not attached to SFTP error labels")
+func sftpFolderFailureSafeDisplay() {
+    for source in ["sftp> mkdir blocked", "remote mkdir .sr-transfer-example: Failure"] {
+        let message = SFTPFolderFailure.visible(source)
+        #expect(!message.contains("sftp>"))
+        #expect(!message.contains(".sr-transfer-"))
+    }
+    #expect(SFTPFolderFailure.visible("Access denied") == "Access denied")
+}

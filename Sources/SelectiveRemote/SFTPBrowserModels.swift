@@ -723,6 +723,7 @@ final class SFTPBrowserModel: ObservableObject {
 
     private var rawEntries: [SFTPRemoteEntry] = []
     private var operationID = UUID()
+    private var failedTransferID: UUID?
     private var backStack: [String] = []
     private var forwardStack: [String] = []
     private var isSilentRefreshRunning = false
@@ -901,6 +902,19 @@ final class SFTPBrowserModel: ObservableObject {
         }
     }
 
+    // A background list does not resolve a failed user action. The next explicit
+    // operation gets a new token and clears its own error as usual.
+    func clearRecoveredListingError() {
+        if failedTransferID != operationID { errorMessage = nil }
+    }
+
+    func refreshAfterWrite(_ reload: () -> Void) {
+        // A completion must not replace a pending action's token or dismiss its error.
+        // The periodic silent listing will pick up the new item in that case.
+        guard !isBusy, failedTransferID != operationID else { return }
+        reload()
+    }
+
     func refreshSilently(settings: SSHConnectionSettings) {
         guard !isBusy, !isSilentRefreshRunning else { return }
         let directory = currentPath
@@ -941,7 +955,7 @@ final class SFTPBrowserModel: ObservableObject {
                 applySort()
                 selectedEntryIDs.formIntersection(Set(entries.map(\.id)))
                 statusMessage = UpdateLocalization.text(ru: "Объектов: \(values.count)", en: "Items: \(values.count)")
-                errorMessage = nil
+                clearRecoveredListingError()
             case .failure:
                 // Background refresh must never turn a healthy visible panel
                 // into an error state because of one transient probe failure.
@@ -1144,7 +1158,9 @@ final class SFTPBrowserModel: ObservableObject {
                     guard let self else { return }
                     self.statusMessage = UpdateLocalization.text(ru: "\(request.localURL.lastPathComponent) загружен", en: "\(request.localURL.lastPathComponent) uploaded")
                     if targetDirectory == self.currentPath {
-                        self.load(settings: settings, directory: self.currentPath, recordHistory: false)
+                        self.refreshAfterWrite {
+                            self.load(settings: settings, directory: self.currentPath, recordHistory: false)
+                        }
                     }
                 }
             ))
@@ -1320,11 +1336,9 @@ final class SFTPBrowserModel: ObservableObject {
                     guard let self else { return }
                     self.statusMessage = UpdateLocalization.text(ru: "«\(name)» скопирован между серверами", en: "“\(name)” copied between servers")
                     if self.currentPath == targetDirectory {
-                        self.load(
-                            settings: destinationSettings,
-                            directory: self.currentPath,
-                            recordHistory: false
-                        )
+                        self.refreshAfterWrite {
+                            self.load(settings: destinationSettings, directory: self.currentPath, recordHistory: false)
+                        }
                     }
                 }
             )
@@ -1333,16 +1347,18 @@ final class SFTPBrowserModel: ObservableObject {
 
     func createDirectory(
         named name: String,
-        settings: SSHConnectionSettings
+        settings: SSHConnectionSettings,
+        create: @escaping @Sendable (SSHConnectionSettings, String) throws -> Void = SFTPService.createDirectory
     ) {
         do {
             let validated = try SFTPService.validatedName(name)
             let remotePath = SFTPService.joinedRemotePath(currentPath, validated)
             runTransfer(status: UpdateLocalization.text(ru: "Создаём \(validated)…", en: "Creating \(validated)…")) {
-                try SFTPService.createDirectory(
-                    settings: settings,
-                    remotePath: remotePath
-                )
+                do {
+                    try create(settings, remotePath)
+                } catch SFTPServiceError.commandFailed(let detail) {
+                    throw SFTPFolderFailure.creation(detail)
+                }
             } completion: {
                 self.statusMessage = UpdateLocalization.text(ru: "Папка \(validated) создана", en: "Folder \(validated) created")
                 self.load(
@@ -1352,6 +1368,7 @@ final class SFTPBrowserModel: ObservableObject {
                 )
             }
         } catch {
+            failedTransferID = operationID
             errorMessage = error.localizedDescription
         }
     }
@@ -1617,7 +1634,9 @@ final class SFTPBrowserModel: ObservableObject {
                 editorSaveID = nil
                 editorDocument = nil
                 statusMessage = UpdateLocalization.text(ru: "«\(document.name)» сохранён", en: "“\(document.name)” saved")
-                if currentPath == directory { load(settings: settings, directory: directory, recordHistory: false) }
+                if currentPath == directory {
+                    refreshAfterWrite { load(settings: settings, directory: directory, recordHistory: false) }
+                }
             }
         ))
     }
@@ -1904,6 +1923,7 @@ final class SFTPBrowserModel: ObservableObject {
                 if let rename { transfers.finishRename(rename, succeeded: false) }
                 guard operationID == token else { return }
                 isBusy = false
+                failedTransferID = token
                 statusMessage = UpdateLocalization.text(ru: "Операция SFTP не выполнена", en: "SFTP operation failed")
                 errorMessage = error.localizedDescription
             }

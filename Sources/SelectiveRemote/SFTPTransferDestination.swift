@@ -188,16 +188,7 @@ struct SFTPUploadDestination: Sendable {
                 try publish(source, to: path, last: true)
             } catch {
                 try control.checkCancellation()
-                let reason: String
-                if let service = error as? SFTPServiceError, case .commandFailed(let message) = service {
-                    reason = message
-                } else {
-                    reason = error.localizedDescription
-                }
-                throw SFTPServiceError.commandFailed(reason + " " + UpdateLocalization.text(
-                    ru: "Часть файлов могла сохраниться. Проверьте папку на сервере перед повтором.",
-                    en: "Some files may have been saved. Check the remote folder before retrying."
-                ))
+                throw SFTPFolderFailure.upload(error, retry: retry)
             }
             return
         }
@@ -260,5 +251,45 @@ struct SFTPUploadDestination: Sendable {
             ru: "Исходный файл изменился. Выберите его заново.",
             en: "The source file changed. Select it again."
         ))
+    }
+}
+
+enum SFTPFolderFailure {
+    // Batch output can include internal staging names and echoed commands.
+    private static func isInternal(_ text: String) -> Bool {
+        text.contains("sftp>") || text.contains(".sr-transfer-")
+    }
+
+    static func visible(_ detail: String) -> String {
+        guard isInternal(detail) else { return detail }
+        return UpdateLocalization.text(
+            ru: "Операция SFTP не выполнена. Проверьте путь и права доступа.",
+            en: "SFTP operation failed. Check the path and permissions."
+        )
+    }
+
+    static func creation(_ detail: String) -> SFTPServiceError {
+        guard isInternal(detail) else { return .commandFailed(detail) }
+        return .commandFailed(UpdateLocalization.text(
+            ru: "Не удалось создать папку. Проверьте имя и права доступа.",
+            en: "Could not create the folder. Check the name and permissions."
+        ))
+    }
+
+    static func upload(_ error: Error, retry: Bool) -> SFTPServiceError {
+        let warning = retry ? UpdateLocalization.text(
+            ru: "Часть файлов могла сохраниться. Существующие папки не заменяются. Проверьте папку на сервере.",
+            en: "Some files may have been saved. Existing folders are not replaced. Check the remote folder."
+        ) : UpdateLocalization.text(
+            ru: "Часть файлов могла сохраниться. Проверьте папку на сервере перед повтором.",
+            en: "Some files may have been saved. Check the remote folder before retrying."
+        )
+        let detail: String
+        if let service = error as? SFTPServiceError, case .commandFailed(let message) = service {
+            detail = message
+        } else {
+            detail = error.localizedDescription
+        }
+        return .commandFailed(detail.isEmpty || isInternal(detail) ? warning : warning + " " + detail)
     }
 }
