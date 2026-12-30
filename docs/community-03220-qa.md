@@ -2,6 +2,14 @@
 
 **PARTIAL · Community 261 remains private.** The installed app passed the transfer, snippet and forwarding checks below. Two tunnel labels needed corrections. The latest branch also changes directory size probes and progress calculations. Those changes have only been tested from source. [Public 243](https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.19-preview.243) and [Stable 213](https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.17) are unchanged.
 
+## 30 December 2026 · Community 263 preflight
+
+**PASS on source. Distribution remains on hold.** [Reservation de3941ad](https://github.com/PastFly/Selective-Remote/commit/de3941ad558b665b1df4c860c5cc00e718472d29) follows [a6be3b7b](https://github.com/PastFly/Selective-Remote/commit/a6be3b7bf0d644b6c6f4733e08424fa2ce99db9b). Only the packaging numbers changed. Community uses 263 and Test reserves 264. The packaging checks and workflow are unchanged. The closed build must target the documentation-only child of this reservation.
+
+- Code tree `a92c6eca3470957d1095280d2e90109d2e147ed1`. Sources `cc7413a5f200daa3da499302c59a6557ecf66f41`. Tests `37e6c696aac933a323dd81990ce4ab97dffd2a0b`.
+- The local checks passed on this reservation. They covered 50 focused Swift tests, five metadata tests, shell syntax, workflow lint and whitespace. The Swift checks repeat the focused suite below. Seven new Swift tests since 261 bring the expected full count to at least 1,245. No installed checks from 261 qualify these bytes.
+- Pending checks include the exact sealed image, signed components, architecture and minimum OS, installation and rollback, both tunnel labels, the lifetime of a delayed size query alongside an independent session, folder failures, Jump, transfers and a terminal snippet. RDP and browser-download launch remain separate gates.
+
 ## 30 December 2026 · Community 261 verification
 
 **PASS · Closed build.** [Source beb429e3fbfa67179bae7c8d02913226ee86b82b](https://github.com/PastFly/Selective-Remote/commit/beb429e3fbfa67179bae7c8d02913226ee86b82b), tree `5c7b25092d5a0040022bb4f03f6b17585d44d191`. [Attempt 1](https://github.com/PastFly/Selective-Remote/actions/runs/52727718188/attempts/1) at 10:08:24 UTC could not acquire a runner. [Attempt 2](https://github.com/PastFly/Selective-Remote/actions/runs/52727718188/attempts/2) started at 11:09:31 UTC, acquired a runner at 11:19:40 and passed at 11:34:45 in [job 163222237296](https://github.com/PastFly/Selective-Remote/actions/runs/52727718188/job/163222237296) on macOS 15 ARM64 with Xcode 16.2. All 1,238 Swift tests passed. Packaged Jump, clean launch and replacement of build 183 passed on CI.
