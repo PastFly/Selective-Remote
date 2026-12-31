@@ -5,7 +5,7 @@
 <p align="center">SSH, RDP, SFTP, and tunnels in one app for Mac.</p>
 
 <p align="center">
-  <strong><a href="https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.17">Download for Mac</a></strong> ·
+  <strong><a href="#installation">Download for Mac</a></strong> ·
   <a href="https://pastfly.github.io/Selective-Remote/">Website</a> ·
   <a href="https://cloud.pastfly.ru/">Cloud</a> ·
   <a href="README.md">Русский</a>
@@ -47,12 +47,18 @@ Vault data is encrypted on the device. Selective Remote uses macOS Keychain, ver
 
 ## Installation
 
-1. Download the Apple silicon DMG from the [stable release 0.32.17 (213)](https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.17). Requires macOS 15 or later.
+**GitHub Latest · Community 0.32.20 (267) · December 31, 2026**
+
+**Gatekeeper blocked the first launch of build 267.** In our macOS 26.6.2 test, Safari downloaded the DMG from a local server (127.0.0.1) and macOS applied quarantine automatically. This build has an ad hoc signature and no Apple notarization. Keep your working copy and leave macOS security protections in place.
+
+1. Download the Apple silicon DMG from [0.32.20 (267)](https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.20). Requires macOS 15 or later.
 2. Check its SHA-256 digest against the checksum file next to the DMG.
-3. Open the DMG and drag **Selective Remote** into Applications.
+3. Quit Selective Remote, open the DMG and drag **Selective Remote** into Applications.
 
-Community builds use ad-hoc signing. The app can download updates and verify their SHA-256 digest. Install manually from the DMG. If macOS prompts you to confirm the launch, follow Apple’s instructions. [Opening apps on macOS](https://support.apple.com/en-gb/102445)
+In a separate test, we installed build 267 directly from the DMG into /Applications. With Local Network access enabled, we verified a local RDP connection on one virtual display, keyboard input, reconnection and session exit.
 
-Limited preview [0.32.20 (265)](https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.20-preview.265) is available for manual installation. In our macOS 26.6.2 test, Gatekeeper blocked the first launch after a Safari download. Live RDP was not tested on 265.
+The signed Stable feed still points to [0.32.17 (213)](https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.17). The app may also offer a manual download from GitHub.
+
+Previous preview [0.32.20 (265)](https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.20-preview.265). Live RDP was not tested on 265.
 
 [Changelog](CHANGELOG_EN.md) · [Build from source](BUILD-RU.md) · [Telegram](https://t.me/SelectiveRemoteApp) · [Support the project](SUPPORT.md#english)
