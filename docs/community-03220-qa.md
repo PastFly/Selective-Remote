@@ -1,6 +1,34 @@
 # Community 0.32.20 · desktop integration checkpoint
 
-## 31 December 2026 · Preview 265 published, Community 267 in preparation
+## 31 December 2026 · Community 267 acceptance
+
+[Exact source](https://github.com/PastFly/Selective-Remote/commit/7e19c5c3f38b4f47f1f60267d824a8cffeb0ed58) `7e19c5c3f38b4f47f1f60267d824a8cffeb0ed58`, tree `c1ab0bc2abf674351d50760c3bb08dc203cdd174`. Community 0.32.20 (267) for Apple silicon. Test 268 is a separate build.
+
+| Check | Evidence |
+| --- | --- |
+| PASS · [Closed CI](https://github.com/PastFly/Selective-Remote/actions/runs/52933814516/job/163882879073) | Attempt 1, macOS 15 ARM64, Xcode 16.2. All 1,248 Swift tests passed, including the new session log regressions. Packaged Jump, clean launch and replacement of 183 passed. |
+| PASS · Package | Artifact 18317517452. The decrypted image matched its receipt and both bundled changelogs. All 54 Mach-O files support ARM64. 45 target macOS 15.0 and 9 target 14.0. The app declares macOS 15.0. Strict ad hoc signatures and dependencies verified. Both FreeRDP libraries match the 3.35.1 files from 265. |
+| PASS · Finder | macOS 26.6.2, directly transferred DMG. Launched 213 in Applications, replaced it with 267, reopened 267 and restored 213 from backup. The same profile ID, explicit port 3392 and settings survived. Two synthetic Worksets kept their order, selected entry and profile reference. |
+| PASS · Local startup | In the Windows test run, two 65-second observations of 267 with an isolated local profile yielded 498 and 517 samples. No authentication window or loss of focus was observed. This does not exercise a saved Cloud session. |
+| PASS · Local Network off | During Windows QA, the migrated profile reached no desktop, with no new connection to the test server. Cancelling the failed attempt produced exit 141. The error offered System Settings, which came to the front. The operator selected Privacy & Security, then Local Network. |
+| PASS · Local Network on | Same client process in Applications and same test profile. The bundled session helper displayed the Windows desktop. Typed into Notepad, chose Disconnect (11), then reconnected with a new helper. The unsaved text was still there. Typed a second line and chose Sign out (2). Both normal endings returned to the client without a failure alert. |
+| PASS · Recovery | Restored both guest network toggles to off and rolled back to 213 in Finder. Profile, port, settings, recent connection and Worksets survived. Restored the original guest app and isolated data. Both VMs stopped. |
+| BLOCKED · Browser first launch | Safari in the isolated macOS 26.6.2 guest downloaded the same image from a local loopback server. The digest matched. The download and the app copied by Finder to Applications retained quarantine. Gatekeeper refused the ordinary Finder launch. No application window appeared. This test did not use the public GitHub URL. |
+| FAIL · No process at refusal | A process at the installed app path was visible while the system warning was on screen. No translocated client or session helper was observed. The PID alone provides no evidence of a successful launch. |
+| PASS · Browser test cleanup | The final process check was clear. The guest app, profile, settings, Keychain selection and six parked copies were restored. Security settings stayed in effect. |
+| NOT RUN · Physical displays | One virtual display. No two- or three-display layout, seams or physical monitor changes were exercised. |
+| NOT RUN · Other services | No production service, Cloud session, automatic update or live SSH/SFTP transfer was used in the Windows test. The earlier 265 tests below apply to that package. |
+
+The 267 changes affect error reporting and reconnect decisions. The synthetic traces separate old timeouts from later cancellations and surface a later graphics failure after a sign-out message. The historical Windows graphics failure 0x112F was not reproduced. The older 243 incident with Local Network enabled remains a separate observation.
+
+- Sealed ZIP SHA-256 `a82256994eec98a6b855a386e072f6f4ba8b4ff06e5a5ae91ea17934501888df`
+- DMG SHA-256 `f4693192ac25b3b4378914b53b856f41bc1e136d074290c03185028bfaa506b0` (40,350,296 bytes)
+- Local evidence manifest SHA-256 `96e8e96ac00c2bd3c9265938c39356f7f7a81b80507a0782f8602d53fa939ea6`
+- Browser evidence manifest SHA-256 `d4a65aab5ade49a2771f57d1d343349c91f6f02560f306144f4d20793e22aa1b`
+
+**Distribution.** The reviewed path is a manual Community download. The 267 public verification key validated the unchanged signed Stable metadata for 0.32.17 (213). Some clients may offer a manual download when GitHub Latest changes. Keep an application backup and preserve recent edits before rolling back. No Developer ID or Apple notarization.
+
+## 31 December 2026 · Historical snapshot after publishing Preview 265
 
 **PASS · Limited manual pre-release.** [Preview 265](https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.20-preview.265) went public at 04:51 UTC. Its tag points to `86339866e9ab3cc7e850e5cf042eeb8cfc708509`. A signed-out download matched the qualified DMG byte for byte, SHA-256 `8066a7063557770ab1926770fc169896906e5bbb80d6f7afd758893fe6fda21f`. The checksum file matched too. [PR #319](https://github.com/PastFly/Selective-Remote/pull/319#issuecomment-8239496700) merged at `047138b9` with all nine checks green. The image retains the earlier RU/EN changelog. [PR #320](https://github.com/PastFly/Selective-Remote/pull/320#issuecomment-8245582837) updated both Preview cards at `2b243cf1`. Both post-merge runs passed. Latest and the signed Community Stable channel still pointed to 213 at this checkpoint.
 
@@ -8,7 +36,7 @@
 
 **PASS · Local source checks.** On `2050c6a65085f59c0293836d01cd58a22644ab49`, 25 targeted Swift tests passed in an isolated home, including the two reproductions and a third test for authentication and TLS. Five packaging metadata tests passed. Community 267 and Test 268 have separate build numbers. The release-notes tests passed on the updated RU/EN text.
 
-**Open gates.** The 265 results below are historical. A naturally quarantined Safari copy of 265 was refused by Gatekeeper. The ad hoc Community build has no Apple notarization. Live Windows RDP is blocked pending an authorized guest sign-in. Verify the new package, installed client, manual upgrade, rollback and RDP before a Latest decision. Check both site languages and README links against the intended tag before and after any change. Keep signed feeds and production Cloud unchanged.
+**Gates at that checkpoint.** The 265 results below are historical. A naturally quarantined Safari copy of 265 was refused by Gatekeeper. The ad hoc Community build has no Apple notarization. At that point live RDP still required guest sign-in approval. The subsequent checks of 267 are recorded above. Check both site languages and README links against the intended tag before and after any change. Keep signed feeds and production Cloud unchanged.
 
 ## 30 December 2026 · Historical review snapshot for 265
 
