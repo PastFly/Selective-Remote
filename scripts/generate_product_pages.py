@@ -8,11 +8,11 @@ ROOT = Path(__file__).resolve().parents[1] / 'docs'
 BASE = '/Selective-Remote/'
 ORIGIN = 'https://pastfly.github.io'
 REPO = 'https://github.com/PastFly/Selective-Remote'
-DOWNLOAD = f'{REPO}/releases/latest'
 CLOUD = 'https://cloud.pastfly.ru/'
-# A dated release reference, independent of the moving /latest download.
+# GitHub Latest can move independently of the Stable channel.
 VERSION = '0.32.17'
 BUILD = '213'
+DOWNLOAD = f'{REPO}/releases/tag/v{VERSION}'
 PUBLISHED = '2026-12-21'
 PRERELEASE_VERSION = '0.32.20'
 PRERELEASE_BUILD = '265'
@@ -50,7 +50,7 @@ def shell(lang, title, description, content, path=''):
     }
     if not path:
         structured.update(applicationCategory='UtilitiesApplication', operatingSystem='macOS 15+ (Apple silicon)',
-                          downloadUrl=DOWNLOAD, license=f'{REPO}/blob/main/LICENSE')
+                          softwareVersion=VERSION, downloadUrl=DOWNLOAD, license=f'{REPO}/blob/main/LICENSE')
     return f"""<!doctype html>
 <html lang="{lang}">
 <head>
@@ -108,7 +108,6 @@ def page(lang):
                     'Выберите два внешних монитора для одного сеанса Windows по RDP. Оставьте SSH, SFTP и приложения Mac на экране MacBook.')
     features = f'{REPO}/blob/main/docs/FEATURES-{lang.upper()}.md'
     changes = f'{REPO}/blob/main/CHANGELOG{t("_EN", "")}.md'
-    release = f'{REPO}/releases/tag/v{VERSION}'
     prerelease = f'{REPO}/releases/tag/v{PRERELEASE_VERSION}-preview.{PRERELEASE_BUILD}'
     body = f"""<section id="product" class="hero" aria-labelledby="product-title">
   <div class="wrap">
@@ -166,7 +165,7 @@ def page(lang):
   <div>
     <p class="eyebrow">Selective Remote Community</p>
     <h2>{t('Download for Mac', 'Скачать для Mac')}</h2>
-    <p class="version"><a href="{release}">{VERSION} ({BUILD})</a> · <time datetime="{PUBLISHED}">{t('December 21, 2026', '21 декабря 2026')}</time></p>
+    <p class="version"><a href="{DOWNLOAD}">{VERSION} ({BUILD})</a> · <time datetime="{PUBLISHED}">{t('December 21, 2026', '21 декабря 2026')}</time></p>
     <p>Apple silicon · {t('macOS 15 or later', 'macOS 15 или новее')}</p>
     <div class="actions">
       <a class="button primary download" href="{DOWNLOAD}">{t('Get the stable release', 'Стабильная версия')} ↗</a>
@@ -193,7 +192,7 @@ def page(lang):
     <h3>{t('Install Stable (ARM64)', 'Установка стабильной версии (ARM64)')}</h3>
     <p>{t('Download the DMG and its SHA-256 file from the same release. Verify the checksum, quit Selective Remote, then drag the app into Applications in Finder.', 'Скачайте DMG и файл SHA-256 из одного релиза. Сверьте контрольную сумму, закройте Selective Remote и перетащите приложение из образа в «Программы» через Finder.')}</p>
     <p>{t('This Community build uses an ad hoc signature and has no Apple notarization. macOS may block the first launch.', 'У этой сборки Community подпись ad hoc без нотарификации Apple. macOS может заблокировать первый запуск.')}</p>
-    <a class="link" href="{release}">{t('DMG, SHA-256 and release notes for', 'DMG, SHA-256 и описание версии')} {VERSION} ↗</a>
+    <a class="link" href="{DOWNLOAD}">{t('DMG, SHA-256 and release notes for', 'DMG, SHA-256 и описание версии')} {VERSION} ↗</a>
   </div>
 </section>
 <section class="optional" id="cloud"><div class="wrap split">
