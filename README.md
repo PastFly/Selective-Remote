@@ -5,7 +5,7 @@
 <p align="center">SSH, RDP, SFTP и туннели в одном приложении для Mac.</p>
 
 <p align="center">
-  <strong><a href="https://github.com/PastFly/Selective-Remote/releases/latest">Скачать для Mac</a></strong> ·
+  <strong><a href="https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.17">Скачать для Mac</a></strong> ·
   <a href="https://pastfly.github.io/Selective-Remote/ru/">Сайт</a> ·
   <a href="https://cloud.pastfly.ru/">Cloud</a> ·
   <a href="README_EN.md">English</a>
@@ -47,10 +47,12 @@
 
 ## Установка
 
-1. Скачайте DMG для Apple silicon из [актуального релиза](https://github.com/PastFly/Selective-Remote/releases/latest). Требуется macOS 15 или новее.
+1. Скачайте DMG для Apple silicon из [стабильного релиза 0.32.17 (213)](https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.17). Требуется macOS 15 или новее.
 2. Сверьте SHA-256 с файлом контрольной суммы рядом с DMG.
 3. Откройте DMG и перетащите **Selective Remote** в папку «Программы».
 
 Сборка Community использует ad-hoc подпись. Приложение может скачать обновление и проверить его SHA-256. Установка из DMG выполняется вручную. Если macOS попросит подтвердить запуск, следуйте инструкции Apple. [Запуск приложений в macOS](https://support.apple.com/en-gb/102445)
+
+Для ручной установки доступен ограниченный предрелиз [0.32.20 (265)](https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.20-preview.265). В тесте на macOS 26.6.2 Gatekeeper заблокировал первый запуск после загрузки через Safari. Подключение по RDP на 265 не проверяли.
 
 [История изменений](CHANGELOG.md) · [Сборка из исходников](BUILD-RU.md) · [Telegram](https://t.me/SelectiveRemoteApp) · [Поддержать проект](SUPPORT.md)

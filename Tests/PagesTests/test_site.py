@@ -1,5 +1,6 @@
 """Release-safe and link-integrity checks for the static product site."""
 import hashlib
+import json
 import unittest
 from html.parser import HTMLParser
 from pathlib import Path
@@ -14,7 +15,8 @@ PAGES = [ROOT / 'index.html', ROOT / 'ru' / 'index.html']
 GUIDES = ['multi-monitor-rdp-macos.html', 'server-to-server-sftp-macos.html']
 ALL_PAGES = PAGES + [page.parent / 'guides' / guide for page in PAGES for guide in GUIDES]
 SECTIONS = ['product', 'displays', 'workspace', 'tools', 'download', 'cloud', 'teams', 'security', 'guides', 'about']
-RELEASE = 'https://github.com/PastFly/Selective-Remote/releases/latest'
+RELEASE = 'https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.17'
+PREVIEW = 'https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.20-preview.265'
 
 class Tags(HTMLParser):
     def __init__(self):
@@ -57,7 +59,7 @@ class SiteTests(unittest.TestCase):
                 self.assertTrue(any(t=='a' and a.get('href')=='#main' for t,a in tags))
                 self.assertFalse(any(t=='a' and 'README' in a.get('href','') for t,a in tags))
 
-    def test_downloads_point_to_latest_published_release(self):
+    def test_downloads_point_to_pinned_stable_release(self):
         for page in ALL_PAGES:
             with self.subTest(page=page):
                 tags=self.parsed(page).tags
@@ -65,25 +67,35 @@ class SiteTests(unittest.TestCase):
                 self.assertGreaterEqual(len(downloads),2)
                 self.assertTrue(all(a.get('href')==RELEASE for a in downloads))
                 content = page.read_text()
-                for stale in ('v0.31.0', 'coming in 0.32', 'скоро в 0.32'):
+                for stale in ('releases/latest', 'v0.31.0', 'coming in 0.32', 'скоро в 0.32'):
                     self.assertNotIn(stale, content.lower())
                 self.assertNotIn('releases/download/v0.32', content)
                 self.assertFalse(any(a.get('http-equiv','').lower()=='refresh' for t,a in tags))
 
+    def test_readmes_separate_stable_from_manual_preview(self):
+        for name in ('README.md', 'README_EN.md'):
+            with self.subTest(name=name):
+                content = (ROOT.parent / name).read_text()
+                self.assertIn(f'href="{RELEASE}"', content)
+                self.assertIn(f'0.32.17 (213)]({RELEASE})', content)
+                self.assertIn(f'0.32.20 (265)]({PREVIEW})', content)
+                self.assertNotIn('releases/latest', content)
+
     def test_manual_prerelease_keeps_stable_download_separate(self):
-        prerelease = 'https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.20-preview.265'
         for page in PAGES:
             with self.subTest(page=page):
                 links = self.parsed(page).links
-                alternate = [link for link in links if link[0].get('href') == prerelease]
+                alternate = [link for link in links if link[0].get('href') == PREVIEW]
                 self.assertEqual(len(alternate), 1)
                 attrs, label = alternate[0]
                 self.assertNotIn('download', attrs.get('class', '').split())
                 self.assertIn('0.32.20 (265)', label)
                 html = page.read_text()
-                self.assertIn(f'"downloadUrl": "{RELEASE}"', html)
+                metadata = json.loads(html.split('<script type="application/ld+json">', 1)[1].split('</script>', 1)[0])
+                self.assertEqual(metadata['downloadUrl'], RELEASE)
+                self.assertEqual(metadata['softwareVersion'], '0.32.17')
                 block = html.split('<aside class="prerelease"', 1)[1].split('</aside>', 1)[0]
-                self.assertIn(prerelease, block)
+                self.assertIn(PREVIEW, block)
                 self.assertNotIn(RELEASE, block)
                 self.assertIn('Manual install' if page == PAGES[0] else 'Установка вручную', block)
                 self.assertIn('Worksets' if page == PAGES[0] else 'Рабочие наборы', block)
@@ -219,7 +231,8 @@ class SiteTests(unittest.TestCase):
             html = page.read_text()
             self.assertIn('0.32.17 (213)', html)
             self.assertIn('datetime="2026-12-21"', html)
-            self.assertIn('releases/tag/v0.32.17', html)
+            stable_links = [a['href'] for a, text in self.parsed(page).links if '0.32.17' in text]
+            self.assertEqual(stable_links, [RELEASE, RELEASE])
             self.assertIn('CHANGELOG_EN.md' if lang == 'en' else 'CHANGELOG.md', html)
             self.assertIn(f'docs/FEATURES-{lang.upper()}.md', html)
             self.assertIn('two of three physical displays' if lang == 'en' else 'два из трёх физических экранов', html)
