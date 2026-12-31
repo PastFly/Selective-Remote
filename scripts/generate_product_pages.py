@@ -14,9 +14,9 @@ CLOUD = 'https://cloud.pastfly.ru/'
 VERSION = '0.32.17'
 BUILD = '213'
 PUBLISHED = '2026-12-21'
-PRERELEASE_VERSION = '0.32.19'
-PRERELEASE_BUILD = '243'
-PRERELEASE_PUBLISHED = '2026-12-25'
+PRERELEASE_VERSION = '0.32.20'
+PRERELEASE_BUILD = '265'
+PRERELEASE_PUBLISHED = '2026-12-31'
 GUIDES = {
     'rdp': 'guides/multi-monitor-rdp-macos.html',
     'sftp': 'guides/server-to-server-sftp-macos.html',
@@ -109,7 +109,7 @@ def page(lang):
     features = f'{REPO}/blob/main/docs/FEATURES-{lang.upper()}.md'
     changes = f'{REPO}/blob/main/CHANGELOG{t("_EN", "")}.md'
     release = f'{REPO}/releases/tag/v{VERSION}'
-    prerelease = f'{REPO}/releases/tag/v0.32.19-preview.243'
+    prerelease = f'{REPO}/releases/tag/v{PRERELEASE_VERSION}-preview.{PRERELEASE_BUILD}'
     body = f"""<section id="product" class="hero" aria-labelledby="product-title">
   <div class="wrap">
     <p class="eyebrow">Selective Remote Community · macOS</p>
@@ -173,13 +173,20 @@ def page(lang):
       <a class="link" href="{changes}">{t('Changelog', 'История изменений')} →</a>
     </div>
     <aside class="prerelease" aria-labelledby="prerelease-title">
-      <p class="eyebrow">{t('Community pre-release · Manual install', 'Предрелиз Community · Установка вручную')} · <time datetime="{PRERELEASE_PUBLISHED}">{t('Dec 25, 2026', '25 декабря 2026')}</time></p>
-      <h3 id="prerelease-title"><a href="{prerelease}">{t('Worksets', 'Рабочие наборы')} <span>· {PRERELEASE_VERSION} ({PRERELEASE_BUILD}) ↗</span></a></h3>
-      <p>{t('Group RDP, SSH and SFTP profiles by task. Press ⌘K to preview a workset and choose a connection.', 'Объединяйте профили RDP, SSH и SFTP по задачам. Нажмите ⌘K, чтобы открыть набор и выбрать подключение.')}</p>
-      <p>{t('Copy or drag a file from the server to your Mac over SFTP. The file list updates when the download finishes. Your current folder, filter, sort order and selection stay in place.', 'Скопируйте или перетащите файл с сервера на Mac по SFTP. После скачивания список обновится автоматически. Текущая папка, фильтр, сортировка и выделение сохранятся.')}</p>
-      <p>{t('<strong>Keep both</strong> saves a separate copy. <strong>Skip</strong> leaves a matching file out of the queue. Both check transfers in other tabs and files hidden by the filter. If another transfer used that path, choose a new name before retrying.', 'При совпадении имён выберите «<strong>Сохранить оба</strong>» для отдельной копии или «<strong>Пропускать</strong>», чтобы не добавлять файл в очередь. Оба варианта учитывают передачи в других вкладках и файлы, скрытые фильтром. Если путь уже занят другой передачей, перед повтором выберите новое имя.')}</p>
-      <p>{t('<strong>Local RDP.</strong> In an upgrade test on macOS 26.6.2, RDP failed from /Applications. From ~/Applications it worked after we granted Local Network access and retried. Keep your working copy until you test the connection.', '<strong>Локальный RDP.</strong> В тесте обновления на macOS 26.6.2 подключение из /Applications не удалось. В ~/Applications оно заработало после разрешения доступа к локальной сети и повторной попытки. До проверки сохраните рабочую версию.')}</p>
-      <p>{t('DMG and SHA-256 on GitHub. macOS may block the first launch.', 'DMG и SHA-256 доступны на GitHub. macOS может заблокировать первый запуск.')}</p>
+      <p class="eyebrow">{t('Limited Community preview · Manual install', 'Ограниченный предрелиз Community · Установка вручную')} · <time datetime="{PRERELEASE_PUBLISHED}">{t('Dec 31, 2026', '31 декабря 2026')}</time></p>
+      <h3 id="prerelease-title"><a href="{prerelease}">{t('SFTP and SSH', 'SFTP и SSH')} <span>· {PRERELEASE_VERSION} ({PRERELEASE_BUILD}) ↗</span></a></h3>
+      <p>{t('<strong>Gatekeeper blocked the first launch</strong> after a Safari download in our macOS 26.6.2 test. This build has an ad hoc signature and no Apple notarization. Keep your working copy and leave security settings unchanged.', '<strong>Gatekeeper заблокировал первый запуск</strong> после загрузки через Safari в тесте на macOS 26.6.2. Подпись ad hoc, без нотарификации Apple. Сохраните рабочую версию и не меняйте настройки безопасности.')}</p>
+      <p>{t('<strong>Live RDP was not tested on 265.</strong> The DMG and SHA-256 are on GitHub.', '<strong>Подключение по RDP на 265 не проверяли.</strong> DMG и SHA-256 доступны на GitHub.')}</p>
+      <p>{t('SFTP keeps the original file until its replacement finishes downloading. Retry starts over. Quitting closes SFTP connections through Jump while independent SSH sessions stay open.', 'При замене файла по SFTP оригинал сохраняется до конца скачивания. Повтор начинается заново. При выходе соединения SFTP через Jump закрываются, независимые сеансы SSH продолжают работать.')}</p>
+      <details>
+        <summary>{t('SFTP transfers and Worksets', 'Передачи SFTP и Рабочие наборы')}</summary>
+        <p>{t('After a download the list refreshes without changing the folder, filter, sort order and selection. Press ⌘K to preview a workset and choose a connection.', 'После скачивания список обновляется. Папка, фильтр, сортировка и выделение сохраняются. Нажмите ⌘K, чтобы открыть рабочий набор и выбрать подключение.')}</p>
+        <p>{t('<strong>Keep both</strong> saves a separate copy. <strong>Skip</strong> leaves a matching file out of the queue. Both check transfers in other tabs and files hidden by the filter. If another transfer used that path, choose a new name before retrying.', 'При совпадении имён выберите «<strong>Сохранить оба</strong>» для отдельной копии или «<strong>Пропускать</strong>», чтобы не добавлять файл в очередь. Оба варианта учитывают передачи в других вкладках и файлы, скрытые фильтром. Если путь уже занят другой передачей, перед повтором выберите новое имя.')}</p>
+      </details>
+      <details>
+        <summary>{t('Local RDP in 0.32.19 (243)', 'Локальный RDP в 0.32.19 (243)')}</summary>
+        <p>{t('In one macOS 26.6.2 test, RDP failed from /Applications even with Local Network access enabled. From ~/Applications it worked after permission and retry. The cause remains unknown.', 'В одном тесте на macOS 26.6.2 подключение из /Applications не удалось даже при включённом доступе к локальной сети. Из ~/Applications подключение удалось после разрешения доступа и повторной попытки. Причина пока неизвестна.')}</p>
+      </details>
     </aside>
   </div>
   <div class="install">
