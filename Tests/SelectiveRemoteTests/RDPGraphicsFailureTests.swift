@@ -84,6 +84,41 @@ struct RDPGraphicsFailureTests {
         }
     }
 
+    @Test func completedReconnectDoesNotRetryAnOlderTimeoutAfterCancellation() {
+        let restored = [desktop, wire, retry, "Connection timed out", retry, logon]
+        let cancelled = (restored + [cancel]).joined(separator: "\n")
+        #expect(RDPFailureClassifier.presentation(status: 145, log: cancelled).kind == .cancelled)
+        #expect(!SmartReconnectClassifier.shouldRetryRDP(status: 145, log: cancelled))
+
+        let lost = (restored + ["ERRCONNECT_CONNECT_TRANSPORT_FAILED"]).joined(separator: "\n")
+        let failure = RDPFailureClassifier.presentation(status: 131, log: lost)
+        #expect(failure.kind == .transport)
+        #expect(failure.technicalCode == "ERRCONNECT_CONNECT_TRANSPORT_FAILED")
+        #expect(failure.retryable)
+    }
+
+    @Test func aRetryDoesNotOverrideAuthenticationOrTrustFailures() {
+        for (reason, kind) in [("ERRCONNECT_LOGON_FAILURE", RDPFailureKind.authentication),
+                               ("ERRCONNECT_TLS_CONNECT_FAILED", .certificate)] {
+            let trace = [reason, retry, "Connection timed out"].joined(separator: "\n")
+            let failure = RDPFailureClassifier.presentation(status: 131, log: trace)
+            #expect(failure.kind == kind)
+            #expect(!failure.retryable)
+        }
+        let unrelated = logon.replacingOccurrences(of: "com.freerdp.client.common", with: "other")
+        let log = ["Connection timed out", unrelated, cancel].joined(separator: "\n")
+        #expect(RDPFailureClassifier.presentation(status: 131, log: log).kind == .timeout)
+    }
+
+    @Test func graphicsFailureAfterWindowsSignOutIsNotAHealthyExit() {
+        let signOut = "[INFO][com.freerdp.core] - [rdp_print_errinfo]: ERRINFO_LOGOFF_BY_USER (0x0000000C):"
+        for last in [wire, client, client.replacingOccurrences(of: "rdp_set_error_info", with: "freerdp_set_last_error_ex")] {
+            let log = [desktop, signOut, last].joined(separator: "\n")
+            #expect(!SessionTerminationClassifier.isExpected(status: 2, terminationReason: .exit, log: log, disconnectRequested: false))
+            #expect(RDPFailureClassifier.presentation(status: 2, log: log).kind == .graphics)
+        }
+    }
+
     @Test func newerServerLogoffWins() {
         let signOut = "[INFO][com.freerdp.core] - [rdp_print_errinfo]: ERRINFO_LOGOFF_BY_USER (0x0000000C):"
         let log = [desktop, wire, "Broken pipe", retry, signOut].joined(separator: "\n")
