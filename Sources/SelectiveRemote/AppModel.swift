@@ -135,7 +135,8 @@ enum SessionTerminationClassifier {
                 matched = false
             } else if line.contains("[com.freerdp.core]"), line.contains("[rdp_print_errinfo]:") {
                 matched = desktopReady && line.contains(wire)
-            } else if line.contains("[com.freerdp.core]"), line.contains("[freerdp_set_last_error_ex]:"),
+            } else if line.contains("[com.freerdp.core]"),
+                      line.contains("[freerdp_set_last_error_ex]:") || line.contains("[rdp_set_error_info]:"),
                       line.contains("ERRINFO_") {
                 matched = desktopReady && line.hasSuffix(client)
             } else if line.contains("ERRCONNECT_") {

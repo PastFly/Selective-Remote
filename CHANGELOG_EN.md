@@ -21,6 +21,7 @@ Changes since Community 0.32.19 (243).
 - Creating a new remote file without overwriting an existing one requires server support for hard links. New folders are populated one file at a time. After an interruption, check the folder before retrying. Existing folders cannot be replaced.
 - Quick Connect sorts only matching profiles. Nested folders keep their order when you combine manual and automatic sorting.
 - When Windows reports an RDP graphics subsystem failure, the app distinguishes the original error from the outcome of a reconnect.
+- Once the session recovers, an earlier timeout no longer triggers another retry on cancellation or hides a new connection loss. If the client receives graphics error 0x112F after a Windows sign-out message, the app reports it. The cause of the graphics failure remains unknown.
 - If the address, port, user, gateway or certificate policy changes while RDP is waiting to reconnect, the client cancels the retry. Review the profile and reconnect manually.
 - If RDP returns ERRCONNECT_CONNECT_FAILED before the desktop opens and no more specific cause is available, the alert now offers a System Settings… button. Clicking it dismisses the alert, then opens System Settings.
 - Check the address and port in your profile first. For a server on your local network, go to Privacy & Security → Local Network. If access is off for Selective Remote, you can allow it and click Connect again. The app never changes permissions on your behalf.

@@ -124,7 +124,7 @@ struct RDPFailurePresentation: Equatable, Sendable {
 
 enum RDPFailureClassifier {
     static func presentation(status: Int32, log: String) -> RDPFailurePresentation {
-        let text = log.lowercased()
+        var text = log.lowercased()
 
         if containsAny(text, [
             "errconnect_account_locked_out",
@@ -215,7 +215,14 @@ enum RDPFailureClassifier {
                 reason: UpdateLocalization.text(ru: "Ошибка сертификата или защищённого RDP-соединения", en: "Certificate or secure RDP connection error")
             )
         }
-        if endsWithGraphicsFailure(log) {
+        // Preserve the non-retryable checks above across the whole session.
+        // FreeRDP can reconnect in the same process. Only the latest attempt
+        // can supply a transport error that schedules another connection.
+        let attempt = latestAttempt(in: log)
+        if attempt.startIndex != log.startIndex {
+            text = attempt.lowercased()
+        }
+        if endsWithGraphicsFailure(attempt) {
             return item(
                 kind: .graphics,
                 message: UpdateLocalization.text(
@@ -308,16 +315,19 @@ enum RDPFailureClassifier {
         )
     }
 
-    private static func endsWithGraphicsFailure(_ log: String) -> Bool {
+    private static func latestAttempt(in log: String) -> Substring {
+        guard log.contains("[com.freerdp.client.common]"),
+              let boundary = log.split(whereSeparator: \.isNewline).last(where: { line in
+                  line.contains("[com.freerdp.client.common]") &&
+                      (line.contains("[client_auto_reconnect_do]: Attempting reconnect")
+                       || line.contains("[client_common_save_session_info]: Logon Extended Info"))
+              }) else { return log[...] }
+        return log[boundary.endIndex...]
+    }
+
+    private static func endsWithGraphicsFailure(_ log: Substring) -> Bool {
         guard log.contains("ERRINFO_GRAPHICS_SUBSYSTEM_FAILED") else { return false }
-        // A retry can restore the session in the same process. Do not blame a
-        // previous graphics disconnect for a later logoff or failed attempt.
         for line in log.split(whereSeparator: \.isNewline).reversed() {
-            if line.contains("[com.freerdp.client.common]"),
-               line.contains("[client_auto_reconnect_do]: Attempting reconnect")
-                || line.contains("[client_common_save_session_info]: Logon Extended Info") {
-                return false
-            }
             if line.contains("[com.freerdp.core]"), line.contains("ERRINFO_") {
                 return line.contains("[rdp_print_errinfo]: ERRINFO_GRAPHICS_SUBSYSTEM_FAILED (0x0000112F):")
                     || line.hasSuffix("[rdp_set_error_info]: ERRINFO_GRAPHICS_SUBSYSTEM_FAILED [0x0001112F]")
