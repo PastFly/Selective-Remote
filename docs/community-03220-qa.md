@@ -1,6 +1,18 @@
 # Community 0.32.20 · desktop integration checkpoint
 
-**PARTIAL · Community 265 is private and ready for code review.** The hosted build and the functional checks on the private image passed. Gatekeeper blocked the Safari copy of 265. A live Windows desktop is still unverified. [Public 243](https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.19-preview.243) and [Stable 213](https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.17) are unchanged.
+## 31 December 2026 · Preview 265 published, Community 267 in preparation
+
+**PASS · Limited manual pre-release.** [Preview 265](https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.20-preview.265) went public at 04:51 UTC. Its tag points to `86339866e9ab3cc7e850e5cf042eeb8cfc708509`. A signed-out download matched the qualified DMG byte for byte, SHA-256 `8066a7063557770ab1926770fc169896906e5bbb80d6f7afd758893fe6fda21f`. The checksum file matched too. [PR #319](https://github.com/PastFly/Selective-Remote/pull/319#issuecomment-8239496700) merged at `047138b9` with all nine checks green. The image retains the earlier RU/EN changelog. [PR #320](https://github.com/PastFly/Selective-Remote/pull/320#issuecomment-8245582837) updated both Preview cards at `2b243cf1`. Both post-merge runs passed. Latest and the signed Community Stable channel still pointed to 213 at this checkpoint.
+
+**PARTIAL · New RDP code.** Two synthetic traces exposed four failed assertions on the published application code. An old timeout could trigger another connection after cancellation or mask a later transport error. A class-qualified graphics error following a Windows sign-out message could be counted as normal termination. [The fix](https://github.com/PastFly/Selective-Remote/commit/01cc9c1f335c14222c25d375bf15fcea1e5611a9) limits retryable transport evidence to the latest attempt, retains authentication and TLS checks, and accounts for both FreeRDP error setters. It does not change graphics negotiation or establish the cause of the older 0x112F incidents on 183 and 213.
+
+**PASS · Local source checks.** On `2050c6a65085f59c0293836d01cd58a22644ab49`, 25 targeted Swift tests passed in an isolated home, including the two reproductions and a third test for authentication and TLS. Five packaging metadata tests passed. Community 267 and Test 268 have separate build numbers. The release-notes tests passed on the updated RU/EN text.
+
+**Open gates.** The 265 results below are historical. A naturally quarantined Safari copy of 265 was refused by Gatekeeper. The ad hoc Community build has no Apple notarization. Live Windows RDP is blocked pending an authorized guest sign-in. Verify the new package, installed client, manual upgrade, rollback and RDP before a Latest decision. Check both site languages and README links against the intended tag before and after any change. Keep signed feeds and production Cloud unchanged.
+
+## 30 December 2026 · Historical review snapshot for 265
+
+At this point Community 265 was private and ready for code review. The hosted build and the functional checks on the private image passed. Gatekeeper blocked the Safari copy of 265. A live Windows desktop was unverified. [Public 243](https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.19-preview.243) and [Stable 213](https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.17) were unchanged.
 
 ## Review scope for Community 0.32.20
 
