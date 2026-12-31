@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 enum SFTPServiceError: LocalizedError, Sendable {
@@ -17,6 +18,30 @@ enum SFTPServiceError: LocalizedError, Sendable {
             ru: "не удалось создать управляющее SSH-соединение (код \(status))",
             en: "could not establish the SSH control connection (code \(status))"
         ))
+    }
+
+    // The master has already authenticated. A file or directory can still deny access.
+    static func batchFailure(status: Int32, output: String) -> SFTPServiceError {
+        let message = output.trimmingCharacters(in: .whitespacesAndNewlines)
+        if status == 1, message == "Permission denied" || message.hasSuffix(": Permission denied") {
+            return .commandFailed(UpdateLocalization.text(
+                ru: "Нет доступа к файлу или папке. Проверьте права на чтение и запись.",
+                en: "Access to the file or folder was denied. Check read and write permissions."
+            ))
+        }
+        // A tail alone can lose the command prompt and expose the rest of its arguments.
+        // Keep short diagnostics intact for the operation-specific folder messages.
+        if message.count > 4_000 {
+            return .commandFailed(String(SFTPFolderFailure.visible(message).suffix(4_000)))
+        }
+        return .commandFailed(message.isEmpty
+            ? UpdateLocalization.text(ru: "команда завершилась с кодом \(status)", en: "command exited with code \(status)")
+            : message)
+    }
+
+    private static func commandDescription(_ message: String) -> String {
+        let detail = SFTPFolderFailure.visible(message)
+        return UpdateLocalization.text(ru: "Ошибка SFTP: \(detail)", en: "SFTP error: \(detail)")
     }
 
     var errorDescription: String? {
@@ -42,7 +67,7 @@ enum SFTPServiceError: LocalizedError, Sendable {
                 en: "The SSH server key changed. Verify it before reconnecting."
             )
         case let .commandFailed(message):
-            UpdateLocalization.text(ru: "Ошибка SFTP: \(message)", en: "SFTP error: \(message)")
+            Self.commandDescription(message)
         }
     }
 }
@@ -60,9 +85,9 @@ struct SFTPRemoteEntry: Identifiable, Equatable, Sendable {
 
     var id: String { name }
 
-    var sizeText: String {
+    func sizeText(language: AppLanguage) -> String {
         guard let size else { return "—" }
-        return ByteCountFormatter.string(fromByteCount: size, countStyle: .file)
+        return language.sftpByteCount(size)
     }
 
     var ownerText: String {
@@ -249,72 +274,38 @@ private final class SFTPMasterErrorCapture: @unchecked Sendable {
 }
 
 private final class SFTPMasterConnectionManager: @unchecked Sendable {
-    private let stateLock = NSLock()
-    private let controlPathGate = SFTPControlPathGate()
-    private var ownedProcesses: [String: Process] = [:]
-    private var sessionReferences: [String: Int] = [:]
-
-    func retainSession(settings: SSHConnectionSettings) {
-        let controlPath = SSHService.controlPath(settings: settings)
-        stateLock.withLock {
-            sessionReferences[controlPath, default: 0] += 1
-        }
-    }
-
-    func releaseSession(
-        settings: SSHConnectionSettings,
-        executable: String
-    ) {
-        let controlPath = SSHService.controlPath(settings: settings)
-        let shouldClose = stateLock.withLock { () -> Bool in
-            if let count = sessionReferences[controlPath], count > 1 {
-                sessionReferences[controlPath] = count - 1
-                return false
-            }
-            return sessionReferences.removeValue(forKey: controlPath) != nil
-        }
-
-        guard shouldClose else { return }
-        DispatchQueue.global(qos: .utility).async { [weak self] in
-            self?.closeMasterIfUnreferenced(
-                settings: settings,
-                executable: executable,
-                controlPath: controlPath
-            )
-        }
-    }
+    let owner = SFTPProcessOwner()
 
     func ensureMaster(
         settings: SSHConnectionSettings,
         executable: String
-    ) throws {
-        let controlPath = SSHService.controlPath(settings: settings)
-
-        try controlPathGate.withLock(controlPath) {
-            if controlSocketIsAlive(
-                settings: settings,
-                executable: executable,
-                controlPath: controlPath
-            ) {
-                return
+    ) throws -> SFTPProcessOwner.Session {
+        let session = try owner.session(for: settings)
+        let controlPath = session.controlPath
+        return try session.bootstrap.withLock(controlPath) {
+            if let master = session.master, master.isRunning {
+                guard controlSocketIsAlive(session: session, executable: executable) else {
+                    throw SFTPServiceError.commandFailed(
+                        UpdateLocalization.text(ru: "Сеанс SFTP недоступен. Переподключитесь.", en: "SFTP session unavailable. Reconnect.")
+                    )
+                }
+                return session
             }
-
-            let stale = stateLock.withLock {
-                ownedProcesses.removeValue(forKey: controlPath)
+            // Do not adopt, remove or send -O exit to a socket we did not open.
+            guard !FileManager.default.fileExists(atPath: controlPath) else {
+                throw SFTPServiceError.commandFailed(
+                    UpdateLocalization.text(ru: "Сокет SFTP занят. Переподключитесь.", en: "SFTP socket is busy. Reconnect.")
+                )
             }
-            if let stale, stale.isRunning {
-                stale.terminate()
-            }
-            try? FileManager.default.removeItem(atPath: controlPath)
 
             let process = Process()
             process.executableURL = URL(fileURLWithPath: executable)
-            process.arguments = SFTPService.persistentMasterArguments(settings: settings)
+            process.arguments = SFTPService.persistentMasterArguments(settings: settings, controlPath: controlPath)
             let passwordCredential: KeychainCredentialReference? =
                 (settings.authenticationMode == .automatic || settings.authenticationMode == .password)
                 ? KeychainService.credentialReference(profileID: settings.profileID, kind: .ssh)
                 : nil
-            process.environment = try SSHKeyService.backgroundAuthenticationEnvironment(
+            var environment = try SSHKeyService.backgroundAuthenticationEnvironment(
                 settings: settings,
                 passwordCredential: passwordCredential,
                 proxyPasswordCredential: settings.proxyMode == .none ? nil : KeychainService.credentialReference(
@@ -325,6 +316,8 @@ private final class SFTPMasterConnectionManager: @unchecked Sendable {
                     KeychainService.credentialReference(profileID: $0, kind: .ssh)
                 }
             )
+            environment["SELECTIVEREMOTE_SFTP_OWNED_MASTER"] = "1"
+            process.environment = environment
             process.standardInput = FileHandle.nullDevice
             process.standardOutput = FileHandle.nullDevice
             let errorPipe = Pipe()
@@ -333,7 +326,9 @@ private final class SFTPMasterConnectionManager: @unchecked Sendable {
             process.standardError = errorPipe
 
             do {
-                try process.run()
+                try owner.launch(process, for: session, bootstrap: true)
+            } catch is CancellationError {
+                throw CancellationError()
             } catch {
                 throw SSHServiceError.launchFailed(error.localizedDescription)
             }
@@ -344,43 +339,21 @@ private final class SFTPMasterConnectionManager: @unchecked Sendable {
                 }
                 errorReadDone.signal()
             }
-            stateLock.withLock {
-                ownedProcesses[controlPath] = process
-            }
-
-            // Authentication, including SSH_ASKPASS, happens only in this master.
-            // All SFTP child processes attach to the ready socket with BatchMode=yes.
+            // -N stays in the foreground. Only this Process may own the socket.
+            let deadline = ContinuousClock.now + .seconds(60)
             while process.isRunning {
-                if controlSocketIsAlive(
-                    settings: settings,
-                    executable: executable,
-                    controlPath: controlPath
-                ) {
-                    return
+                if ContinuousClock.now >= deadline {
+                    if process.isRunning { process.terminate() }
+                    throw SFTPServiceError.commandFailed(UpdateLocalization.text(
+                        ru: "Время подключения SFTP истекло. Переподключитесь.",
+                        en: "SFTP connection timed out. Reconnect."
+                    ))
+                }
+                if controlSocketIsAlive(session: session, executable: executable) {
+                    session.master = process
+                    return session
                 }
                 Thread.sleep(forTimeInterval: 0.05)
-            }
-
-            _ = stateLock.withLock {
-                ownedProcesses.removeValue(forKey: controlPath)
-            }
-
-            // With ControlPersist OpenSSH may successfully detach the master and
-            // terminate the bootstrap process with status 0 a fraction of a second
-            // before the control socket becomes observable. Treat that as a
-            // successful bootstrap once the socket answers instead of showing a
-            // false “code 0” error on the first connection attempt.
-            if process.terminationStatus == 0 {
-                for _ in 0..<20 {
-                    if controlSocketIsAlive(
-                        settings: settings,
-                        executable: executable,
-                        controlPath: controlPath
-                    ) {
-                        return
-                    }
-                    Thread.sleep(forTimeInterval: 0.05)
-                }
             }
 
             try? errorPipe.fileHandleForWriting.close()
@@ -392,53 +365,12 @@ private final class SFTPMasterConnectionManager: @unchecked Sendable {
         }
     }
 
-    private func closeMasterIfUnreferenced(
-        settings: SSHConnectionSettings,
-        executable: String,
-        controlPath: String
-    ) {
-        controlPathGate.withLock(controlPath) {
-            guard stateLock.withLock({ sessionReferences[controlPath] == nil }) else {
-                return
-            }
-
-            if FileManager.default.fileExists(atPath: controlPath) {
-                let process = Process()
-                process.executableURL = URL(fileURLWithPath: executable)
-                var arguments = SSHService.workspaceOpenSSHArguments() + [
-                    "-S", controlPath,
-                    "-O", "exit",
-                    "-p", String(settings.port)
-                ]
-                if !settings.username.isEmpty {
-                    arguments += ["-o", "User=\(settings.username)"]
-                }
-                arguments.append(settings.host)
-                process.arguments = arguments
-                process.environment = SSHKeyService.processEnvironment()
-                process.standardInput = FileHandle.nullDevice
-                process.standardOutput = FileHandle.nullDevice
-                process.standardError = FileHandle.nullDevice
-                if (try? process.run()) != nil {
-                    process.waitUntilExit()
-                }
-            }
-
-            let owned = stateLock.withLock {
-                ownedProcesses.removeValue(forKey: controlPath)
-            }
-            if let owned, owned.isRunning {
-                owned.terminate()
-            }
-            try? FileManager.default.removeItem(atPath: controlPath)
-        }
-    }
-
     private func controlSocketIsAlive(
-        settings: SSHConnectionSettings,
-        executable: String,
-        controlPath: String
+        session: SFTPProcessOwner.Session,
+        executable: String
     ) -> Bool {
+        let settings = session.settings
+        let controlPath = session.controlPath
         guard FileManager.default.fileExists(atPath: controlPath) else {
             return false
         }
@@ -448,6 +380,7 @@ private final class SFTPMasterConnectionManager: @unchecked Sendable {
         var arguments = SSHService.workspaceOpenSSHArguments() + [
             "-S", controlPath,
             "-O", "check",
+            "-o", "ForkAfterAuthentication=no",
             "-p", String(settings.port)
         ]
         if !settings.username.isEmpty {
@@ -460,9 +393,8 @@ private final class SFTPMasterConnectionManager: @unchecked Sendable {
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
         do {
-            try process.run()
-            process.waitUntilExit()
-            return process.terminationStatus == 0
+            try owner.launch(process, for: session)
+            return SFTPProcessOwner.checkResult(process, timeout: .seconds(2))
         } catch {
             return false
         }
@@ -475,20 +407,26 @@ enum SFTPService {
     private static let masterManager = SFTPMasterConnectionManager()
 
     static func retainMasterConnection(settings: SSHConnectionSettings) {
-        masterManager.retainSession(settings: settings)
+        try? masterManager.owner.retain(settings)
     }
 
     static func releaseMasterConnection(settings: SSHConnectionSettings) {
-        masterManager.releaseSession(settings: settings, executable: sshExecutable)
+        masterManager.owner.release(settings)
+    }
+
+    static func shutdown() -> Bool {
+        masterManager.owner.shutdown()
     }
 
     static func list(
         settings: SSHConnectionSettings,
-        directory: String
+        directory: String,
+        control: SFTPProcessControl? = nil
     ) throws -> [SFTPRemoteEntry] {
         let output = try runBatch(
             settings: settings,
-            commands: ["ls -la \(try quotedPath(directory))"]
+            commands: ["ls -la \(try quotedPath(directory))"],
+            control: control
         )
         let entries = parseListing(output, directory: directory)
         if entries.isEmpty, listingContainsUnparsedEntries(output) {
@@ -519,7 +457,6 @@ enum SFTPService {
         remotePath: String,
         localURL: URL,
         isDirectory: Bool = false,
-        resume: Bool = false,
         control: SFTPProcessControl? = nil
     ) throws {
         _ = try runBatch(
@@ -528,8 +465,7 @@ enum SFTPService {
                 try downloadCommand(
                     remotePath: remotePath,
                     localURL: localURL,
-                    isDirectory: isDirectory,
-                    resume: resume
+                    isDirectory: isDirectory
                 )
             ],
             control: control
@@ -539,41 +475,31 @@ enum SFTPService {
     static func upload(
         settings: SSHConnectionSettings,
         localURL: URL,
-        remotePath: String,
-        isDirectory: Bool? = nil,
-        resume: Bool = false,
-        control: SFTPProcessControl? = nil
+        destination: SFTPUploadDestination,
+        retry: Bool,
+        control: SFTPProcessControl
     ) throws {
-        let directory = isDirectory ?? (
-            (try? localURL.resourceValues(forKeys: [.isDirectoryKey]).isDirectory)
-                ?? localURL.hasDirectoryPath
-        )
-        _ = try runBatch(
-            settings: settings,
-            commands: [
-                try uploadCommand(
-                    localURL: localURL,
-                    remotePath: remotePath,
-                    isDirectory: directory,
-                    resume: resume
-                )
-            ],
-            control: control
-        )
+        // Keep the existing lease until staged publication or cleanup has finished.
+        try control.checkCancellation()
+        try masterManager.owner.withPublication(for: settings) {
+            try destination.send(localURL, retry: retry, control: control) { command, current in
+                _ = try runBatch(settings: settings, commands: [command], control: current)
+            }
+        }
     }
 
     static func uploadFileContents(
         settings: SSHConnectionSettings,
-        localURL: URL,
-        remotePath: String
+        document: SFTPRemoteTextDocument,
+        text: String,
+        control: SFTPProcessControl
     ) throws {
-        _ = try runBatch(
-            settings: settings,
-            commands: [try uploadFileContentsCommand(
-                localURL: localURL,
-                remotePath: remotePath
-            )]
-        )
+        try control.checkCancellation()
+        try masterManager.owner.withPublication(for: settings) {
+            try document.publish(text, control: control) { command, current in
+                try runBatch(settings: settings, commands: [command], control: current)
+            }
+        }
     }
 
     static func createDirectory(
@@ -587,14 +513,74 @@ enum SFTPService {
     }
 
     static func rename(
-        settings: SSHConnectionSettings,
-        from sourcePath: String,
-        to destinationPath: String
+        settings: SSHConnectionSettings, entry: SFTPRemoteEntry, in directory: String,
+        to name: String, control: SFTPProcessControl
     ) throws {
-        _ = try runBatch(
-            settings: settings,
-            commands: [try renameCommand(from: sourcePath, to: destinationPath)]
-        )
+        try masterManager.owner.withSession(for: settings) {
+            try rename(entry, in: directory, to: name, control: control) { line, current in
+                try runBatch(settings: settings, commands: [line], control: current)
+            }
+        }
+    }
+
+    static var renameConflict: SFTPServiceError {
+        .commandFailed(UpdateLocalization.text(
+            ru: "Не удалось проверить имена или файл изменился. Обновите список и выберите объект заново.",
+            en: "Could not verify the names or the file changed. Refresh the list and select the item again."
+        ))
+    }
+
+    static func rename(
+        _ entry: SFTPRemoteEntry, in directory: String, to name: String,
+        control: SFTPProcessControl, run: (String, SFTPProcessControl?) throws -> String
+    ) throws {
+        guard try validatedName(entry.name) == entry.name, try validatedName(name) == name,
+              !directory.isEmpty else { throw SFTPServiceError.invalidName }
+        // Keep relative names literal even when they start with '-' or '~'.
+        let path = directory.hasPrefix("/") || directory == "." ? directory : "./" + directory
+        let from = path == "." ? "./" + entry.name : joinedRemotePath(path, entry.name)
+        let to = path == "." ? "./" + name : joinedRemotePath(path, name)
+        let command = try renameCommand(from: from, to: to)
+        let listing = "ls -la \(try quotedPath(path))"
+        // OpenSSH rename can overwrite. Never rely on the displayed listing. SFTP
+        // has no CAS against external changes between this check and the rename.
+        try control.beginCommit {
+            let output = try run(listing, control)
+            var found = false
+            for line in output.components(separatedBy: .newlines) {
+                if line.isEmpty || line == "sftp> " + listing { continue }
+                guard let row = parseListingLine(line, directory: path, stripLinkTarget: false) else {
+                    let tokens = listingTokens(in: line)
+                    guard let first = tokens.first, isPermissionToken(first.value),
+                          let last = tokens.last, isCurrentOrParentDirectory(last.value) else {
+                        throw renameConflict
+                    }
+                    continue
+                }
+                guard !row.name.contains("/") else { throw renameConflict }
+                // OpenSSH can print " -> " as part of a literal link name.
+                // Reject ambiguous prefixes as well as exact name collisions.
+                if row.isSymbolicLink {
+                    for candidate in [entry.name, name] where row.name.range(
+                        of: candidate + " -> ", options: [.anchored, .caseInsensitive]
+                    ) != nil { throw renameConflict }
+                }
+                guard row.name.caseInsensitiveCompare(name) != .orderedSame else {
+                    throw SFTPLocalFileError.targetExists(name)
+                }
+                if row.name == entry.name {
+                    // Folder sizes can be enriched after the directory was listed.
+                    guard !found, row.name.utf8.elementsEqual(entry.name.utf8),
+                          row.permissions == entry.permissions, row.owner == entry.owner,
+                          row.group == entry.group, row.modifiedText == entry.modifiedText,
+                          row.isDirectory == entry.isDirectory, row.isDirectory || row.size == entry.size
+                    else { throw renameConflict }
+                    found = true
+                }
+            }
+            guard found else { throw renameConflict }
+        }
+        _ = try run(command, nil)
     }
 
     static func remove(
@@ -613,27 +599,55 @@ enum SFTPService {
         items: [(path: String, isDirectory: Bool)]
     ) throws {
         guard !items.isEmpty else { return }
-        for item in items { try validateRemovalTarget(item.path) }
-
-        // Standard SSH servers can remove a whole tree in one remote process.
-        // This is dramatically faster than starting an SFTP batch for every
-        // child (thousands of round trips for a directory with many files).
-        // If the account is restricted to internal-sftp, fall back to the
-        // portable recursive SFTP implementation below.
-        do {
-            let args = try items.map { try shellQuoted($0.path) }.joined(separator: " ")
-            try runRemoteShellCommand(settings: settings, command: "rm -rf -- \(args)")
-            return
-        } catch {
-            for item in items {
-                if item.isDirectory {
-                    try removeDirectoryRecursively(settings: settings, remotePath: item.path)
+        try masterManager.owner.withSession(for: settings) {
+            try removeMany(items: items, shell: { command in
+                try runRemoteShellCommand(settings: settings, command: command)
+            }, sftp: { path, isDirectory in
+                if isDirectory {
+                    try removeDirectoryRecursively(settings: settings, remotePath: path)
                 } else {
                     _ = try runBatch(
                         settings: settings,
-                        commands: [try removeCommand(remotePath: item.path, isDirectory: false)]
+                        commands: [try removeCommand(remotePath: path, isDirectory: false)]
                     )
                 }
+            })
+        }
+    }
+
+    static func removeMany(
+        items: [(path: String, isDirectory: Bool)],
+        shell: (String) throws -> String,
+        sftp: (String, Bool) throws -> Void
+    ) throws {
+        guard !items.isEmpty else { return }
+        var files: [String] = []
+        var directories: [String] = []
+        for item in items {
+            try validateRemovalTarget(item.path)
+            let path = try shellQuoted(item.path)
+            if item.isDirectory { directories.append(path) } else { files.append(path) }
+        }
+
+        // Choose the transport before deleting anything. An error after rm may
+        // mean the server deleted all or part of the selection and lost the reply.
+        let supportsRemove: Bool
+        do {
+            supportsRemove = try shell("command -v rm >/dev/null && printf '%s' sr-rm-ready") == "sr-rm-ready"
+        } catch SFTPServiceError.commandFailed {
+            supportsRemove = false // internal-sftp can refuse remote commands
+        }
+        try Task.checkCancellation()
+        if supportsRemove {
+            // If the selected file has since become a directory, refuse to
+            // descend into the replacement. Only explicit folders recurse.
+            if !files.isEmpty { _ = try shell("rm -f -- \(files.joined(separator: " "))") }
+            try Task.checkCancellation()
+            if !directories.isEmpty { _ = try shell("rm -rf -- \(directories.joined(separator: " "))") }
+        } else {
+            for item in items {
+                try Task.checkCancellation()
+                try sftp(item.path, item.isDirectory)
             }
         }
     }
@@ -648,6 +662,7 @@ enum SFTPService {
     ) throws {
         let children = try list(settings: settings, directory: remotePath)
         for child in children {
+            try Task.checkCancellation()
             guard child.name != ".", child.name != ".." else { continue }
             let childPath = joinedRemotePath(remotePath, child.name)
             if child.isDirectory {
@@ -683,20 +698,25 @@ enum SFTPService {
     @discardableResult
     private static func runRemoteShellCommand(
         settings: SSHConnectionSettings,
-        command: String
+        command: String,
+        directorySizeTimeout: Duration? = nil
     ) throws -> String {
         guard FileManager.default.isExecutableFile(atPath: sshExecutable) else {
             throw SFTPServiceError.executableUnavailable
         }
-        try masterManager.ensureMaster(settings: settings, executable: sshExecutable)
+        let session = try masterManager.ensureMaster(settings: settings, executable: sshExecutable)
         let process = Process()
         let output = Pipe()
         process.executableURL = URL(fileURLWithPath: sshExecutable)
         var arguments = SSHService.workspaceOpenSSHArguments() + [
             "-p", String(settings.port),
             "-o", "BatchMode=yes",
-            "-o", "ControlPath=\(SSHService.controlPath(settings: settings))",
-            "-o", "ControlMaster=no"
+            "-o", "ControlPath=\(session.controlPath)",
+            "-o", "ClearAllForwardings=yes",
+            "-o", "ControlMaster=no",
+            "-o", "ControlPersist=no",
+            "-o", "ForkAfterAuthentication=no",
+            "-o", "ProxyCommand=/usr/bin/false"
         ]
         if !settings.username.isEmpty { arguments += ["-o", "User=\(settings.username)"] }
         arguments += [settings.host, command]
@@ -705,9 +725,18 @@ enum SFTPService {
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = output
         process.standardError = output
-        try process.run()
-        let data = output.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
+        try masterManager.owner.launch(process, for: session)
+        return try shellResult(process, output: output, directorySizeTimeout: directorySizeTimeout)
+    }
+
+    static func shellResult(_ process: Process, output: Pipe, directorySizeTimeout: Duration?) throws -> String {
+        let data: Data
+        if let timeout = directorySizeTimeout {
+            data = try readDirectoryProbe(process, output: output, timeout: timeout)
+        } else {
+            data = output.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+        }
         let text = String(data: data, encoding: .utf8) ?? ""
         guard process.terminationStatus == 0 else {
             throw SFTPServiceError.commandFailed(
@@ -717,6 +746,48 @@ enum SFTPService {
             )
         }
         return text
+    }
+
+    /// A listing hint must not occupy a worker indefinitely. Wait for both EOF
+    /// and exit: an SSH mux peer can retain a pipe even after the client exits.
+    private static func readDirectoryProbe(_ process: Process, output: Pipe, timeout: Duration) throws -> Data {
+        let deadline = ContinuousClock.now + timeout
+        let reader = output.fileHandleForReading
+        let fd = reader.fileDescriptor
+        defer {
+            if process.isRunning { process.terminate() }
+            try? reader.close()
+        }
+        let flags = fcntl(fd, F_GETFL)
+        guard flags >= 0, fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        var bytes = Data()
+        var chunk = [UInt8](repeating: 0, count: 8192)
+        var truncated = false
+        while ContinuousClock.now < deadline {
+            try Task.checkCancellation()
+            let count = Darwin.read(fd, &chunk, chunk.count)
+            if count > 0 {
+                bytes.append(chunk, count: count)
+                if bytes.count > 65_536 {
+                    // Retain the diagnostic tail, never parse a shifted list of sizes.
+                    bytes.removeFirst(bytes.count - 65_536)
+                    truncated = true
+                }
+                continue
+            }
+            if count == 0, !process.isRunning {
+                if truncated && process.terminationStatus == 0 { throw POSIXError(.EOVERFLOW) }
+                return bytes
+            }
+            if count < 0 && errno != EAGAIN && errno != EINTR {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
+            Thread.sleep(forTimeInterval: 0.01)
+        }
+        if !process.isRunning && process.terminationStatus != 0 { return bytes }
+        throw POSIXError(.ETIMEDOUT)
     }
 
     /// Returns the current byte size of a remote file. Prefer one lightweight
@@ -738,6 +809,8 @@ enum SFTPService {
         return try? remoteSize(settings: settings, remotePath: remotePath)
     }
 
+    typealias DirectorySizeProbe = (SSHConnectionSettings, String, Duration?) throws -> String
+
     /// Returns the current transferred byte count for either a file or a
     /// directory. Directory progress uses one lightweight `du` over the
     /// existing SSH master connection; restricted SFTP-only accounts simply
@@ -745,20 +818,16 @@ enum SFTPService {
     static func transferItemSize(
         settings: SSHConnectionSettings,
         remotePath: String,
-        isDirectory: Bool
+        isDirectory: Bool,
+        directoryProbe: DirectorySizeProbe = runRemoteShellCommand
     ) -> Int64? {
         guard isDirectory else {
             return transferFileSize(settings: settings, remotePath: remotePath)
         }
-        guard let expression = try? shellPathExpression(remotePath),
-              let output = try? runRemoteShellCommand(
-                  settings: settings,
-                  command: "du -sk -- \(expression) 2>/dev/null | awk 'NR==1 {print $1}'"
-              ),
-              let first = output.split(whereSeparator: { $0.isWhitespace }).first,
-              let kib = Int64(first)
-        else { return nil }
-        return kib * 1024
+        // "." preserves the complete, unmodified path, including "~/" and absolute paths.
+        return directorySizes(
+            settings: settings, directory: ".", names: [remotePath], directoryProbe: directoryProbe
+        )[remotePath]
     }
 
     /// Calculates recursive sizes of the listed child directories in one SSH
@@ -767,7 +836,8 @@ enum SFTPService {
     static func directorySizes(
         settings: SSHConnectionSettings,
         directory: String,
-        names: [String]
+        names: [String],
+        directoryProbe: DirectorySizeProbe = runRemoteShellCommand
     ) -> [String: Int64] {
         let safeNames = names.filter { !$0.contains("\0") && !$0.contains(where: \.isNewline) }
         guard !safeNames.isEmpty else { return [:] }
@@ -780,16 +850,15 @@ enum SFTPService {
         guard expressions.count == safeNames.count else { return [:] }
         let joined = expressions.joined(separator: " ")
         let command = "for p in \(joined); do "
-            + "s=$(du -sk -- \"$p\" 2>/dev/null | awk 'NR==1 {print $1}'); "
-            + "printf '%s\\n' \"${s:-}\"; done"
-        guard let output = try? runRemoteShellCommand(settings: settings, command: command) else {
-            return [:]
-        }
+            + "s=$(du -sk -- \"$p\" 2>/dev/null) || s=''; "
+            + "printf '%s\\n' \"$s\" | awk 'NR==1 {print $1}'; done"
+        guard let output = try? directoryProbe(settings, command, .seconds(2)) else { return [:] }
         let lines = output.split(separator: "\n", omittingEmptySubsequences: false)
         var result: [String: Int64] = [:]
-        for (index, name) in safeNames.enumerated() where index < lines.count {
+        guard lines.count == safeNames.count + 1, lines.last == "" else { return [:] }
+        for (index, name) in safeNames.enumerated() {
             let value = lines[index].trimmingCharacters(in: .whitespacesAndNewlines)
-            if let kib = Int64(value) { result[name] = kib * 1024 }
+            if let kib = Int64(value), kib >= 0, kib <= Int64.max / 1024 { result[name] = kib * 1024 }
         }
         return result
     }
@@ -842,7 +911,8 @@ enum SFTPService {
     /// stable fields around the date instead of requiring one rigid regex.
     private static func parseListingLine(
         _ rawLine: String,
-        directory: String?
+        directory: String?,
+        stripLinkTarget: Bool = true
     ) -> SFTPRemoteEntry? {
         let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
         let tokens = listingTokens(in: line)
@@ -886,7 +956,7 @@ enum SFTPService {
         let nameIndex = dateMatch.start + dateMatch.length
         let nameStart = tokens[nameIndex].range.lowerBound
         var name = String(line[nameStart...])
-        if permissions.hasPrefix("l"),
+        if stripLinkTarget, permissions.hasPrefix("l"),
            let arrow = name.range(of: " -> ") {
             name = String(name[..<arrow.lowerBound])
         }
@@ -1160,7 +1230,7 @@ enum SFTPService {
         return crumbs
     }
 
-    static func connectionArguments(settings: SSHConnectionSettings) -> [String] {
+    static func connectionArguments(settings: SSHConnectionSettings, controlPath: String) -> [String] {
         // Every file operation is a non-interactive slave of the persistent
         // master created before the first operation. If that master disappears,
         // the child fails instead of asking for the password again.
@@ -1168,42 +1238,34 @@ enum SFTPService {
             "-P", String(settings.port),
             "-o", "BatchMode=yes",
             "-o", "StrictHostKeyChecking=\(settings.hostKeyPolicy.openSSHValue)",
-            "-o", "ControlPath=\(SSHService.controlPath(settings: settings))",
-            "-o", "ControlMaster=no"
+            "-o", "ControlPath=\(controlPath)",
+            "-o", "ControlMaster=no",
+            "-o", "ControlPersist=no",
+            "-o", "ForkAfterAuthentication=no",
+            "-o", "ProxyCommand=/usr/bin/false"
         ]
         if !settings.username.isEmpty {
             arguments += ["-o", "User=\(settings.username)"]
         }
-        arguments += SSHService.authenticationArguments(settings: settings)
-        arguments += SSHService.proxyArguments(settings: settings)
-        if let identity = settings.identity, settings.authenticationMode != .password, settings.authenticationMode != .agent {
-            arguments += ["-i", identity.privateKeyPath]
-            if settings.authenticationMode == .automatic {
-                arguments += ["-o", "IdentitiesOnly=yes"]
-            }
-        }
-        if settings.compression {
-            arguments.append("-C")
-        }
-        if settings.keepAliveSeconds > 0 {
-            arguments += [
-                "-o", "ServerAliveInterval=\(settings.keepAliveSeconds)",
-                "-o", "ServerAliveCountMax=3"
-            ]
-        }
-        arguments.append(settings.host)
+        // Authentication, routing and compression belong to the master. The
+        // child must fail closed if multiplexing fails during a disconnect.
+        // SSH BatchMode only suppresses prompts. SFTP needs its own batch mode
+        // to fail the process when a command read from stdin fails.
+        arguments += ["-b", "-", settings.host]
         return arguments
     }
 
-    static func persistentMasterArguments(settings: SSHConnectionSettings) -> [String] {
+    static func persistentMasterArguments(settings: SSHConnectionSettings, controlPath: String) -> [String] {
         var arguments = SSHService.workspaceOpenSSHArguments() + [
             "-p", String(settings.port),
             "-o", "BatchMode=no",
             "-o", "NumberOfPasswordPrompts=1",
             "-o", "StrictHostKeyChecking=\(settings.hostKeyPolicy.openSSHValue)",
-            "-o", "ControlPath=\(SSHService.controlPath(settings: settings))",
+            "-o", "ControlPath=\(controlPath)",
             "-o", "ControlMaster=yes",
-            "-o", "ControlPersist=600",
+            "-o", "ClearAllForwardings=yes",
+            "-o", "ControlPersist=no",
+            "-o", "ForkAfterAuthentication=no",
             "-o", "ConnectTimeout=15"
         ]
         if !settings.username.isEmpty {
@@ -1233,23 +1295,19 @@ enum SFTPService {
     static func downloadCommand(
         remotePath: String,
         localURL: URL,
-        isDirectory: Bool,
-        resume: Bool = false
+        isDirectory: Bool
     ) throws -> String {
         let flags = isDirectory ? "-pR" : "-p"
-        let verb = resume && !isDirectory ? "reget" : "get"
-        return "\(verb) \(flags) \(try quotedPath(remotePath)) \(try quotedPath(localURL.path))"
+        return "get \(flags) \(try quotedPath(remotePath)) \(try quotedPath(localURL.path))"
     }
 
     static func uploadCommand(
         localURL: URL,
         remotePath: String,
-        isDirectory: Bool,
-        resume: Bool = false
+        isDirectory: Bool
     ) throws -> String {
         let flags = isDirectory ? "-pR" : "-p"
-        let verb = resume && !isDirectory ? "reput" : "put"
-        return "\(verb) \(flags) \(try quotedPath(localURL.path)) \(try quotedPath(remotePath))"
+        return "put \(flags) \(try quotedPath(localURL.path)) \(try quotedPath(remotePath))"
     }
 
     static func uploadFileContentsCommand(
@@ -1308,13 +1366,14 @@ enum SFTPService {
         commands: [String],
         control: SFTPProcessControl? = nil
     ) throws -> String {
+        try control?.checkCancellation()
         guard FileManager.default.isExecutableFile(atPath: executable),
               FileManager.default.isExecutableFile(atPath: sshExecutable)
         else {
             throw SFTPServiceError.executableUnavailable
         }
 
-        try masterManager.ensureMaster(
+        let session = try masterManager.ensureMaster(
             settings: settings,
             executable: sshExecutable
         )
@@ -1323,7 +1382,7 @@ enum SFTPService {
         let input = Pipe()
         let output = Pipe()
         process.executableURL = URL(fileURLWithPath: executable)
-        process.arguments = connectionArguments(settings: settings)
+        process.arguments = connectionArguments(settings: settings, controlPath: session.controlPath)
         // The persistent master has already authenticated above. Do not unlock
         // Keychain again for every short SFTP batch; the control socket carries
         // the authenticated SSH session.
@@ -1332,8 +1391,9 @@ enum SFTPService {
         process.standardOutput = output
         process.standardError = output
 
+        try control?.checkCancellation()
         do {
-            try process.run()
+            try masterManager.owner.launch(process, for: session)
             control?.attach(process)
             try input.fileHandleForWriting.write(
                 contentsOf: Data((commands.joined(separator: "\n") + "\n").utf8)
@@ -1341,6 +1401,10 @@ enum SFTPService {
             try input.fileHandleForWriting.close()
         } catch {
             try? input.fileHandleForWriting.close()
+            if process.isRunning { process.terminate() }
+            control?.detach(process)
+            try control?.checkCancellation()
+            if error is CancellationError { throw error }
             throw SSHServiceError.launchFailed(error.localizedDescription)
         }
 
@@ -1349,19 +1413,13 @@ enum SFTPService {
         control?.detach(process)
         let text = String(data: data, encoding: .utf8) ?? ""
         guard process.terminationStatus == 0 else {
-            let message = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            if message.localizedCaseInsensitiveContains("Permission denied") {
-                throw SFTPServiceError.authenticationRequired
-            }
-            throw SFTPServiceError.commandFailed(
-                message.isEmpty ? UpdateLocalization.text(ru: "команда завершилась с кодом \(process.terminationStatus)", en: "command exited with code \(process.terminationStatus)")
-                    : String(message.suffix(4_000))
-            )
+            try control?.checkCancellation()
+            throw SFTPServiceError.batchFailure(status: process.terminationStatus, output: text)
         }
         return text
     }
 
-    private static func quotedPath(_ path: String) throws -> String {
+    static func quotedPath(_ path: String) throws -> String {
         guard !path.contains("\0"),
               !path.contains(where: \.isNewline)
         else {

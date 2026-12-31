@@ -535,10 +535,10 @@ func auditedSecondaryEnglishResources() throws {
         #expect(english.contains("\"\(key)\" = \""))
     }
     let sftp = try repositorySource("Sources/SelectiveRemote/SFTPWorkspace.swift")
-    let forwarding = try repositorySource("Sources/SelectiveRemote/ForwardingManager.swift")
     let terminal = try repositorySource("Sources/SelectiveRemote/LocalTerminalView.swift")
     #expect(sftp.contains("en: \"Servers: "))
-    #expect(forwarding.contains("en: \"of "))
+    #expect(ForwardingManagerCopy.summaryTotal(3, english: true) == "of 3 total")
+    #expect(ForwardingManagerCopy.summaryTotal(3, english: false) == "из 3 всего")
     #expect(terminal.contains("UpdateLocalization.key(\"terminal.local.description\")"))
 }
 

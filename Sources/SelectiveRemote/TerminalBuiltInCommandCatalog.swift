@@ -6,13 +6,35 @@ struct TerminalBuiltInCommand: Identifiable, Equatable {
     let category: String
     let keywords: String
 
-    var id: String { "\(category)::\(command)" }
+    let id: String
 }
 
 enum TerminalBuiltInCommandCatalog {
-    static let entries: [TerminalBuiltInCommand] = loadEntries()
+    private static let rows = loadRows()
+    private static let russianEntries = localizedEntries(english: false)
+    private static let englishEntries = localizedEntries(english: true)
 
-    private static func loadEntries() -> [TerminalBuiltInCommand] {
+    static var entries: [TerminalBuiltInCommand] {
+        entries(english: UpdateLocalization.usesEnglish)
+    }
+
+    static func entries(english: Bool) -> [TerminalBuiltInCommand] {
+        english ? englishEntries : russianEntries
+    }
+
+    private static func localizedEntries(english: Bool) -> [TerminalBuiltInCommand] {
+        rows.map { row in
+            TerminalBuiltInCommand(
+                command: row[0],
+                description: english ? row[4] : row[1],
+                category: english ? row[5] : row[2],
+                keywords: row[3],
+                id: "\(row[2])::\(row[0])"
+            )
+        }
+    }
+
+    private static func loadRows() -> [[String]] {
         let sourceDirectory = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .appendingPathComponent("TerminalResources", isDirectory: true)
@@ -30,7 +52,7 @@ enum TerminalBuiltInCommandCatalog {
         return []
     }
 
-    private static func parse(_ source: String) -> [TerminalBuiltInCommand]? {
+    private static func parse(_ source: String) -> [[String]]? {
         guard let opening = source.range(of: "const rows = ["),
               let closing = source.range(
                 of: "\n    ];",
@@ -43,17 +65,10 @@ enum TerminalBuiltInCommandCatalog {
             .filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("//") }
             .joined(separator: "\n")
         guard let data = ("[" + rowsSource + "\n]").data(using: .utf8),
-              let rows = try? JSONSerialization.jsonObject(with: data) as? [[String]]
+              let rows = try? JSONSerialization.jsonObject(with: data) as? [[String]],
+              rows.allSatisfy({ $0.count == 6 })
         else { return nil }
 
-        return rows.compactMap { row in
-            guard row.count == 4 else { return nil }
-            return TerminalBuiltInCommand(
-                command: row[0],
-                description: row[1],
-                category: row[2],
-                keywords: row[3]
-            )
-        }
+        return rows
     }
 }

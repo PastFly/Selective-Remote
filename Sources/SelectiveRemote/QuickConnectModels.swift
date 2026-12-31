@@ -108,6 +108,41 @@ enum QuickConnectParser {
     }
 }
 
+struct QuickConnectHostSearch {
+    let profiles: [ConnectionProfile]
+    let configHosts: [SSHConfigHost]
+
+    init(query: String, profiles: [ConnectionProfile], configHosts: [SSHConfigHost]) {
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let matches = needle.isEmpty ? profiles : profiles.filter {
+            $0.friendlyName.localizedCaseInsensitiveContains(needle)
+                || $0.host.localizedCaseInsensitiveContains(needle)
+                || $0.username.localizedCaseInsensitiveContains(needle)
+                || $0.group.localizedCaseInsensitiveContains(needle)
+        }
+        let ordered = matches.sorted {
+            if $0.isFavorite != $1.isFavorite { return $0.isFavorite }
+            let left = $0.lastConnectedAt ?? .distantPast
+            let right = $1.lastConnectedAt ?? .distantPast
+            if left != right { return left > right }
+            return $0.friendlyName.localizedStandardCompare($1.friendlyName) == .orderedAscending
+        }
+        self.profiles = needle.isEmpty ? Array(ordered.prefix(12)) : ordered
+
+        guard !configHosts.isEmpty else {
+            self.configHosts = []
+            return
+        }
+        let imported = Set(profiles.lazy.filter { $0.connectionType == .ssh }.map { $0.host.lowercased() })
+        let available = configHosts.lazy.filter { !imported.contains($0.alias.lowercased()) }
+        self.configHosts = needle.isEmpty ? Array(available.prefix(8)) : available.filter {
+            $0.alias.localizedCaseInsensitiveContains(needle)
+                || $0.hostName.localizedCaseInsensitiveContains(needle)
+                || $0.user.localizedCaseInsensitiveContains(needle)
+        }
+    }
+}
+
 struct QuickConnectWorksetSearch {
     let matches: [Workset]
     let directTarget: QuickConnectTarget?

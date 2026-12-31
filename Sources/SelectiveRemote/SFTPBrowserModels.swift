@@ -14,6 +14,11 @@ struct SFTPRemoteDragPayload: Codable, Sendable {
     let remotePath: String
     let name: String
     let isDirectory: Bool
+
+    var matchesName: Bool {
+        (try? SFTPService.validatedName(name)) != nil &&
+            (remotePath as NSString).lastPathComponent == name
+    }
 }
 
 
@@ -24,8 +29,14 @@ final class SFTPMainActorValueHandler<Value: Sendable>: @unchecked Sendable {
     private let callback: @MainActor @Sendable (Value) -> Void
 
     @MainActor
-    init(_ callback: @escaping @MainActor @Sendable (Value) -> Void) {
-        self.callback = callback
+    init(session: SFTPBrowserSession? = nil, source: SFTPBrowserSession? = nil,
+         _ callback: @escaping @MainActor @Sendable (Value) -> Void) {
+        let validSession = session?.pendingDropCheck()
+        let validSource = source?.pendingDropCheck()
+        self.callback = { value in
+            guard validSession?() != false, validSource?() != false else { return }
+            callback(value)
+        }
     }
 
     @MainActor
@@ -100,9 +111,9 @@ struct SFTPLocalEntry: Identifiable, Equatable, Sendable {
     var id: String { url.path }
     var name: String { url.lastPathComponent }
 
-    var sizeText: String {
+    func sizeText(language: AppLanguage) -> String {
         guard !isDirectory, let size else { return "—" }
-        return ByteCountFormatter.string(fromByteCount: size, countStyle: .file)
+        return language.sftpByteCount(size)
     }
 
     var ownerText: String {
@@ -146,11 +157,13 @@ enum SFTPLocalFileError: LocalizedError, Sendable {
 }
 
 struct SFTPRemoteTextDocument: Identifiable, Equatable, Sendable {
+    let id = UUID()
+    let sessionID: UUID
+    let profileID: UUID
     let remotePath: String
-    let name: String
-    var text: String
-
-    var id: String { remotePath }
+    let original: SFTPRemoteEntry
+    let text: String
+    var name: String { original.name }
 }
 
 final class SFTPFileRepresentationCompletion: @unchecked Sendable {
@@ -689,6 +702,8 @@ final class SFTPBrowserModel: ObservableObject {
     private(set) var failedForHostKeyMismatch = false
     @Published var selectedEntryIDs: Set<String> = []
     @Published var editorDocument: SFTPRemoteTextDocument?
+    @Published private(set) var editorSaveID: UUID?
+    @Published private(set) var editorMessage: String?
     @Published var sortField: SFTPFileSortField = .name {
         didSet { applySort() }
     }
@@ -708,6 +723,7 @@ final class SFTPBrowserModel: ObservableObject {
 
     private var rawEntries: [SFTPRemoteEntry] = []
     private var operationID = UUID()
+    private var failedTransferID: UUID?
     private var backStack: [String] = []
     private var forwardStack: [String] = []
     private var isSilentRefreshRunning = false
@@ -754,6 +770,8 @@ final class SFTPBrowserModel: ObservableObject {
         failedForHostKeyMismatch = false
         selectedEntryIDs.removeAll()
         editorDocument = nil
+        editorSaveID = nil
+        editorMessage = nil
         filterText = ""
         backStack = []
         forwardStack = []
@@ -884,6 +902,19 @@ final class SFTPBrowserModel: ObservableObject {
         }
     }
 
+    // A background list does not resolve a failed user action. The next explicit
+    // operation gets a new token and clears its own error as usual.
+    func clearRecoveredListingError() {
+        if failedTransferID != operationID { errorMessage = nil }
+    }
+
+    func refreshAfterWrite(_ reload: () -> Void) {
+        // A completion must not replace a pending action's token or dismiss its error.
+        // The periodic silent listing will pick up the new item in that case.
+        guard !isBusy, failedTransferID != operationID else { return }
+        reload()
+    }
+
     func refreshSilently(settings: SSHConnectionSettings) {
         guard !isBusy, !isSilentRefreshRunning else { return }
         let directory = currentPath
@@ -924,7 +955,7 @@ final class SFTPBrowserModel: ObservableObject {
                 applySort()
                 selectedEntryIDs.formIntersection(Set(entries.map(\.id)))
                 statusMessage = UpdateLocalization.text(ru: "Объектов: \(values.count)", en: "Items: \(values.count)")
-                errorMessage = nil
+                clearRecoveredListingError()
             case .failure:
                 // Background refresh must never turn a healthy visible panel
                 // into an error state because of one transient probe failure.
@@ -1005,7 +1036,7 @@ final class SFTPBrowserModel: ObservableObject {
         to localDirectory: URL,
         settings: SSHConnectionSettings
     ) {
-        guard payload.profileID == settings.profileID else {
+        guard payload.matchesName, payload.profileID == settings.profileID else {
             errorMessage = UpdateLocalization.text(ru: "Этот удалённый объект относится к другому SSH-профилю", en: "This remote item belongs to another SSH profile")
             return
         }
@@ -1035,6 +1066,22 @@ final class SFTPBrowserModel: ObservableObject {
         return names
     }
 
+    private func replacementCheck(
+        _ name: String, in directory: String, settings: SSHConnectionSettings
+    ) -> (@Sendable (SFTPProcessControl) throws -> Bool)? {
+        guard transfers.conflictPolicy == .replace,
+              SFTPService.remoteDirectoryKey(directory) == SFTPService.remoteDirectoryKey(currentPath),
+              !unlistedNames(for: settings.profileID, in: directory).values.contains(name),
+              let listed = rawEntries.first(where: { $0.name == name }),
+              listed.permissions.hasPrefix("-"), !listed.isDirectory, !listed.isSymbolicLink
+        else { return nil }
+        // Recheck observable metadata before publishing. SFTP does not offer compare-and-swap.
+        return { control in
+            try SFTPService.list(settings: settings, directory: directory, control: control)
+                .first { $0.name == name } == listed
+        }
+    }
+
     func upload(
         localURLs: [URL],
         to remoteDirectory: String? = nil,
@@ -1061,6 +1108,10 @@ final class SFTPBrowserModel: ObservableObject {
         for request in requests {
             let id = UUID()
             let accessedForSize = request.localURL.startAccessingSecurityScopedResource()
+            let target = SFTPUploadDestination(
+                path: request.remotePath, isDirectory: request.isDirectory, localSource: request.localURL,
+                canReplace: replacementCheck(request.remoteName, in: targetDirectory, settings: settings)
+            )
             let totalBytes = sizeHints[request.localURL.path] ?? Self.localItemSize(request.localURL)
             if accessedForSize { request.localURL.stopAccessingSecurityScopedResource() }
             let item = SFTPTransferItem(
@@ -1074,12 +1125,13 @@ final class SFTPBrowserModel: ObservableObject {
                 phase: .queued,
                 transferredBytes: 0,
                 bytesPerSecond: 0,
-                errorMessage: nil
+                errorMessage: nil,
+                isFolderUpload: request.isDirectory
             )
             transfers.enqueue(SFTPTransferRequest(
                 item: item,
                 remoteTarget: (settings.profileID, targetDirectory, request.remoteName),
-                operation: { resume, control in
+                operation: { retry, control in
                 let accessed = request.localURL.startAccessingSecurityScopedResource()
                 defer {
                     if accessed {
@@ -1089,16 +1141,16 @@ final class SFTPBrowserModel: ObservableObject {
                 try SFTPService.upload(
                     settings: settings,
                     localURL: request.localURL,
-                    remotePath: request.remotePath,
-                    isDirectory: request.isDirectory,
-                    resume: resume,
+                    destination: target,
+                    retry: retry,
                     control: control
                 )
                 },
                 progressProbe: {
-                    SFTPService.transferItemSize(
+                    guard let staging = target.progressPath else { return nil }
+                    return SFTPService.transferItemSize(
                         settings: settings,
-                        remotePath: request.remotePath,
+                        remotePath: staging,
                         isDirectory: request.isDirectory
                     )
                 },
@@ -1106,7 +1158,9 @@ final class SFTPBrowserModel: ObservableObject {
                     guard let self else { return }
                     self.statusMessage = UpdateLocalization.text(ru: "\(request.localURL.lastPathComponent) загружен", en: "\(request.localURL.lastPathComponent) uploaded")
                     if targetDirectory == self.currentPath {
-                        self.load(settings: settings, directory: self.currentPath, recordHistory: false)
+                        self.refreshAfterWrite {
+                            self.load(settings: settings, directory: self.currentPath, recordHistory: false)
+                        }
                     }
                 }
             ))
@@ -1119,6 +1173,7 @@ final class SFTPBrowserModel: ObservableObject {
         from sourceDirectory: String,
         sourceSettings: SSHConnectionSettings,
         destinationSettings: SSHConnectionSettings,
+        sourceSessionID: UUID? = nil,
         to destinationDirectory: String? = nil
     ) {
         guard !sourceEntries.isEmpty else { return }
@@ -1138,7 +1193,8 @@ final class SFTPBrowserModel: ObservableObject {
                 sourceTotalBytes: entry.size,
                 targetDirectory: targetDirectory,
                 sourceSettings: sourceSettings,
-                destinationSettings: destinationSettings
+                destinationSettings: destinationSettings,
+                sourceSessionID: sourceSessionID
             )
             added += 1
         }
@@ -1156,7 +1212,7 @@ final class SFTPBrowserModel: ObservableObject {
         destinationSettings: SSHConnectionSettings,
         to destinationDirectory: String? = nil
     ) {
-        guard payload.profileID == sourceSettings.profileID else {
+        guard payload.matchesName, payload.profileID == sourceSettings.profileID else {
             errorMessage = UpdateLocalization.text(ru: "Перетаскиваемый объект относится к другой SSH-сессии", en: "The dragged item belongs to another SSH session")
             return
         }
@@ -1190,7 +1246,8 @@ final class SFTPBrowserModel: ObservableObject {
         sourceTotalBytes: Int64?,
         targetDirectory: String,
         sourceSettings: SSHConnectionSettings,
-        destinationSettings: SSHConnectionSettings
+        destinationSettings: SSHConnectionSettings,
+        sourceSessionID: UUID? = nil
     ) {
         let destinationPath = SFTPService.joinedRemotePath(
             targetDirectory,
@@ -1202,11 +1259,12 @@ final class SFTPBrowserModel: ObservableObject {
                 "SelectiveRemote-SFTP-Bridge-\(transferID.uuidString)",
                 isDirectory: true
             )
-        let staged = stagingDirectory.appendingPathComponent(
-            name,
-            isDirectory: isDirectory
-        )
+        let staged = stagingDirectory.appendingPathComponent("payload", isDirectory: isDirectory)
         let bridgeProgress = SFTPServerBridgeProgressState()
+        let target = SFTPUploadDestination(
+            path: destinationPath, isDirectory: isDirectory,
+            canReplace: replacementCheck(destinationName, in: targetDirectory, settings: destinationSettings)
+        )
         let combinedTotal = sourceTotalBytes.flatMap { size -> Int64? in
             guard size > 0, size <= Int64.max / 2 else { return nil }
             return size * 2
@@ -1222,31 +1280,30 @@ final class SFTPBrowserModel: ObservableObject {
             phase: .queued,
             transferredBytes: 0,
             bytesPerSecond: 0,
-            errorMessage: nil
+            errorMessage: nil,
+            isFolderUpload: isDirectory
         )
 
         transfers.enqueue(
             SFTPTransferRequest(
                 item: item,
                 remoteTarget: (destinationSettings.profileID, targetDirectory, destinationName),
-                operation: { _, control in
-                    defer {
-                        try? FileManager.default.removeItem(at: stagingDirectory)
-                    }
-
+                sourceSessionID: sourceSessionID,
+                operation: { retry, control in
                     try FileManager.default.createDirectory(
                         at: stagingDirectory,
                         withIntermediateDirectories: false,
                         attributes: [.posixPermissions: 0o700]
                     )
+                    defer { try? FileManager.default.removeItem(at: stagingDirectory) }
                     try SFTPService.download(
                         settings: sourceSettings,
                         remotePath: sourcePath,
                         localURL: staged,
                         isDirectory: isDirectory,
-                        resume: false,
                         control: control
                     )
+                    try control.checkCancellation()
                     bridgeProgress.beginUpload(
                         downloadedBytes: Self.localItemSize(staged)
                             ?? sourceTotalBytes
@@ -1255,9 +1312,8 @@ final class SFTPBrowserModel: ObservableObject {
                     try SFTPService.upload(
                         settings: destinationSettings,
                         localURL: staged,
-                        remotePath: destinationPath,
-                        isDirectory: isDirectory,
-                        resume: false,
+                        destination: target,
+                        retry: retry,
                         control: control
                     )
                 },
@@ -1267,23 +1323,22 @@ final class SFTPBrowserModel: ObservableObject {
                     case .download:
                         return Self.localItemSize(staged)
                     case .upload:
+                        guard let staging = target.progressPath else { return snapshot.downloadedBytes }
                         let uploaded = SFTPService.transferItemSize(
                             settings: destinationSettings,
-                            remotePath: destinationPath,
+                            remotePath: staging,
                             isDirectory: isDirectory
                         ) ?? 0
-                        return snapshot.downloadedBytes + uploaded
+                        return SFTPTransferItem.combinedBytes(snapshot.downloadedBytes, uploaded)
                     }
                 },
                 completion: { [weak self] in
                     guard let self else { return }
                     self.statusMessage = UpdateLocalization.text(ru: "«\(name)» скопирован между серверами", en: "“\(name)” copied between servers")
                     if self.currentPath == targetDirectory {
-                        self.load(
-                            settings: destinationSettings,
-                            directory: self.currentPath,
-                            recordHistory: false
-                        )
+                        self.refreshAfterWrite {
+                            self.load(settings: destinationSettings, directory: self.currentPath, recordHistory: false)
+                        }
                     }
                 }
             )
@@ -1292,16 +1347,18 @@ final class SFTPBrowserModel: ObservableObject {
 
     func createDirectory(
         named name: String,
-        settings: SSHConnectionSettings
+        settings: SSHConnectionSettings,
+        create: @escaping @Sendable (SSHConnectionSettings, String) throws -> Void = SFTPService.createDirectory
     ) {
         do {
             let validated = try SFTPService.validatedName(name)
             let remotePath = SFTPService.joinedRemotePath(currentPath, validated)
             runTransfer(status: UpdateLocalization.text(ru: "Создаём \(validated)…", en: "Creating \(validated)…")) {
-                try SFTPService.createDirectory(
-                    settings: settings,
-                    remotePath: remotePath
-                )
+                do {
+                    try create(settings, remotePath)
+                } catch SFTPServiceError.commandFailed(let detail) {
+                    throw SFTPFolderFailure.creation(detail)
+                }
             } completion: {
                 self.statusMessage = UpdateLocalization.text(ru: "Папка \(validated) создана", en: "Folder \(validated) created")
                 self.load(
@@ -1311,6 +1368,7 @@ final class SFTPBrowserModel: ObservableObject {
                 )
             }
         } catch {
+            failedTransferID = operationID
             errorMessage = error.localizedDescription
         }
     }
@@ -1338,10 +1396,12 @@ final class SFTPBrowserModel: ObservableObject {
                     withIntermediateDirectories: false
                 )
                 try Data().write(to: source, options: .atomic)
-                try SFTPService.uploadFileContents(
+                try SFTPService.upload(
                     settings: settings,
                     localURL: source,
-                    remotePath: remotePath
+                    destination: SFTPUploadDestination(path: remotePath, isDirectory: false),
+                    retry: false,
+                    control: SFTPProcessControl()
                 )
             } completion: {
                 self.statusMessage = UpdateLocalization.text(ru: "Файл \(validated) создан", en: "File \(validated) created")
@@ -1366,15 +1426,19 @@ final class SFTPBrowserModel: ObservableObject {
             guard !rawEntries.contains(where: { $0.name == validated }) else {
                 throw SFTPLocalFileError.targetExists(validated)
             }
-            let source = SFTPService.joinedRemotePath(currentPath, entry.name)
-            let destination = SFTPService.joinedRemotePath(currentPath, validated)
-            runTransfer(status: UpdateLocalization.text(ru: "Переименовываем «\(entry.name)»…", en: "Renaming “\(entry.name)”…")) {
-                try SFTPService.rename(
-                    settings: settings,
-                    from: source,
-                    to: destination
-                )
+            let directory = currentPath
+            let session = transfers.sessionID
+            let writes = unlistedNames(for: settings.profileID, in: directory).values
+            guard rawEntries.contains(entry), !writes.contains(entry.name), !writes.contains(validated),
+                  let control = transfers.reserveRename(for: settings.profileID, in: directory, from: entry.name, to: validated)
+            else { throw SFTPService.renameConflict }
+            runTransfer(
+                status: UpdateLocalization.text(ru: "Переименовываем «\(entry.name)»…", en: "Renaming “\(entry.name)”…"),
+                rename: control
+            ) {
+                try SFTPService.rename(settings: settings, entry: entry, in: directory, to: validated, control: control)
             } completion: {
+                guard self.transfers.sessionID == session, self.currentPath == directory else { return }
                 self.statusMessage = UpdateLocalization.text(ru: "«\(entry.name)» переименован", en: "“\(entry.name)” renamed")
                 self.load(
                     settings: settings,
@@ -1465,7 +1529,8 @@ final class SFTPBrowserModel: ObservableObject {
         _ entry: SFTPRemoteEntry,
         settings: SSHConnectionSettings
     ) {
-        guard !entry.isDirectory else { return }
+        guard editorSaveID == nil, !entry.isDirectory,
+              (try? SFTPService.validatedName(entry.name)) == entry.name else { return }
         if let size = entry.size, size > 5 * 1_024 * 1_024 {
             errorMessage = SFTPLocalFileError.textFileTooLarge.localizedDescription
             return
@@ -1477,6 +1542,7 @@ final class SFTPBrowserModel: ObservableObject {
         errorMessage = nil
         statusMessage = UpdateLocalization.text(ru: "Открываем «\(entry.name)»…", en: "Opening “\(entry.name)”…")
 
+        let sessionID = transfers.sessionID
         Task {
             do {
                 let document = try await Task.detached(priority: .userInitiated) {
@@ -1485,12 +1551,13 @@ final class SFTPBrowserModel: ObservableObject {
                             "SelectiveRemote-SFTP-Edit-\(UUID().uuidString)",
                             isDirectory: true
                         )
-                    let destination = directory.appendingPathComponent(entry.name)
-                    defer { try? FileManager.default.removeItem(at: directory) }
+                    let destination = directory.appendingPathComponent("original")
                     try FileManager.default.createDirectory(
                         at: directory,
-                        withIntermediateDirectories: false
+                        withIntermediateDirectories: false,
+                        attributes: [.posixPermissions: 0o700]
                     )
+                    defer { try? FileManager.default.removeItem(at: directory) }
                     try SFTPService.download(
                         settings: settings,
                         remotePath: remotePath,
@@ -1506,14 +1573,17 @@ final class SFTPBrowserModel: ObservableObject {
                         throw SFTPLocalFileError.unsupportedTextEncoding
                     }
                     return SFTPRemoteTextDocument(
+                        sessionID: sessionID,
+                        profileID: settings.profileID,
                         remotePath: remotePath,
-                        name: entry.name,
+                        original: entry,
                         text: text
                     )
                 }.value
-                guard operationID == token else { return }
+                guard operationID == token, sessionID == transfers.sessionID else { return }
                 isBusy = false
                 statusMessage = UpdateLocalization.text(ru: "«\(entry.name)» открыт в редакторе", en: "“\(entry.name)” opened in editor")
+                editorMessage = nil
                 editorDocument = document
             } catch {
                 guard operationID == token else { return }
@@ -1527,37 +1597,62 @@ final class SFTPBrowserModel: ObservableObject {
     func save(
         _ document: SFTPRemoteTextDocument,
         text: String,
-        settings: SSHConnectionSettings
+        settings: SSHConnectionSettings,
+        write: @escaping @Sendable (SSHConnectionSettings, SFTPRemoteTextDocument, String, SFTPProcessControl) throws -> Void
+            = SFTPService.uploadFileContents
     ) {
-        runTransfer(status: UpdateLocalization.text(ru: "Сохраняем «\(document.name)»…", en: "Saving “\(document.name)”…")) {
-            let directory = FileManager.default.temporaryDirectory
-                .appendingPathComponent(
-                    "SelectiveRemote-SFTP-Save-\(UUID().uuidString)",
-                    isDirectory: true
-                )
-            let source = directory.appendingPathComponent(document.name)
-            defer { try? FileManager.default.removeItem(at: directory) }
-            try FileManager.default.createDirectory(
-                at: directory,
-                withIntermediateDirectories: false
+        guard editorSaveID == nil, editorDocument?.id == document.id else { return }
+        guard transfers.sessionID == document.sessionID, settings.profileID == document.profileID,
+              transfers.remoteProfileID == document.profileID else {
+            editorMessage = UpdateLocalization.text(
+                ru: "Подключение изменилось. Скопируйте черновик и откройте файл заново.",
+                en: "The connection changed. Copy your draft and reopen the file."
             )
-            try Data(text.utf8).write(to: source, options: .atomic)
-            // Do not use `put -p` here: preserving the temporary local file's
-            // attributes would silently replace the remote POSIX mode.
-            try SFTPService.uploadFileContents(
-                settings: settings,
-                localURL: source,
-                remotePath: document.remotePath
-            )
-        } completion: {
-            self.editorDocument = nil
-            self.statusMessage = UpdateLocalization.text(ru: "«\(document.name)» сохранён", en: "“\(document.name)” saved")
-            self.load(
-                settings: settings,
-                directory: self.currentPath,
-                recordHistory: false
-            )
+            return
         }
+        let id = UUID()
+        let directory = SFTPService.parentRemotePath(document.remotePath)
+        let item = SFTPTransferItem(
+            id: id, direction: .upload, name: document.name,
+            source: UpdateLocalization.text(ru: "Редактор", en: "Editor"), destination: document.remotePath,
+            totalBytes: Int64(text.utf8.count), createdAt: Date(), phase: .queued,
+            transferredBytes: 0, bytesPerSecond: 0, isEditorSave: true
+        )
+        editorSaveID = id
+        editorMessage = nil
+        transfers.enqueue(SFTPTransferRequest(
+            item: item, remoteTarget: (settings.profileID, directory, document.name),
+            editorFailure: { [weak self] message in
+                guard let self, editorSaveID == id else { return }
+                editorSaveID = nil
+                editorMessage = message
+            },
+            operation: { _, control in try write(settings, document, text, control) },
+            progressProbe: { nil },
+            completion: { [weak self] in
+                guard let self, editorSaveID == id, editorDocument?.id == document.id else { return }
+                editorSaveID = nil
+                editorDocument = nil
+                statusMessage = UpdateLocalization.text(ru: "«\(document.name)» сохранён", en: "“\(document.name)” saved")
+                if currentPath == directory {
+                    refreshAfterWrite { load(settings: settings, directory: directory, recordHistory: false) }
+                }
+            }
+        ))
+    }
+
+    func cancelEditorSave() {
+        if let editorSaveID { transfers.cancel(editorSaveID) }
+    }
+
+    func retireEditorConnection() {
+        guard editorDocument != nil else { return }
+        // A server may already be processing the final rename. Do not reload the old profile.
+        editorSaveID = nil
+        editorMessage = UpdateLocalization.text(
+            ru: "Подключение изменилось. Скопируйте черновик и проверьте файл на исходном сервере.",
+            en: "The connection changed. Copy your draft and check the file on the original server."
+        )
     }
 
     func openDownloaded(
@@ -1707,23 +1802,23 @@ final class SFTPBrowserModel: ObservableObject {
             bytesPerSecond: 0,
             errorMessage: nil
         )
-        let replace = transfers.conflictPolicy == .replace
+        let target = SFTPDownloadDestination(
+            url: destination, isDirectory: isDirectory, replace: transfers.conflictPolicy == .replace
+        )
         transfers.enqueue(SFTPTransferRequest(
             item: item,
-            operation: { resume, control in
-                if replace && !resume && FileManager.default.fileExists(atPath: destination.path) {
-                    try FileManager.default.removeItem(at: destination)
+            operation: { _, control in
+                try target.receive(control: control) { output in
+                    try SFTPService.download(
+                        settings: settings,
+                        remotePath: remotePath,
+                        localURL: output,
+                        isDirectory: isDirectory,
+                        control: control
+                    )
                 }
-                try SFTPService.download(
-                    settings: settings,
-                    remotePath: remotePath,
-                    localURL: destination,
-                    isDirectory: isDirectory,
-                    resume: resume,
-                    control: control
-                )
             },
-            progressProbe: { Self.localItemSize(destination) },
+            progressProbe: { target.progressURL.flatMap(Self.localItemSize) },
             completion: { [weak self] in
                 self?.statusMessage = UpdateLocalization.text(ru: "\(name) скачан в \(destination.deletingLastPathComponent().path)", en: "\(name) downloaded to \(destination.deletingLastPathComponent().path)")
             }
@@ -1736,6 +1831,10 @@ final class SFTPBrowserModel: ObservableObject {
         name: String,
         isDirectory: Bool
     ) -> URL? {
+        guard (try? SFTPService.validatedName(name)) != nil else {
+            errorMessage = SFTPServiceError.invalidName.localizedDescription
+            return nil
+        }
         let exact = directory.appendingPathComponent(name, isDirectory: isDirectory)
         let pending = transfers.pendingDownloads(in: directory)
         switch transfers.conflictPolicy {
@@ -1793,7 +1892,10 @@ final class SFTPBrowserModel: ObservableObject {
         for case let child as URL in enumerator {
             if let childValues = try? child.resourceValues(forKeys: keys),
                childValues.isDirectory != true {
-                total += Int64(childValues.fileSize ?? 0)
+                guard let size = SFTPTransferItem.combinedBytes(total, Int64(childValues.fileSize ?? 0)) else {
+                    return nil
+                }
+                total = size
             }
         }
         return total
@@ -1801,6 +1903,7 @@ final class SFTPBrowserModel: ObservableObject {
 
     private func runTransfer(
         status: String,
+        rename: SFTPProcessControl? = nil,
         operation: @escaping @Sendable () throws -> Void,
         completion: @escaping @MainActor () -> Void
     ) {
@@ -1815,12 +1918,15 @@ final class SFTPBrowserModel: ObservableObject {
                 try await Task.detached(priority: .userInitiated) {
                     try operation()
                 }.value
+                if let rename { transfers.finishRename(rename, succeeded: true) }
                 guard operationID == token else { return }
                 isBusy = false
                 completion()
             } catch {
+                if let rename { transfers.finishRename(rename, succeeded: false) }
                 guard operationID == token else { return }
                 isBusy = false
+                failedTransferID = token
                 statusMessage = UpdateLocalization.text(ru: "Операция SFTP не выполнена", en: "SFTP operation failed")
                 errorMessage = error.localizedDescription
             }
@@ -1844,6 +1950,10 @@ final class SFTPBrowserModel: ObservableObject {
         isDirectory: Bool,
         reserved reservedNames: inout Set<String>
     ) -> String? {
+        guard (try? SFTPService.validatedName(preferredName)) != nil else {
+            errorMessage = SFTPServiceError.invalidName.localizedDescription
+            return nil
+        }
         if transfers.conflictPolicy == .replace || reservedNames.insert(preferredName).inserted {
             return preferredName
         }
@@ -1892,7 +2002,13 @@ final class SFTPBrowserSession: ObservableObject {
     let remote: SFTPBrowserModel
     let local = SFTPLocalBrowserModel()
     @Published var settings: SSHConnectionSettings? {
-        didSet { transfers.remoteProfileID = settings?.profileID }
+        didSet {
+            if oldValue != nil, oldValue != settings {
+                transfers.endSession()
+                remote.retireEditorConnection()
+            }
+            transfers.remoteProfileID = settings?.profileID
+        }
     }
     @Published private(set) var connectionState = SFTPConnectionState.disconnected
     @Published private(set) var connectedAt: Date?
@@ -1905,6 +2021,16 @@ final class SFTPBrowserSession: ObservableObject {
         let transfers = SFTPTransferQueue()
         self.transfers = transfers
         remote = SFTPBrowserModel(transfers: transfers)
+    }
+
+    // NSItemProvider can finish after a pane switches profiles or reconnects to the same host.
+    fileprivate func pendingDropCheck() -> @MainActor @Sendable () -> Bool {
+        let id = transfers.sessionID
+        let original = settings
+        return { [weak self] in
+            guard let self, let original else { return false }
+            return transfers.sessionID == id && settings == original
+        }
     }
 
     func prepare(for profileID: UUID) {
@@ -1941,7 +2067,7 @@ final class SFTPBrowserSession: ObservableObject {
             } else {
                 connectionState = .error
                 connectedAt = nil
-                lastErrorMessage = remote.errorMessage
+                lastErrorMessage = remote.errorMessage.map(SFTPFolderFailure.visible)
             }
             completion?(success)
         }

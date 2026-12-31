@@ -1,5 +1,47 @@
 import Foundation
 
+// An editable profile can retain its UUID while its destination changes.
+// Keep the launched route through backoff and sleep without copying secrets.
+struct RDPReconnectTarget: Equatable, Sendable {
+    let profileID: UUID
+    private let host: String
+    private let username: String
+    private let gatewayHost: String
+    private let gatewayUsername: String
+    private let certificatePolicy: CertificatePolicy
+
+    init?(_ profile: ConnectionProfile, persistsProfileState: Bool) {
+        guard persistsProfileState, profile.connectionType == .rdp else { return nil }
+        profileID = profile.id
+        host = profile.host
+        username = profile.username
+        gatewayHost = profile.gatewayHost
+        gatewayUsername = profile.gatewayHost.isEmpty ? "" : profile.gatewayUsername
+        certificatePolicy = profile.certificatePolicy
+    }
+
+    func matchingProfile(in profiles: [ConnectionProfile]) -> ConnectionProfile? {
+        var matches = profiles.lazy.filter { $0.id == profileID }.makeIterator()
+        guard let profile = matches.next(), matches.next() == nil,
+              RDPReconnectTarget(profile, persistsProfileState: true) == self
+        else { return nil }
+        return profile
+    }
+
+    func eligibleProfile(
+        in profiles: [ConnectionProfile],
+        passwordStoredProfileIDs: Set<String>,
+        afterWake: Bool = false
+    ) -> ConnectionProfile? {
+        guard let profile = matchingProfile(in: profiles),
+              profile.autoReconnect,
+              !afterWake || profile.reconnectAfterWake,
+              passwordStoredProfileIDs.contains(profileID.uuidString)
+        else { return nil }
+        return profile
+    }
+}
+
 struct SmartReconnectProgress: Equatable, Sendable {
     let attempt: Int
     let maximumAttempts: Int
@@ -64,6 +106,7 @@ enum RDPFailureKind: Equatable, Sendable {
     case unreachable
     case refused
     case transport
+    case graphics
     case gateway
     case certificate
     case cancelled
@@ -76,6 +119,7 @@ struct RDPFailurePresentation: Equatable, Sendable {
     let technicalCode: String?
     let retryable: Bool
     let reconnectReason: String
+    let offersLocalNetworkSettings: Bool
 }
 
 enum RDPFailureClassifier {
@@ -171,6 +215,18 @@ enum RDPFailureClassifier {
                 reason: UpdateLocalization.text(ru: "Ошибка сертификата или защищённого RDP-соединения", en: "Certificate or secure RDP connection error")
             )
         }
+        if endsWithGraphicsFailure(log) {
+            return item(
+                kind: .graphics,
+                message: UpdateLocalization.text(
+                    ru: "Сервер сообщил о сбое графической подсистемы RDP (0x112F). Подключитесь повторно. Если ошибка повторится, сообщите администратору сервера код и время сбоя.",
+                    en: "The server reported an RDP graphics subsystem failure (0x112F). Reconnect. If it happens again, give the server administrator the error code and time."
+                ),
+                code: "ERRINFO_GRAPHICS_SUBSYSTEM_FAILED",
+                retryable: false,
+                reason: UpdateLocalization.text(ru: "Сбой графической подсистемы RDP на сервере", en: "Server RDP graphics failure")
+            )
+        }
         if containsAny(text, ["network is unreachable", "no route to host"]) {
             return item(
                 kind: .unreachable,
@@ -219,16 +275,18 @@ enum RDPFailureClassifier {
         // failure for display. A socket failure alone cannot identify its cause.
         if symbolicCode(in: text) == "ERRCONNECT_CONNECT_FAILED",
            !SessionLogClassifier.hasEstablishedDesktop(log),
+           !log.contains(SessionLogClassifier.windowReadyMarker),
            cancelled || !text.contains("connection aborted by user") {
             return item(
                 kind: cancelled ? .cancelled : .unknown,
                 message: UpdateLocalization.text(
-                    ru: "Не удалось подключиться к RDP-серверу. Проверьте адрес и порт. Если сервер в локальной сети, проверьте доступ Selective Remote в «Системные настройки → Конфиденциальность и безопасность → Локальная сеть».",
-                    en: "Could not connect to the RDP server. Check the address and port. For a local server, check Selective Remote in System Settings → Privacy & Security → Local Network."
+                    ru: "Не удалось подключиться к RDP-серверу. Проверьте адрес и порт в профиле.\n\nДля локального сервера проверьте доступ Selective Remote в разделе «Системные настройки → Конфиденциальность и безопасность → Локальная сеть». После разрешения доступа повторите подключение.",
+                    en: "Could not connect to the RDP server. Check the address and port in your profile.\n\nFor a local server, check Selective Remote in System Settings → Privacy & Security → Local Network. After granting access, connect again."
                 ),
                 code: "ERRCONNECT_CONNECT_FAILED",
                 retryable: false,
-                reason: UpdateLocalization.text(ru: "Не удалось подключиться к RDP-серверу", en: "Could not connect to the RDP server")
+                reason: UpdateLocalization.text(ru: "Не удалось подключиться к RDP-серверу", en: "Could not connect to the RDP server"),
+                offersLocalNetworkSettings: true
             )
         }
         if cancelled || text.contains("connection aborted by user") {
@@ -250,12 +308,35 @@ enum RDPFailureClassifier {
         )
     }
 
+    private static func endsWithGraphicsFailure(_ log: String) -> Bool {
+        guard log.contains("ERRINFO_GRAPHICS_SUBSYSTEM_FAILED") else { return false }
+        // A retry can restore the session in the same process. Do not blame a
+        // previous graphics disconnect for a later logoff or failed attempt.
+        for line in log.split(whereSeparator: \.isNewline).reversed() {
+            if line.contains("[com.freerdp.client.common]"),
+               line.contains("[client_auto_reconnect_do]: Attempting reconnect")
+                || line.contains("[client_common_save_session_info]: Logon Extended Info") {
+                return false
+            }
+            if line.contains("[com.freerdp.core]"), line.contains("ERRINFO_") {
+                return line.contains("[rdp_print_errinfo]: ERRINFO_GRAPHICS_SUBSYSTEM_FAILED (0x0000112F):")
+                    || line.hasSuffix("[rdp_set_error_info]: ERRINFO_GRAPHICS_SUBSYSTEM_FAILED [0x0001112F]")
+                    || line.hasSuffix("[freerdp_set_last_error_ex]: ERRINFO_GRAPHICS_SUBSYSTEM_FAILED [0x0001112F]")
+            }
+            if line.contains("ERRCONNECT_"), !line.contains("ERRCONNECT_CONNECT_CANCELLED") {
+                return false
+            }
+        }
+        return false
+    }
+
     private static func item(
         kind: RDPFailureKind,
         message: String,
         code: String?,
         retryable: Bool,
-        reason: String
+        reason: String,
+        offersLocalNetworkSettings: Bool = false
     ) -> RDPFailurePresentation {
         let decorated = code.map {
             UpdateLocalization.text(
@@ -268,7 +349,8 @@ enum RDPFailureClassifier {
             message: decorated,
             technicalCode: code,
             retryable: retryable,
-            reconnectReason: reason
+            reconnectReason: reason,
+            offersLocalNetworkSettings: offersLocalNetworkSettings
         )
     }
 
@@ -331,7 +413,11 @@ enum SmartReconnectClassifier {
 
     static func shouldRetryRDP(status: Int32, log: String) -> Bool {
         guard status != 0 else { return false }
-        return RDPFailureClassifier.presentation(status: status, log: log).retryable
+        return shouldRetryRDP(status: status, failure: RDPFailureClassifier.presentation(status: status, log: log))
+    }
+
+    static func shouldRetryRDP(status: Int32, failure: RDPFailurePresentation) -> Bool {
+        status != 0 && failure.retryable
     }
 
     static func sshReason(output: String) -> String {
@@ -352,10 +438,6 @@ enum SmartReconnectClassifier {
             return UpdateLocalization.text(ru: "SSH-сервер временно отклонил соединение", en: "The SSH server temporarily refused the connection")
         }
         return UpdateLocalization.text(ru: "Временный сбой SSH-транспорта", en: "Temporary SSH transport failure")
-    }
-
-    static func rdpReason(log: String) -> String {
-        RDPFailureClassifier.presentation(status: 1, log: log).reconnectReason
     }
 
     private static func containsAuthenticationFailure(_ text: String) -> Bool {

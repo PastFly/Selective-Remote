@@ -1749,6 +1749,7 @@ struct SSHTerminalView: View {
                     store: snippetStore,
                     mode: workspaceInspectorMode,
                     profileID: historyContextID(for: tab),
+                    paneID: tab.id,
                     terminalTitle: tab.title,
                     sessionIsRunning: tab.session.isRunning,
                     remoteContext: workspace.remoteContext(for: tab.id) ?? .empty,
@@ -1764,9 +1765,11 @@ struct SSHTerminalView: View {
                         showsSnippets = false
                     },
                     insert: { command in
+                        guard workspace.selectedTabID == tab.id else { return }
                         replaceCurrentLine(command, run: false)
                     },
                     runHere: { command in
+                        guard workspace.selectedTabID == tab.id else { return }
                         replaceCurrentLine(command, run: true)
                     },
                     runOnTargets: executeSnippet,
@@ -2578,18 +2581,30 @@ private struct TerminalConnectionEditorRequest: Identifiable {
     let initialConnection: TerminalTabConnection
 }
 
+#if DEBUG
+// SwiftPM tests run outside the localized app bundle. Read the actual
+// SwiftUI environment at the title, independently of the preference store.
+private struct ConnectionLocaleProbe: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSView { NSView() }
+    func updateNSView(_ view: NSView, context: Context) {
+        view.identifier = NSUserInterfaceItemIdentifier("connection.locale." + context.environment.locale.identifier)
+    }
+}
+#endif
+
 struct TerminalConnectionEditor: View {
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var model: AppModel
+    @ObservedObject private var language: AppLanguageStore
 
     let profiles: [ConnectionProfile]
     let onSave: (TerminalTabConnection, String, String?) -> Void
     let allowsInteractivePassword: Bool
     let allowsTemporaryPassword: Bool
-    let actionTitle: String
+    let actionTitle: LocalizedStringKey
     let heading: String
     let message: String
-    let customAuthenticationMessage: String?
+    let customAuthenticationMessage: LocalizedStringKey?
 
     @State private var kind: TerminalTabConnection.Kind
     @State private var selectedProfileID: UUID?
@@ -2612,12 +2627,14 @@ struct TerminalConnectionEditor: View {
         initialConnection: TerminalTabConnection,
         allowsInteractivePassword: Bool = true,
         allowsTemporaryPassword: Bool = true,
-        actionTitle: String = "Подключить",
+        actionTitle: LocalizedStringKey = "Подключить",
         heading: String = "Подключение вкладки",
         message: String = "Выберите сохранённое подключение или создайте временное SSH, Telnet либо Serial-подключение.",
-        customAuthenticationMessage: String? = nil,
+        customAuthenticationMessage: LocalizedStringKey? = nil,
+        language: AppLanguageStore = .shared,
         onSave: @escaping (TerminalTabConnection, String, String?) -> Void
     ) {
+        self.language = language
         self.profiles = profiles
         self.onSave = onSave
         self.allowsInteractivePassword = allowsInteractivePassword
@@ -2649,6 +2666,9 @@ struct TerminalConnectionEditor: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(LocalizedStringKey(heading))
                     .font(.title2.weight(.semibold))
+#if DEBUG
+                    .background(ConnectionLocaleProbe().allowsHitTesting(false))
+#endif
                 Text(LocalizedStringKey(message))
                     .foregroundStyle(.secondary)
             }
@@ -2673,7 +2693,7 @@ struct TerminalConnectionEditor: View {
                         Label(
                             profiles.first(where: { $0.id == selectedProfileID })
                                 .map { $0.friendlyName.isEmpty ? $0.host : $0.friendlyName }
-                                ?? UpdateLocalization.text(ru: "Выберите Host", en: "Select Host"),
+                                ?? (language.selection.usesEnglish ? "Select Host" : "Выберите Host"),
                             systemImage: "server.rack"
                         )
                         Spacer()
@@ -2724,6 +2744,7 @@ struct TerminalConnectionEditor: View {
                             )
                             .font(.caption2)
                             .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                         }
                         .padding(.top, 4)
                     } label: {
@@ -2747,12 +2768,15 @@ struct TerminalConnectionEditor: View {
                     Label("Сохранение", systemImage: "bookmark")
                 }
 
-                Text(
-                    customAuthenticationMessage
-                        ?? (allowsInteractivePassword
-                            ? UpdateLocalization.key("terminal.remote.temporary_interactive_help")
-                            : UpdateLocalization.key("terminal.remote.temporary_background_help"))
-                )
+                Group {
+                    if let customAuthenticationMessage {
+                        Text(customAuthenticationMessage)
+                    } else {
+                        Text(allowsInteractivePassword
+                            ? language.localized("terminal.remote.temporary_interactive_help")
+                            : language.localized("terminal.remote.temporary_background_help"))
+                    }
+                }
                 .font(.caption)
                 .foregroundStyle(.secondary)
             } else if kind == .telnet {
@@ -2851,6 +2875,9 @@ struct TerminalConnectionEditor: View {
         }
         .padding(22)
         .frame(width: 560)
+        // A presented sheet can inherit the system locale. Update the form
+        // in place so a language change preserves the connection draft.
+        .environment(\.locale, language.locale)
         .onChange(of: host) { _, value in
             if saveAsProfile, profileName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 profileName = value

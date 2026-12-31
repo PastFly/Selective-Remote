@@ -1,13 +1,83 @@
 import AppKit
 import SwiftUI
 
+extension View {
+    func appErrorAlert(
+        _ error: AppErrorPresentation?,
+        dismiss: @escaping () -> Void,
+        revealLog: (() -> Void)?,
+        owner: NSWindow?,
+        openSystemSettings: @escaping @MainActor () async -> Void
+    ) -> some View {
+        alert(UpdateLocalization.text(ru: "Ошибка", en: "Error"), isPresented: Binding(
+            get: { error != nil },
+            set: { if !$0 { dismiss() } }
+        ), presenting: error) { item in
+            Button("OK", role: .cancel) {}
+            if item.offersLocalNetworkSettings {
+                Button(UpdateLocalization.text(ru: "Системные настройки…", en: "System Settings…")) {
+                    let parent = NSApp.keyWindow?.sheetParent ?? owner
+                    RDPSystemSettings.afterDismissal(of: parent?.attachedSheet, perform: openSystemSettings)
+                }
+            }
+            if let revealLog {
+                Button(UpdateLocalization.text(ru: "Показать журнал", en: "Show Log"), action: revealLog)
+            }
+        } message: { item in
+            Text(verbatim: item.message)
+        }
+    }
+}
+
+@MainActor
+enum RDPSystemSettings {
+    // Hand off after the alert restores its owner's focus. Do not wait on a later sheet.
+    static func afterDismissal(of sheet: NSWindow?, perform: @escaping @MainActor () async -> Void) {
+        Task { @MainActor in
+            if let parent = sheet?.sheetParent {
+                // Swift 6.0 cannot send Notification across the main actor boundary.
+                let ended = NotificationCenter.default.notifications(
+                    named: NSWindow.didEndSheetNotification, object: parent
+                ).map { @Sendable _ in () }
+                for await _ in ended { break }
+            }
+            await perform()
+        }
+    }
+
+    static func open() async -> Bool {
+        guard NSApp.isActive else { return false }
+        let settings = URL(fileURLWithPath: "/System/Applications/System Settings.app", isDirectory: true)
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.activates = true
+        guard let target = try? await NSWorkspace.shared.openApplication(at: settings, configuration: configuration)
+        else { return false }
+        if target.isActive { return true }
+        // Never reclaim focus if the user has already switched to a third application.
+        guard NSApp.isActive else { return false }
+        NSApp.yieldActivation(to: target)
+        return target.activate()
+    }
+}
+
 private struct CloudProfileShareSelection: Identifiable {
     let id = UUID()
     let profile: ConnectionProfile
     let delivery: SelectiveRemoteTeamMutationDelivery
 }
 
-private enum ProfileTab: String, CaseIterable, Identifiable {
+enum ProfileTab: String, CaseIterable, Identifiable {
+    static func available(for type: ConnectionType) -> [ProfileTab] {
+        switch type {
+        case .rdp:
+            [.general, .display, .devices, .folders, .security]
+        case .ssh:
+            [.general, .authentication, .route, .automation, .terminal, .sftp, .forwarding, .security]
+        case .telnet, .serial:
+            [.general, .terminal]
+        }
+    }
+
     case general = "Основные"
     case authentication = "Аутентификация"
     case route = "Маршрут"
@@ -36,6 +106,36 @@ private enum ProfileTab: String, CaseIterable, Identifiable {
         case .forwarding: "arrow.left.arrow.right"
         case .security: "lock.shield"
         }
+    }
+}
+
+// A tab belongs to a profile, including during the render before onChange runs.
+// Never carry the outgoing host's live SFTP or Terminal view into a new profile.
+struct ProfileTabHistory {
+    private var tabs: [UUID: ProfileTab] = [:]
+    // A shared workspace can be showing a different remote tab even if this
+    // profile is still selected. Only explicit SFTP selections renew the request.
+    private(set) var sftpSelectionID = UUID()
+
+    subscript(id: UUID) -> ProfileTab { tabs[id] ?? .general }
+
+    private func key(_ id: UUID) -> String {
+        "SelectiveRemote.profile.lastTab.v1.\(id.uuidString)"
+    }
+
+    mutating func select(_ tab: ProfileTab, for id: UUID, defaults: UserDefaults) {
+        if tab == .sftp { sftpSelectionID = UUID() }
+        tabs[id] = tab
+        defaults.set(tab.rawValue, forKey: key(id))
+    }
+
+    mutating func restore(_ id: UUID, type: ConnectionType, defaults: UserDefaults) {
+        let candidate = tabs[id] ?? defaults.string(forKey: key(id)).flatMap(ProfileTab.init(rawValue:)) ?? .general
+        guard ProfileTab.available(for: type).contains(candidate) else {
+            select(.general, for: id, defaults: defaults)
+            return
+        }
+        tabs[id] = candidate
     }
 }
 
@@ -140,8 +240,13 @@ struct ContentView: View {
     @StateObject private var snippets = TerminalCommandHistoryStore.shared
     @StateObject private var teamHosts = SelectiveRemoteTeamHostStore.shared
     @StateObject private var teamSnippets = SelectiveRemoteTeamSnippetStore.shared
-    @State private var selectedTab = ProfileTab.general
-    @State private var profileTabs: [UUID: ProfileTab] = [:]
+    @State private var profileTabs = ProfileTabHistory()
+    private var selectedTab: ProfileTab {
+        get { profileTabs[profile.id] }
+        nonmutating set {
+            profileTabs.select(newValue, for: profile.id, defaults: NativeCloudWorkspace.current.defaults)
+        }
+    }
     @State private var mainArea = MainArea.hosts
     @State private var hostScope = HostScope(rawValue:
         NativeCloudWorkspace.current.defaults.string(forKey: "SelectiveRemote.host-shelf.scope.v1") ?? ""
@@ -265,14 +370,7 @@ struct ContentView: View {
         )
     }
     private var availableTabs: [ProfileTab] {
-        switch profile.connectionType {
-        case .rdp:
-            [.general, .display, .devices, .folders, .security]
-        case .ssh:
-            [.general, .authentication, .route, .automation, .terminal, .sftp, .forwarding, .security]
-        case .telnet, .serial:
-            [.general, .terminal]
-        }
+        ProfileTab.available(for: profile.connectionType)
     }
     private var cameraSelectionBinding: Binding<String> {
         Binding(
@@ -370,17 +468,19 @@ struct ContentView: View {
         } message: {
             Text(SelectiveRemoteCloudError.logoutUnconfirmed.localizedDescription)
         }
-        .alert("Ошибка", isPresented: Binding(
-            get: { model.errorMessage != nil },
-            set: { if !$0 { model.errorMessage = nil } }
-        )) {
-            Button("OK", role: .cancel) { model.errorMessage = nil }
-            if model.sessionLogURL != nil {
-                Button("Показать журнал") { model.revealSessionLog() }
+        .appErrorAlert(
+            model.presentedError,
+            dismiss: { model.errorMessage = nil },
+            revealLog: model.sessionLogURL == nil ? nil : { model.revealSessionLog() },
+            owner: model.mainWorkspaceWindow,
+            openSystemSettings: {
+                guard !(await RDPSystemSettings.open()) else { return }
+                model.statusMessage = UpdateLocalization.text(
+                    ru: "Откройте вручную «Системные настройки → Конфиденциальность и безопасность → Локальная сеть».",
+                    en: "Manually open System Settings → Privacy & Security → Local Network."
+                )
             }
-        } message: {
-            Text(model.errorMessage ?? "Неизвестная ошибка")
-        }
+        )
         .alert(
             UpdateLocalization.text(
                 ru: "Проверка после обновления",
@@ -412,17 +512,16 @@ struct ContentView: View {
             QuickConnectView(
                 worksets: model.worksets,
                 onOpenProfile: { profileID, action in
-                    model.selectProfile(profileID)
+                    let matches = model.profiles.filter { $0.id == profileID }
+                    guard matches.count == 1, action.isSupported(by: matches[0].connectionType) else { return }
+                    if model.selectedProfileID != profileID { model.selectProfile(profileID) }
+                    guard model.selectedProfileID == profileID else { return }
+                    personalHostDetailVisible = true
+                    openPersonalHosts()
                     switch action {
-                    case .terminal:
-                        openPersonalHosts()
-                        selectedTab = .terminal
-                    case .sftp:
-                        openPersonalHosts()
-                        selectedTab = .sftp
-                    case .connect:
-                        openPersonalHosts()
-                        model.connect()
+                    case .terminal: selectedTab = .terminal
+                    case .sftp: selectedTab = .sftp
+                    case .connect: model.connect()
                     }
                 },
                 onOpenSSH: openQuickConnectSSH
@@ -471,26 +570,17 @@ struct ContentView: View {
             personalFolderCreator
         }
         .onAppear {
-            selectedTab = restoredProfileTab(for: profile.id)
-            profileTabs[profile.id] = selectedTab
+            restoreProfileTab()
             refreshCloudSessionAvailability()
         }
-        .onChange(of: profile.id) { oldProfileID, newProfileID in
+        .onChange(of: profile.id) { _, _ in
             setTerminalFocusMode(false)
-            profileTabs[oldProfileID] = selectedTab
-            selectedTab = restoredProfileTab(for: newProfileID)
+            restoreProfileTab()
         }
         .onChange(of: profile.connectionType) { _, _ in
-            if !availableTabs.contains(selectedTab) {
-                selectedTab = .general
-            }
+            restoreProfileTab()
         }
         .onChange(of: selectedTab) { _, tab in
-            profileTabs[profile.id] = tab
-            NativeCloudWorkspace.current.defaults.set(
-                tab.rawValue,
-                forKey: profileTabStorageKey(profileID: profile.id)
-            )
             if tab != .terminal {
                 setTerminalFocusMode(false)
             }
@@ -1508,11 +1598,8 @@ struct ContentView: View {
                 }
             }
         }
-        let ordered = byPath.keys.sorted {
-            SelectiveRemoteHostFolderOrganizer.folderComesBefore(
-                $0, $1, profiles: groups.flatMap(\.profiles)
-            )
-        }.compactMap { byPath[$0] }
+        let order = SelectiveRemoteHostFolderOrganizer.Order(profiles: groups.flatMap(\.profiles))
+        let ordered = byPath.keys.sorted(by: order.precedes).compactMap { byPath[$0] }
         return ungrouped.map { [$0] + ordered } ?? ordered
     }
 
@@ -2582,6 +2669,7 @@ struct ContentView: View {
 
     @MainActor
     private func refreshCloudSessionAvailability(
+        userInitiated: Bool = false,
         completion: @escaping @MainActor (Bool) -> Void = { _ in }
     ) {
         let request = UUID()
@@ -2591,7 +2679,9 @@ struct ContentView: View {
         Task { @MainActor in
             let available: Bool
             if let endpoint {
-                available = await cloudClient.hasStoredSession(endpoint: endpoint)
+                available = await CloudSessionAvailability.shared.check(
+                    endpoint: endpoint, deviceID: cloudDeviceID, client: cloudClient, userInitiated: userInitiated
+                )
             } else {
                 available = false
             }
@@ -2609,7 +2699,7 @@ struct ContentView: View {
     }
 
     private func openCloudManagement() {
-        refreshCloudSessionAvailability { available in
+        refreshCloudSessionAvailability(userInitiated: true) { available in
             if available { openWindow(id: SelectiveRemoteWindowID.teams) }
             else { showsCloudOnboarding = true }
         }
@@ -2632,7 +2722,8 @@ struct ContentView: View {
             notificationAccountEndpoint = endpoint.absoluteString
         }
         let sourceRevision = notificationCenter.sessionRevision
-        guard let user = try? await cloudClient.currentUser(endpoint: endpoint),
+        let poll = CloudNotificationPoll(client: cloudClient, endpoint: endpoint)
+        guard let user = try? await poll.currentUser(),
               cloudEndpoint == sourceEndpoint, cloudSessionAvailable,
               notificationCenter.sessionRevision == sourceRevision
         else { return }
@@ -2644,7 +2735,7 @@ struct ContentView: View {
             notificationCenter.applySyncSnapshot(syncPresentation.personal)
             notificationCenter.applySyncSnapshot(syncPresentation.team)
         }
-        if let invitations = try? await cloudClient.pendingTeamInvitations(endpoint: endpoint),
+        if let invitations = try? await poll.pendingTeamInvitations(),
            cloudEndpoint == sourceEndpoint, cloudSessionAvailable,
            notificationAccountID == user.id,
            notificationCenter.currentAccountID == user.id,
@@ -2653,8 +2744,9 @@ struct ContentView: View {
                 (id: $0.id, teamID: $0.teamID)
             })
         }
-        async let legacyDevices = try? await cloudClient.pendingDeviceIDs(endpoint: endpoint)
-        guard let signed = try? await cloudClient.deviceTrustRequests(endpoint: endpoint),
+        // A denial on the legacy list must stop the signed-list read before another prompt.
+        let devices = try? await poll.pendingDeviceIDs()
+        guard let signed = try? await poll.deviceTrustRequests(),
               !Task.isCancelled, cloudEndpoint == sourceEndpoint, cloudSessionAvailable,
               notificationAccountID == user.id,
               notificationCenter.currentAccountID == user.id,
@@ -2679,7 +2771,6 @@ struct ContentView: View {
             try? await trust.answerPairedDeviceChallenge(offered)
         }()
 
-        let devices = await legacyDevices
         guard !Task.isCancelled, cloudEndpoint == sourceEndpoint, cloudSessionAvailable,
               notificationCenter.sessionRevision == accountRevision,
               UUID(uuidString: cloudDeviceID) == ownID
@@ -2697,7 +2788,7 @@ struct ContentView: View {
     }
 
     private func openCloudDevices() {
-        refreshCloudSessionAvailability { available in
+        refreshCloudSessionAvailability(userInitiated: true) { available in
             if available {
                 showsDeviceTrust = true
                 return
@@ -2719,7 +2810,7 @@ struct ContentView: View {
         case .syncError, .conflict:
             showsSyncCenter = true
         case .failClosed, .wrapperIssue, .accessGained, .accessLost:
-            refreshCloudSessionAvailability { available in
+            refreshCloudSessionAvailability(userInitiated: true) { available in
                 if available { openWindow(id: SelectiveRemoteWindowID.teams) }
                 else { showsSyncCenter = true }
             }
@@ -3302,7 +3393,8 @@ struct ContentView: View {
                 .id(profile.id)
         case .sftp:
             SFTPWorkspaceView(workspace: model.sftpWorkspace)
-                .task(id: profile.id) {
+                .task(id: [profile.id, profileTabs.sftpSelectionID]) { [profileID = profile.id] in
+                    guard !Task.isCancelled, profileID == profile.id else { return }
                     // Manual requests from Terminal Smart Links or "Open SFTP"
                     // must win over the default profile request.
                     if model.sftpWorkspace.pendingOpenRequest == nil {
@@ -3416,7 +3508,7 @@ struct ContentView: View {
     private var sshWorkspaceSwitcher: some View {
         Picker(
             UpdateLocalization.text(ru: "Рабочая область", en: "Workspace"),
-            selection: $selectedTab
+            selection: Binding(get: { selectedTab }, set: { selectedTab = $0 })
         ) {
             ForEach(sshWorkspaceTabs) { tab in
                 Label(rdpTabTitle(tab), systemImage: tab.systemImage)
@@ -4675,20 +4767,8 @@ struct ContentView: View {
     }
 
 
-    private func profileTabStorageKey(profileID: UUID) -> String {
-        "SelectiveRemote.profile.lastTab.v1.\(profileID.uuidString)"
-    }
-
-    private func restoredProfileTab(for profileID: UUID) -> ProfileTab {
-        if let cached = profileTabs[profileID] {
-            return cached
-        }
-        guard let rawValue = NativeCloudWorkspace.current.defaults.string(
-            forKey: profileTabStorageKey(profileID: profileID)
-        ), let stored = ProfileTab(rawValue: rawValue) else {
-            return .general
-        }
-        return stored
+    private func restoreProfileTab() {
+        profileTabs.restore(profile.id, type: profile.connectionType, defaults: NativeCloudWorkspace.current.defaults)
     }
 
     private func openQuickConnectSSH(_ request: QuickConnectSSHRequest) {

@@ -70,6 +70,7 @@
             insert: "Вставить без запуска",
             copy: "Скопировать команду",
             copied: "Команда скопирована в буфер обмена.",
+            multiline: "В команде несколько строк. Вставка может запустить их.",
             inserted: "Команда вставлена в активную строку без запуска.",
             defaultGroup: "Мои команды",
             group: "Группа",
@@ -110,6 +111,7 @@
             insert: "Insert without running",
             copy: "Copy command",
             copied: "Command copied to the clipboard.",
+            multiline: "Pasting multiple lines can run commands.",
             inserted: "Command inserted into the active prompt without running.",
             defaultGroup: "My commands",
             group: "Group",
@@ -292,14 +294,15 @@
         });
     }
 
-    const builtInCommandCatalog = (window.selectiveTerminalCommandCatalog || [])
+    const localizedCatalog = () => (window.selectiveTerminalCommandCatalog?.(snippetLanguage) || [])
         .map((entry, index) => ({
-        ...entry,
-        id: `catalog-${index}`,
-        source: "catalog",
-        useCount: 0,
-        lastUsedAt: 0
-    }));
+            ...entry,
+            id: `catalog-${index}`,
+            source: "catalog",
+            useCount: 0,
+            lastUsedAt: 0
+        }));
+    let builtInCommandCatalog = localizedCatalog();
 
     let historyEntries = [];
     let historyEnabled = true;
@@ -1069,9 +1072,21 @@
         });
     };
 
-    const replaceCurrentLine = (command, closeHistory = false) => {
+    const replaceCurrentLine = (command, { closeHistory = false, run = false, entry } = {}) => {
         if (isAlternateScreen()) {
-            return;
+            return false;
+        }
+        // Check the final text after expanding variables, before clearing any user input.
+        if (!run && /[\r\n\v\f\u0085\u2028\u2029]/.test(command)) {
+            const message = snippetText("multiline");
+            const index = currentSuggestions.indexOf(entry);
+            const hint = suggestionsElement.querySelectorAll(".suggestion-description")[index];
+            if (hint && !suggestionsElement.hidden) {
+                hint.textContent = message;
+            } else {
+                showSnippetFeedback(message);
+            }
+            return false;
         }
         const startedAtPrompt = lineStartedAtShellPrompt || shellPromptReady;
         window.webkit.messageHandlers.terminalInput.postMessage(`\u0015${command}`);
@@ -1086,6 +1101,7 @@
             window.selectiveTerminalSetHistoryVisible(false, true);
         }
         terminal.focus();
+        return true;
     };
 
     let templateVariables = {};
@@ -1118,7 +1134,7 @@
             ? resolveTemplate(entry.command)
             : entry.command;
         if (command !== null) {
-            replaceCurrentLine(command, closeHistory);
+            replaceCurrentLine(command, { closeHistory, entry });
         }
     };
 
@@ -2262,8 +2278,19 @@
                 : button.dataset.action;
             button.textContent = snippetText(key);
         });
-        if (panelMode === "snippets") {
-            renderSnippetsPanel();
+        builtInCommandCatalog = localizedCatalog();
+        if (!suggestionsElement.hidden) {
+            const selected = currentSuggestions[selectedSuggestionIndex];
+            renderSuggestions();
+            if (selected) {
+                selectedSuggestionIndex = currentSuggestions.findIndex(entry =>
+                    entry.id === selected.id && entry.command === selected.command
+                );
+                updateSelectedSuggestion();
+            }
+        }
+        if (panelMode !== "hidden") {
+            renderHistoryPanel();
         }
     };
 
@@ -2411,14 +2438,14 @@
             const command = /\$\{[A-Za-z][A-Za-z0-9_-]{0,39}\}/.test(entry.command)
                 ? resolveTemplate(entry.command)
                 : entry.command;
-            if (command !== null && !isAlternateScreen()) {
-                replaceCurrentLine(command);
+            if (command !== null && replaceCurrentLine(command, { run: true })) {
                 window.webkit.messageHandlers.terminalInput.postMessage("\r");
                 window.selectiveTerminalSetPanelMode?.("hidden", true, true);
             }
         } else if (action === "insert") {
-            replaceCurrentLine(entry.command, true);
-            showSnippetFeedback(snippetText("inserted"));
+            if (replaceCurrentLine(entry.command, { closeHistory: true })) {
+                showSnippetFeedback(snippetText("inserted"));
+            }
         } else if (action === "copy") {
             postHistory({ action: "copySnippet", command: entry.command });
             showSnippetFeedback(snippetText("copied"));

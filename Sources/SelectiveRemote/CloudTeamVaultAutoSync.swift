@@ -155,18 +155,30 @@ actor SelectiveRemoteTeamVaultAutoSync {
         }
         var report = SelectiveRemoteTeamVaultAutoSyncReport()
         let cycleGeneration = generation
-        let hasSession = await self.remote.hasStoredSession(endpoint: endpoint)
+        let client = self.remote as? SelectiveRemoteCloudAPIClient
+        let epoch = SelectiveRemotePublicationLifecycle.epoch(endpoint: endpoint)
+        let hasSession: Bool
+        if let client {
+            hasSession = await client.hasPollingSession(endpoint: endpoint, epoch: epoch)
+        } else {
+            hasSession = await self.remote.hasStoredSession(endpoint: endpoint)
+        }
         guard eligible, generation == cycleGeneration else { throw CancellationError() }
         guard hasSession else {
             await snapshotConsumer([])
             return report
         }
 
-        let session = try await self.remote.publicationSession(endpoint: endpoint, deviceID: deviceID)
+        let session: SelectiveRemotePublicationSession?
+        if let client {
+            session = try await client.pollTeamPublicationSession(endpoint: endpoint, deviceID: deviceID, epoch: epoch)
+        } else {
+            session = try await self.remote.publicationSession(endpoint: endpoint, deviceID: deviceID)
+        }
         synchronizationSession = session
         try session?.check()
         let remote: any SelectiveRemoteTeamVaultAutoSyncRemote
-        if let client = self.remote as? SelectiveRemoteCloudAPIClient, let session {
+        if let client, let session {
             remote = await client.bound(to: session)
         } else { remote = self.remote }
         if let session { try await remote.preparePublicationRetirement(session: session) }
@@ -385,26 +397,26 @@ actor SelectiveRemoteTeamVaultAutoSync {
     }
 
     private func runLoop() async {
+        await Self.poll(interval: pollInterval) {
+            try await self.synchronizeConfiguredAccount()
+        }
+    }
+
+    private func synchronizeConfiguredAccount() async throws {
+        if let account = configuredAccount() {
+            _ = try await synchronizeOnce(endpoint: account.endpoint, deviceID: account.deviceID)
+        } else {
+            await snapshotConsumer([])
+        }
+    }
+
+    static func poll(interval: Duration, synchronize: @Sendable () async throws -> Void) async {
         while !Task.isCancelled {
-            do {
-                if let account = configuredAccount() {
-                    _ = try await synchronizeOnce(
-                        endpoint: account.endpoint,
-                        deviceID: account.deviceID
-                    )
-                } else {
-                    await snapshotConsumer([])
-                }
-                try await Task.sleep(for: pollInterval)
-            } catch is CancellationError {
-                return
-            } catch {
-                do {
-                    try await Task.sleep(for: pollInterval)
-                } catch {
-                    return
-                }
-            }
+            // A restored account cancels only the stale read. The next poll
+            // resolves the current account again. Only stop() cancels the worker.
+            _ = try? await synchronize()
+            do { try await Task.sleep(for: interval) }
+            catch { return }
         }
     }
 

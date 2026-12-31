@@ -60,32 +60,8 @@ struct SelectiveRemoteProfileFolderNode: Identifiable, Equatable {
         entries: [(String, ConnectionProfile)]
     ) -> [Self] {
         let directProfiles = entries.filter { $0.0 == parent }.map(\.1)
-        var childNames = Set<String>()
-        let prefix = parent.isEmpty ? "" : "\(parent)/"
-        for (path, _) in entries where path.hasPrefix(prefix) && path != parent {
-            let remainder = path.dropFirst(prefix.count)
-            if let component = remainder.split(separator: "/").first {
-                childNames.insert(String(component))
-            }
-        }
-        let depth = SelectiveRemoteHostFolderPath.components(parent).count
-        let orderedNames = childNames.sorted { lhs, rhs in
-            func rank(_ name: String) -> Int? {
-                let path = parent.isEmpty ? name : "\(parent)/\(name)"
-                return entries.filter { $0.0 == path || $0.0.hasPrefix(path + "/") }
-                    .compactMap {
-                        $0.1.folderOrderPath.indices.contains(depth)
-                            ? $0.1.folderOrderPath[depth] : nil
-                    }.min()
-            }
-            if let left = rank(lhs), let right = rank(rhs), left != right {
-                return left < right
-            }
-            return lhs.localizedCaseInsensitiveCompare(rhs) == .orderedAscending
-        }
-        var result = orderedNames.map { component in
-            let path = parent.isEmpty ? component : "\(parent)/\(component)"
-            let nested = entries.filter { $0.0 == path || $0.0.hasPrefix("\(path)/") }
+        let folders = groupedChildFolders(parent: parent, entries: entries) { $0.folderOrderPath }
+        var result = folders.map { path, nested in
             return Self(
                 path: path,
                 profiles: nested.filter { $0.0 == path }.map(\.1),
@@ -97,6 +73,27 @@ struct SelectiveRemoteProfileFolderNode: Identifiable, Equatable {
         }
         return result
     }
+}
+
+// At each level, collect descendants and the minimum sibling rank in one pass.
+private func groupedChildFolders<Value>(
+    parent: String, entries: [(String, Value)], orderPath: (Value) -> [Int]
+) -> [(String, [(String, Value)])] {
+    let depth = SelectiveRemoteHostFolderPath.components(parent).count
+    let prefix = parent.isEmpty ? "" : "\(parent)/"
+    var groups: [String: [(String, Value)]] = [:]
+    var ranks: [String: Int] = [:]
+    for (path, value) in entries where path.hasPrefix(prefix) && path != parent {
+        let name = String(path.dropFirst(prefix.count).prefix { $0 != "/" })
+        groups[name, default: []].append((path, value))
+        let rank = orderPath(value)
+        if rank.indices.contains(depth) {
+            ranks[name] = min(ranks[name] ?? rank[depth], rank[depth])
+        }
+    }
+    return groups.sorted {
+        SelectiveRemoteHostFolderOrganizer.rankedBefore($0.key, $1.key, ranks: ranks)
+    }.map { (prefix + $0.key, $0.value) }
 }
 
 struct SelectiveRemoteProfileOutlineItem: Identifiable, Equatable {
@@ -166,31 +163,8 @@ struct SelectiveRemoteTeamHostOutlineItem: Identifiable, Equatable {
         entries: [(String, SelectiveRemoteTeamHost)],
         areInIncreasingOrder: (SelectiveRemoteTeamHost, SelectiveRemoteTeamHost) -> Bool
     ) -> [Self] {
-        let prefix = parent.isEmpty ? "" : "\(parent)/"
-        var childNames = Set<String>()
-        for (path, _) in entries where path.hasPrefix(prefix) && path != parent {
-            if let component = path.dropFirst(prefix.count).split(separator: "/").first {
-                childNames.insert(String(component))
-            }
-        }
-        let depth = SelectiveRemoteHostFolderPath.components(parent).count
-        let orderedNames = childNames.sorted { lhs, rhs in
-            func rank(_ name: String) -> Int? {
-                let path = parent.isEmpty ? name : "\(parent)/\(name)"
-                return entries.filter { $0.0 == path || $0.0.hasPrefix(path + "/") }
-                    .compactMap {
-                        $0.1.profile.folderOrderPath.indices.contains(depth)
-                            ? $0.1.profile.folderOrderPath[depth] : nil
-                    }.min()
-            }
-            if let left = rank(lhs), let right = rank(rhs), left != right {
-                return left < right
-            }
-            return lhs.localizedCaseInsensitiveCompare(rhs) == .orderedAscending
-        }
-        var result = orderedNames.map { component in
-            let path = parent.isEmpty ? component : "\(parent)/\(component)"
-            let nested = entries.filter { $0.0 == path || $0.0.hasPrefix("\(path)/") }
+        let folders = groupedChildFolders(parent: parent, entries: entries) { $0.profile.folderOrderPath }
+        var result = folders.map { path, nested in
             let descendants = children(
                 teamID: teamID,
                 parent: path,

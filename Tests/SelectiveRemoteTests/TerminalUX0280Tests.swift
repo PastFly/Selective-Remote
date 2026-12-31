@@ -57,6 +57,52 @@ func legacySnippetTargetsMigrate() throws {
     #expect(saved.targets == [.localTerminal])
 }
 
+@Test("The Inspector shows No Group with and without a search or any saved folders")
+func inspectorUngroupedSnippet() {
+    let profile = UUID()
+    let snippet = TerminalCommandTemplate(
+        id: UUID(), profileID: profile, title: "Probe", command: "status", category: "",
+        targets: [.sshProfile(profile)], isExplicitlyUngrouped: true, updatedAt: Date()
+    )
+    for query in ["", "probe", "status"] {
+        let result = TerminalInspectorSnippetSection.sections(
+            groups: [], snippets: [snippet], normalizedQuery: query
+        )
+        #expect(result.map(\.id) == [TerminalCommandTemplate.legacyUnassignedGroupID])
+        #expect(result.flatMap(\.snippets) == [snippet])
+    }
+}
+
+@Test("The Inspector preserves folder and snippet order, identity, targets and search scope")
+func inspectorSnippetSections() {
+    let profile = UUID()
+    let now = Date()
+    let root = TerminalCommandTemplate.legacyUnassignedGroupID
+    let ops = TerminalSnippetGroup(id: UUID(), profileID: profile, name: "Ops", createdAt: now)
+    let named = TerminalSnippetGroup(id: UUID(), profileID: profile, name: "No Group", createdAt: now)
+    func row(_ title: String, _ group: TerminalSnippetGroup? = nil) -> TerminalCommandTemplate {
+        TerminalCommandTemplate(
+            id: UUID(), profileID: profile, title: title, command: "status", category: group?.name ?? "",
+            groupID: group?.id, targets: [.localTerminal, .sshProfile(profile)],
+            isExplicitlyUngrouped: group == nil, updatedAt: now
+        )
+    }
+    let first = row("One")
+    let second = row("Two")
+    let folder = row("First", ops)
+    let other = row("One", named)
+    func sections(_ query: String) -> [TerminalInspectorSnippetSection] {
+        TerminalInspectorSnippetSection.sections(
+            groups: [ops, named, ops], snippets: [first, other, second, folder, first], normalizedQuery: query
+        )
+    }
+    #expect(sections("").map(\.id) == [ops.id, named.id, root])
+    #expect(sections("").flatMap(\.snippets) == [folder, other, first, second])
+    #expect(sections("one").flatMap(\.snippets) == [other, first])
+    #expect(sections("ops").flatMap(\.snippets) == [folder])
+    #expect(sections("nothing").isEmpty)
+}
+
 @Test("Snippet navigation uses group identity and both toolbars share one container")
 func snippetGroupAndToolbarSourceRegression() throws {
     let root = URL(fileURLWithPath: #filePath)

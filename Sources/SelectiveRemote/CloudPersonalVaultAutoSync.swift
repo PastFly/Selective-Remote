@@ -515,7 +515,7 @@ actor SelectiveRemotePersonalVaultAutoSync {
         legacyAppliedRevision: Int? = nil,
         onFailure: (@Sendable (SyncIssue) async -> Void)? = nil
     ) -> Task<Void, Never> {
-        guard (try? client.personalVaultSessionBinding(
+        guard (try? client.personalPollingSession(
             endpoint: endpoint, deviceID: deviceID, expectedEpoch: expectedSessionEpoch
         )) != nil else {
             return Task { }
@@ -580,7 +580,7 @@ actor SelectiveRemotePersonalVaultAutoSync {
         let sessionEpoch = SelectiveRemotePublicationLifecycle.epoch(endpoint: endpoint)
         let session: SelectiveRemoteCloudSessionBinding
         do {
-            session = try client.personalVaultSessionBinding(
+            session = try client.personalPollingSession(
                 endpoint: endpoint, deviceID: deviceID, expectedEpoch: sessionEpoch
             )
         } catch SelectiveRemoteCloudError.authenticationRequired {
@@ -590,8 +590,8 @@ actor SelectiveRemotePersonalVaultAutoSync {
         guard let material = try keyStore.material(endpoint: endpoint, deviceID: deviceID)
         else { return .setupRequired }
         if !material.allowsUpload, !compareInitialImport { return .initialDownloadRequired(nil) }
-        let remote = try await client.personalVault(endpoint: endpoint, session: session)
-        guard await client.hasStoredSession(endpoint: endpoint),
+        let remote = try await client.pollPersonalVault(session: session)
+        guard await client.hasPollingSession(endpoint: endpoint, epoch: sessionEpoch),
               SelectiveRemotePublicationLifecycle.epoch(endpoint: endpoint) == sessionEpoch,
               try keyStore.material(endpoint: endpoint, deviceID: deviceID) == material
         else { return .unavailable }
@@ -674,7 +674,7 @@ actor SelectiveRemotePersonalVaultAutoSync {
         uploadID: UUID,
         sessionEpoch: UUID
     ) async throws -> UploadResult {
-        let session = try client.personalVaultSessionBinding(
+        let session = try client.personalPollingSession(
             endpoint: endpoint, deviceID: deviceID, expectedEpoch: sessionEpoch
         )
         try Task.checkCancellation()

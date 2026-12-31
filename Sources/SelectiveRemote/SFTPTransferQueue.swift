@@ -74,6 +74,15 @@ enum SFTPTransferPollPolicy {
     }
 }
 
+extension AppLanguage {
+    func sftpByteCount(_ count: Int64) -> String {
+        count.formatted(
+            .byteCount(style: .file, allowedUnits: count < 1_000 ? .bytes : .all, spellsOutZero: false)
+                .locale(locale)
+        )
+    }
+}
+
 enum SFTPConflictPolicy: String, CaseIterable, Identifiable, Sendable {
     case rename
     case replace
@@ -81,11 +90,11 @@ enum SFTPConflictPolicy: String, CaseIterable, Identifiable, Sendable {
 
     var id: String { rawValue }
 
-    var title: String {
+    func title(language: AppLanguage) -> String {
         switch self {
-        case .rename: UpdateLocalization.text(ru: "Сохранить оба", en: "Keep both")
-        case .replace: UpdateLocalization.text(ru: "Заменять", en: "Replace")
-        case .skip: UpdateLocalization.text(ru: "Пропускать", en: "Skip")
+        case .rename: language.usesEnglish ? "Keep both" : "Сохранить оба"
+        case .replace: language.usesEnglish ? "Replace" : "Заменять"
+        case .skip: language.usesEnglish ? "Skip" : "Пропускать"
         }
     }
 }
@@ -102,41 +111,44 @@ struct SFTPTransferItem: Identifiable, Sendable {
     var transferredBytes: Int64
     var bytesPerSecond: Double
     var errorMessage: String?
+    var isEditorSave = false
+    var isFolderUpload = false
 
     var fractionCompleted: Double? {
         guard let totalBytes, totalBytes > 0 else { return nil }
         return min(1, max(0, Double(transferredBytes) / Double(totalBytes)))
     }
 
-    var progressText: String {
+    func progressText(language: AppLanguage) -> String {
         if let totalBytes {
-            let done = ByteCountFormatter.string(fromByteCount: transferredBytes, countStyle: .file)
-            let total = ByteCountFormatter.string(fromByteCount: totalBytes, countStyle: .file)
-            return UpdateLocalization.text(ru: "\(done) из \(total)", en: "\(done) of \(total)")
+            let done = language.sftpByteCount(transferredBytes)
+            let total = language.sftpByteCount(totalBytes)
+            return language.usesEnglish ? "\(done) of \(total)" : "\(done) из \(total)"
         }
         if transferredBytes > 0 {
-            let done = ByteCountFormatter.string(fromByteCount: transferredBytes, countStyle: .file)
-            return UpdateLocalization.text(ru: "\(done) передано", en: "\(done) transferred")
+            let done = language.sftpByteCount(transferredBytes)
+            return language.usesEnglish ? "\(done) transferred" : "\(done) передано"
         }
         return phase.title
     }
 
-    var speedText: String? {
-        guard bytesPerSecond > 0 else { return nil }
-        return ByteCountFormatter.string(
-            fromByteCount: Int64(bytesPerSecond.rounded()),
-            countStyle: .file
-        ) + UpdateLocalization.text(ru: "/с", en: "/s")
+    static func combinedBytes(_ first: Int64, _ second: Int64) -> Int64? {
+        guard first >= 0, second >= 0, first <= Int64.max - second else { return nil }
+        return first + second
+    }
+
+    func speedText(language: AppLanguage) -> String? {
+        guard bytesPerSecond > 0, let rounded = Int64(exactly: bytesPerSecond.rounded()) else { return nil }
+        return language.sftpByteCount(rounded) + (language.usesEnglish ? "/s" : "/с")
     }
 
     var etaText: String? {
-        guard let totalBytes,
+        guard let totalBytes, transferredBytes >= 0,
               totalBytes > transferredBytes,
               bytesPerSecond > 0
         else { return nil }
         let remaining = Double(totalBytes - transferredBytes) / bytesPerSecond
-        guard remaining.isFinite, remaining > 0 else { return nil }
-        let seconds = Int(remaining.rounded(.up))
+        guard remaining > 0, let seconds = Int(exactly: remaining.rounded(.up)) else { return nil }
         if seconds < 60 { return UpdateLocalization.text(ru: "\(seconds) с", en: "\(seconds) sec") }
         if seconds < 3_600 {
             return UpdateLocalization.text(ru: "\(seconds / 60) мин \(seconds % 60) с", en: "\(seconds / 60) min \(seconds % 60) sec")
@@ -146,9 +158,11 @@ struct SFTPTransferItem: Identifiable, Sendable {
 }
 
 final class SFTPProcessControl: @unchecked Sendable {
-    private let lock = NSLock()
+    private let lock = NSCondition()
+    private var committing = false
     private weak var process: Process?
     private var wantsPause = false
+    private var pauseCount: UInt64 = 0
     private var wantsCancel = false
     private let forceKillDelay: TimeInterval
 
@@ -159,13 +173,11 @@ final class SFTPProcessControl: @unchecked Sendable {
     func attach(_ process: Process) {
         lock.lock()
         self.process = process
-        let pause = wantsPause
         let cancel = wantsCancel
+        if wantsPause && !cancel && process.isRunning { Darwin.kill(process.processIdentifier, SIGSTOP) }
         lock.unlock()
         if cancel {
             terminate(process)
-        } else if pause {
-            Darwin.kill(process.processIdentifier, SIGSTOP)
         }
     }
 
@@ -175,73 +187,94 @@ final class SFTPProcessControl: @unchecked Sendable {
         lock.unlock()
     }
 
-    func pause() {
+    func checkCancellation() throws {
         lock.lock()
+        defer { lock.unlock() }
+        if wantsCancel { throw CancellationError() }
+    }
+
+    func waitUntilRunning() throws {
+        try lock.withLock {
+            while wantsPause && !wantsCancel { lock.wait() }
+            if wantsCancel { throw CancellationError() }
+        }
+    }
+
+    // One boundary for Cancel vs publication. Never hold the lock during file or network I/O.
+    func beginCommit(validating validate: () throws -> Void = {}) throws {
+        while true {
+            let generation = try lock.withLock {
+                while wantsPause && !wantsCancel { lock.wait() }
+                guard !wantsCancel, !committing else { throw CancellationError() }
+                return pauseCount
+            }
+            try validate()
+            // Even a full Pause → Resume during a listing makes its result stale.
+            let accepted = try lock.withLock {
+                guard !wantsCancel, !committing else { throw CancellationError() }
+                guard pauseCount == generation else { return false }
+                committing = true
+                return true
+            }
+            if accepted { return }
+        }
+    }
+
+    @discardableResult
+    func pause() -> Bool {
+        lock.lock()
+        guard !committing, !wantsCancel else { lock.unlock(); return false }
         wantsPause = true
-        let pid = process?.processIdentifier
+        pauseCount &+= 1
+        if let process, process.isRunning { Darwin.kill(process.processIdentifier, SIGSTOP) }
         lock.unlock()
-        if let pid { Darwin.kill(pid, SIGSTOP) }
+        return true
     }
 
     func resume() {
         lock.lock()
         wantsPause = false
-        let pid = process?.processIdentifier
+        lock.broadcast()
+        if let process, process.isRunning { Darwin.kill(process.processIdentifier, SIGCONT) }
         lock.unlock()
-        if let pid { Darwin.kill(pid, SIGCONT) }
     }
 
-    func cancel() {
+    @discardableResult
+    func cancel() -> Bool {
         lock.lock()
+        guard !committing else { lock.unlock(); return false }
         wantsCancel = true
         let running = process
         let wasPaused = wantsPause
         wantsPause = false
+        lock.broadcast()
         lock.unlock()
-        if wasPaused, let running {
+        if wasPaused, let running, running.isRunning {
             Darwin.kill(running.processIdentifier, SIGCONT)
         }
         if let running {
             terminate(running)
         }
+        return true
     }
 
     private func terminate(_ running: Process) {
-        let pid = running.processIdentifier
+        guard running.isRunning else { return }
         running.terminate()
         DispatchQueue.global(qos: .utility).asyncAfter(
             deadline: .now() + forceKillDelay
-        ) { [weak self] in
-            self?.forceKillIfNeeded(pid: pid)
+        ) { [weak self, weak running] in
+            if let running { self?.forceKillIfNeeded(running) }
         }
     }
 
-    private func forceKillIfNeeded(pid: Int32) {
-        lock.lock()
-        let shouldKill = wantsCancel
-            && process?.processIdentifier == pid
-            && process?.isRunning == true
-        lock.unlock()
-        if shouldKill {
-            Darwin.kill(pid, SIGKILL)
-        }
-    }
-}
-
-private final class SFTPTransferOperationState: @unchecked Sendable {
-    private let lock = NSLock()
-    private var finished = false
-
-    func markFinished() {
-        lock.lock()
-        finished = true
-        lock.unlock()
-    }
-
-    var isFinished: Bool {
+    private func forceKillIfNeeded(_ running: Process) {
         lock.lock()
         defer { lock.unlock() }
-        return finished
+        if wantsCancel, process === running, running.isRunning {
+            let pid = running.processIdentifier
+            Darwin.kill(pid, SIGKILL)
+        }
     }
 }
 
@@ -274,7 +307,10 @@ struct SFTPTransferRequest: @unchecked Sendable {
 
     let item: SFTPTransferItem
     var remoteTarget: RemoteTarget? = nil
-    let operation: @Sendable (_ resume: Bool, _ control: SFTPProcessControl) throws -> Void
+    var sourceSessionID: UUID? = nil
+    var editorFailure: (@MainActor @Sendable (String) -> Void)? = nil
+    // A retry identifies an attempt. It never authorizes appending to a partial file.
+    let operation: @Sendable (_ retry: Bool, _ control: SFTPProcessControl) throws -> Void
     let progressProbe: @Sendable () -> Int64?
     let completion: @MainActor @Sendable () -> Void
 }
@@ -289,12 +325,16 @@ final class SFTPTransferQueue: ObservableObject {
     private var requests: [UUID: SFTPTransferRequest] = [:]
     private var controls: [UUID: SFTPProcessControl] = [:]
     private var worker: Task<Void, Never>?
-    private var startedRequests: Set<UUID> = []
+    // Only one read-only size lookup per queue, even if the previous one is slow.
+    private var probeInFlight = false
+    private var retries: Set<UUID> = []
     // A panel owns a queue, but the same destination can be visible in another tab.
     private static let queues = NSHashTable<SFTPTransferQueue>.weakObjects()
     private var superseded: Set<UUID> = []
     private var executing: SFTPTransferRequest?
+    private var activeRename: (control: SFTPProcessControl, paths: [SFTPTransferRequest.RemoteTarget])?
     var remoteProfileID: UUID?
+    private(set) var sessionID = UUID()
 
     init() {
         Self.queues.add(self)
@@ -311,8 +351,8 @@ final class SFTPTransferQueue: ObservableObject {
     private var pendingRequests: [SFTPTransferRequest] {
         Self.queues.allObjects.flatMap { queue in
             var pending = queue.items.compactMap { $0.phase.isTerminal ? nil : queue.requests[$0.id] }
-            // Another worker can still be stopping after Cancel or Clear finished.
-            if queue !== self, let executing = queue.executing,
+            // Even our own worker can still be stopping after Cancel or Clear finished.
+            if let executing = queue.executing,
                !pending.contains(where: { $0.item.id == executing.item.id }) {
                 pending.append(executing)
             }
@@ -328,11 +368,44 @@ final class SFTPTransferQueue: ObservableObject {
 
     func pendingRemoteNames(for profileID: UUID, in directory: String) -> Set<String> {
         let key = SFTPService.remoteDirectoryKey(directory)
-        return Set(pendingRequests.compactMap { request in
-            guard let target = request.remoteTarget,
-                  target.profileID == profileID, target.directory == key else { return nil }
+        let paths = pendingRequests.compactMap(\.remoteTarget) + Self.queues.allObjects.flatMap { $0.activeRename?.paths ?? [] }
+        return Set(paths.compactMap { target in
+            guard target.profileID == profileID, target.directory == key else { return nil }
             return target.name
         })
+    }
+
+    // A rename owns both names until its subprocess exits, even on disconnect.
+    func reserveRename(for profileID: UUID, in directory: String, from name: String, to newName: String) -> SFTPProcessControl? {
+        guard profileID == remoteProfileID, activeRename == nil,
+              pendingRemoteNames(for: profileID, in: directory).isDisjoint(with: [name, newName])
+        else { return nil }
+        let key = SFTPService.remoteDirectoryKey(directory)
+        let paths: [SFTPTransferRequest.RemoteTarget] = [(profileID, key, name), (profileID, key, newName)]
+        let control = SFTPProcessControl()
+        activeRename = (control, paths)
+        for queue in Self.queues.allObjects {
+            for (id, older) in queue.requests {
+                if let target = older.remoteTarget, paths.contains(where: { $0 == target }) {
+                    queue.superseded.insert(id)
+                }
+            }
+        }
+        return control
+    }
+
+    func finishRename(_ control: SFTPProcessControl, succeeded: Bool) {
+        guard let activeRename, activeRename.control === control else { return }
+        self.activeRename = nil
+        if succeeded {
+            for target in activeRename.paths { publishWrite(UUID(), target: target) }
+        }
+    }
+
+    private func publishWrite(_ id: UUID, target: SFTPTransferRequest.RemoteTarget) {
+        for queue in Self.queues.allObjects where queue === self || queue.remoteProfileID == target.profileID {
+            queue.completedRemoteWrites.send((id, target))
+        }
     }
 
     // Remember reuse on the old request. The newer queue can be cleared or closed
@@ -354,7 +427,9 @@ final class SFTPTransferQueue: ObservableObject {
         // Replace can overwrite an existing file, but cannot preempt another
         // worker. Check before invalidating any earlier retry, even after Clear.
         let queues = Self.queues.allObjects
-        for queue in queues where queue !== self {
+        for queue in queues {
+            if let target = request.remoteTarget,
+               queue.activeRename?.paths.contains(where: { $0 == target }) == true { return false }
             if let executing = queue.executing, matches(executing) { return false }
             for item in queue.items where !item.phase.isTerminal {
                 if let pending = queue.requests[item.id], matches(pending) { return false }
@@ -378,11 +453,12 @@ final class SFTPTransferQueue: ObservableObject {
             var blocked = request.item
             blocked.phase = .failed
             blocked.errorMessage = UpdateLocalization.text(
-                ru: "В другой вкладке идёт передача по этому пути. Дождитесь её завершения и выберите файл заново.",
-                en: "Another tab is transferring to this path. Wait for it to finish, then select the file again."
+                ru: "По этому пути уже идёт передача. Дождитесь её завершения и выберите файл заново.",
+                en: "A transfer already uses this path. Wait for it to finish, then select the file again."
             )
             superseded.insert(blocked.id)
             items.append(blocked)
+            if let message = blocked.errorMessage { request.editorFailure?(message) }
             return
         }
         requests[request.item.id] = request
@@ -392,7 +468,7 @@ final class SFTPTransferQueue: ObservableObject {
 
     func pause(_ id: UUID) {
         guard let index = index(of: id), items[index].phase == .running else { return }
-        controls[id]?.pause()
+        guard controls[id]?.pause() != false else { return }
         items[index].phase = .paused
     }
 
@@ -404,14 +480,28 @@ final class SFTPTransferQueue: ObservableObject {
 
     func cancel(_ id: UUID) {
         guard let index = index(of: id), !items[index].phase.isTerminal else { return }
-        controls[id]?.cancel()
+        guard controls[id]?.cancel() != false else { return }
+        let partial = items[index].isFolderUpload && items[index].phase.isInFlight
         items[index].phase = .cancelled
-        items[index].errorMessage = nil
+        items[index].errorMessage = partial ? UpdateLocalization.text(
+            ru: "Часть файлов могла сохраниться. Проверьте папку на сервере перед повтором.",
+            en: "Some files may have been saved. Check the remote folder before retrying."
+        ) : nil
+        if let failed = requests[id]?.editorFailure {
+            requests.removeValue(forKey: id)
+            failed(UpdateLocalization.text(
+                ru: "Сохранение отменено. Черновик остался в редакторе.",
+                en: "Save cancelled. Your draft is still in the editor."
+            ))
+        }
     }
 
     private func destinationReused(at index: Int) -> Bool {
         let item = items[index]
         if superseded.contains(item.id) { return true }
+        // Retrying our own still-stopping operation is serialized by runNext.
+        // A different claim would already have superseded it.
+        if executing?.item.id == item.id { return false }
         if item.direction == .download {
             let target = URL(fileURLWithPath: item.destination, isDirectory: false)
             return pendingDownloads(in: target.deletingLastPathComponent()).contains(target)
@@ -422,6 +512,7 @@ final class SFTPTransferQueue: ObservableObject {
 
     func retry(_ id: UUID) {
         guard let index = index(of: id),
+              !items[index].isEditorSave,
               items[index].phase == .failed || items[index].phase == .cancelled
         else { return }
         guard !destinationReused(at: index) else {
@@ -431,8 +522,17 @@ final class SFTPTransferQueue: ObservableObject {
             )
             return
         }
+        guard requests[id] != nil else {
+            items[index].errorMessage = UpdateLocalization.text(
+                ru: "Подключение изменилось. Выберите файл заново.",
+                en: "The connection changed. Select the file again."
+            )
+            return
+        }
+        retries.insert(id)
         items[index].phase = .queued
         items[index].errorMessage = nil
+        items[index].transferredBytes = 0
         items[index].bytesPerSecond = 0
         startWorkerIfNeeded()
     }
@@ -447,14 +547,32 @@ final class SFTPTransferQueue: ObservableObject {
     }
 
     func cancelAll() {
+        activeRename?.control.cancel()
         for item in items where !item.phase.isTerminal { cancel(item.id) }
+    }
+
+    // Drop closures capturing old connection settings, including bridges queued in another pane.
+    // An executing operation retains its path reservation through commit or cancellation.
+    func endSession() {
+        activeRename?.control.cancel()
+        let retired = sessionID
+        sessionID = UUID()
+        for queue in Self.queues.allObjects {
+            let ids = queue.requests.values.compactMap { request in
+                queue === self || request.sourceSessionID == retired ? request.item.id : nil
+            }
+            for id in ids {
+                queue.cancel(id)
+                queue.requests.removeValue(forKey: id)
+            }
+        }
     }
 
     func clearFinished() {
         let finished = Set(items.filter { $0.phase.isTerminal }.map(\.id))
         items.removeAll { finished.contains($0.id) }
         for id in finished {
-            startedRequests.remove(id)
+            retries.remove(id)
             superseded.remove(id)
             requests.removeValue(forKey: id)
             controls.removeValue(forKey: id)
@@ -473,8 +591,7 @@ final class SFTPTransferQueue: ObservableObject {
         defer { worker = nil }
         while let next = items.first(where: { $0.phase == .queued })?.id {
             guard let request = requests[next], let itemIndex = index(of: next) else { continue }
-            // A cancelled queue entry that never ran owns no partial file.
-            let isResume = !startedRequests.insert(next).inserted || items[itemIndex].transferredBytes > 0
+            let isRetry = retries.contains(next)
             let control = SFTPProcessControl()
             controls[next] = control
             executing = request
@@ -482,33 +599,12 @@ final class SFTPTransferQueue: ObservableObject {
             items[itemIndex].errorMessage = nil
             let started = Date()
 
-            let operationState = SFTPTransferOperationState()
-            let operation = Task.detached(priority: .userInitiated) {
-                defer { operationState.markFinished() }
-                try request.operation(isResume, control)
-            }
-            while !operationState.isFinished {
-                let elapsed = Date().timeIntervalSince(started)
-                let phase = index(of: next).map { items[$0].phase } ?? .cancelled
-
-                if SFTPTransferPollPolicy.shouldProbe(phase: phase) {
-                    // Progress probes may perform filesystem or SFTP I/O. Never run
-                    // them on MainActor: a slow stat/list request used to freeze row
-                    // selection and make the progress UI appear stuck.
-                    let measured = await Task.detached(priority: .utility) {
-                        request.progressProbe()
-                    }.value
-                    updateProgress(next, request: request, started: started, measured: measured)
-                }
-
-                let delay = SFTPTransferPollPolicy.delayMilliseconds(
-                    elapsed: elapsed,
-                    phase: phase
-                )
-                try? await Task.sleep(for: .milliseconds(delay))
-            }
-
-            let result = await operation.result
+            let polling = pollProgress(for: next, control: control, started: started, probe: request.progressProbe)
+            let result = await Task.detached(priority: .userInitiated) {
+                try control.checkCancellation()
+                try request.operation(isRetry, control)
+            }.result
+            polling.cancel()
             executing = nil
             controls.removeValue(forKey: next)
             // Cancel → Retry can requeue the same ID while the old process is exiting.
@@ -516,28 +612,66 @@ final class SFTPTransferQueue: ObservableObject {
             guard let current = index(of: next), items[current].phase.isInFlight else { continue }
             switch result {
             case .success:
-                updateProgress(next, request: request, started: started, measured: nil, completed: true)
+                updateProgress(next, started: started, measured: nil, completed: true)
                 items[current].phase = .completed
                 items[current].errorMessage = nil
+                // A commit can finish after its originating pane has closed.
+                // Peers still need to invalidate their old directory listings.
                 if let target = request.remoteTarget {
-                    for queue in Self.queues.allObjects where queue === self || queue.remoteProfileID == target.profileID {
-                        queue.completedRemoteWrites.send((next, target))
-                    }
+                    publishWrite(next, target: target)
                 }
+                guard requests[next] != nil else { continue }
+                if request.item.isEditorSave { requests.removeValue(forKey: next) }
                 request.completion()
                 if request.item.direction == .download {
                     completedDownloads.send(URL(fileURLWithPath: request.item.destination, isDirectory: false))
                 }
             case .failure(let error):
                 items[current].phase = .failed
-                items[current].errorMessage = error.localizedDescription
+                let message = SFTPFolderFailure.visible(error.localizedDescription)
+                items[current].errorMessage = message
+                if let failed = requests[next]?.editorFailure {
+                    requests.removeValue(forKey: next)
+                    failed(message)
+                }
+            }
+        }
+    }
+
+    private func pollProgress(
+        for id: UUID,
+        control: SFTPProcessControl,
+        started: Date,
+        probe: @escaping @Sendable () -> Int64?
+    ) -> Task<Void, Never> {
+        Task { [weak self] in
+            while !Task.isCancelled, let index = self?.index(of: id) {
+                guard let phase = self?.items[index].phase, phase.isInFlight else { return }
+                // A short transfer needs no extra SSH request.
+                let delay = SFTPTransferPollPolicy.delayMilliseconds(
+                    elapsed: Date().timeIntervalSince(started), phase: phase
+                )
+                do { try await Task.sleep(for: .milliseconds(delay)) }
+                catch { return }
+
+                guard !Task.isCancelled, self?.controls[id] === control else { return }
+                guard let current = self?.index(of: id),
+                      let phase = self?.items[current].phase,
+                      SFTPTransferPollPolicy.shouldProbe(phase: phase),
+                      self?.probeInFlight == false else { continue }
+
+                self?.probeInFlight = true
+                let measured = await Task.detached(priority: .utility, operation: probe).value
+                self?.probeInFlight = false
+                // An immediate retry reuses the row's UUID, but never the process control.
+                guard !Task.isCancelled, self?.controls[id] === control else { return }
+                self?.updateProgress(id, started: started, measured: measured)
             }
         }
     }
 
     private func updateProgress(
         _ id: UUID,
-        request: SFTPTransferRequest,
         started: Date,
         measured: Int64?,
         completed: Bool = false

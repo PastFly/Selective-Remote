@@ -333,7 +333,54 @@ enum SFTPWorkspaceCompactPane: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
+struct SFTPConflictPolicyPicker: View {
+    @ObservedObject var language: AppLanguageStore
+    @Binding var selection: SFTPConflictPolicy
+
+    var body: some View {
+        let current = language.selection
+        Picker("При совпадении имён", selection: $selection) {
+            ForEach(SFTPConflictPolicy.allCases) { policy in
+                Text(policy.title(language: current)).tag(policy)
+            }
+        }
+        // Rebuild the native menu on a language change, keeping the queue's selection.
+        .id(current)
+        .labelsHidden()
+        .frame(maxWidth: 180)
+    }
+}
+
+struct SFTPWorkspaceRegions<Files: View, Transfers: View>: View {
+    @ViewBuilder let files: (Bool) -> Files
+    @ViewBuilder let transfers: (CGFloat) -> Transfers
+
+    var body: some View {
+        GeometryReader { available in
+            let compact = AdaptiveWorkspaceLayout.usesSingleSFTPPane(width: available.size.width)
+            // The 160-point list also needs the pane header, large navigation
+            // controls, path, filter, column headings and status. Give the
+            // compact switcher its own space above that panel.
+            let paneHeight: CGFloat = 428
+            let fileHeight = paneHeight + (compact ? 40 : 0)
+            let queueHeight = min(220, max(88, available.size.height - fileHeight - 36))
+            VStack(spacing: 10) {
+                GeometryReader { viewport in
+                    ScrollView(.vertical) {
+                        files(compact)
+                            .frame(maxWidth: .infinity, idealHeight: max(fileHeight, viewport.size.height))
+                    }
+                    .scrollBounceBehavior(.basedOnSize)
+                }
+
+                transfers(queueHeight)
+            }
+        }
+    }
+}
+
 struct SFTPWorkspaceView: View {
+    @ObservedObject private var language = AppLanguageStore.shared
     @EnvironmentObject private var appModel: AppModel
     @ObservedObject var workspace: SFTPWorkspaceModel
 
@@ -356,18 +403,11 @@ struct SFTPWorkspaceView: View {
             workspaceTabBar
 
             let tab = workspace.selectedTab
-            GeometryReader { proxy in
-                workspacePanes(
-                    tab,
-                    compact: AdaptiveWorkspaceLayout.usesSingleSFTPPane(
-                        width: proxy.size.width
-                    )
-                )
+            SFTPWorkspaceRegions { compact in
+                workspacePanes(tab, compact: compact)
+            } transfers: { height in
+                transferSummary(tab, maxHeight: height)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .layoutPriority(1)
-
-            transferSummary(tab)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .sheet(item: $connectionRequest) { request in
@@ -615,7 +655,7 @@ struct SFTPWorkspaceView: View {
     }
 
     @ViewBuilder
-    private func transferSummary(_ tab: SFTPWorkspaceTab) -> some View {
+    private func transferSummary(_ tab: SFTPWorkspaceTab, maxHeight: CGFloat) -> some View {
         let panes = [tab.left, tab.right]
         let queuesWithItems = panes.filter { !$0.session.transfers.items.isEmpty }
         if !queuesWithItems.isEmpty {
@@ -629,16 +669,10 @@ struct SFTPWorkspaceView: View {
                                     Label(pane.displayTitle, systemImage: pane.systemImage)
                                         .font(.caption.weight(.semibold))
                                     Spacer()
-                                    Picker("При совпадении имён", selection: Binding(
+                                    SFTPConflictPolicyPicker(language: language, selection: Binding(
                                         get: { queue.conflictPolicy },
                                         set: { queue.conflictPolicy = $0 }
-                                    )) {
-                                        ForEach(SFTPConflictPolicy.allCases) { policy in
-                                            Text(policy.title).tag(policy)
-                                        }
-                                    }
-                                    .labelsHidden()
-                                    .frame(maxWidth: 180)
+                                    ))
 
                                     if queue.items.contains(where: { $0.phase == .paused }) {
                                         Button("Продолжить все", systemImage: "play.fill") {
@@ -676,7 +710,7 @@ struct SFTPWorkspaceView: View {
                     }
                     .padding(.top, 7)
                 }
-                .frame(maxHeight: 220)
+                .frame(maxHeight: maxHeight)
             } label: {
                 let active = panes.reduce(0) { $0 + $1.session.transfers.activeCount }
                 Label(
@@ -727,24 +761,32 @@ struct SFTPWorkspaceView: View {
                 }
 
                 HStack(spacing: 5) {
-                    Text(item.progressText)
+                    Text(item.progressText(language: language.selection))
                     if let fraction = item.fractionCompleted {
                         Text("· \(Int((fraction * 100).rounded()))%")
                     }
-                    if let speed = item.speedText {
+                    if let speed = item.speedText(language: language.selection) {
                         Text("· \(speed)")
                     }
                     if let eta = item.etaText {
                         Text("· ETA \(eta)")
                     }
-                    if let error = item.errorMessage {
-                        Text("· \(error)")
+                    if !item.isFolderUpload, let error = item.errorMessage {
+                        Text("· \(SFTPFolderFailure.visible(error))")
                             .foregroundStyle(.red)
                             .lineLimit(1)
                     }
                 }
                 .font(.caption)
                 .foregroundStyle(.secondary)
+
+                if item.isFolderUpload, let error = item.errorMessage {
+                    Text(verbatim: SFTPFolderFailure.visible(error))
+                        .font(.caption)
+                        .foregroundStyle(.primary)
+                        .lineLimit(4)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
 
             switch item.phase {
@@ -755,8 +797,10 @@ struct SFTPWorkspaceView: View {
                 Button("Продолжить", systemImage: "play.fill") { queue.resume(item.id) }
                     .labelStyle(.iconOnly)
             case .failed, .cancelled:
-                Button("Повторить", systemImage: "arrow.clockwise") { queue.retry(item.id) }
-                    .labelStyle(.iconOnly)
+                if !item.isEditorSave {
+                    Button("Повторить", systemImage: "arrow.clockwise") { queue.retry(item.id) }
+                        .labelStyle(.iconOnly)
+                }
             default:
                 EmptyView()
             }
@@ -917,7 +961,8 @@ struct SFTPWorkspaceView: View {
                 entries,
                 from: source.session.remote.currentPath,
                 sourceSettings: sourceSettings,
-                destinationSettings: destinationSettings
+                destinationSettings: destinationSettings,
+                sourceSessionID: source.session.transfers.sessionID
             )
 
         case (.empty, _):
@@ -1075,6 +1120,7 @@ private struct SFTPWorkspacePaneView: View {
 }
 
 private struct SFTPWorkspaceLocalPaneView: View {
+    @ObservedObject private var language = AppLanguageStore.shared
     @ObservedObject var model: SFTPLocalBrowserModel
     let remoteSource: SFTPBrowserSession?
     let remoteSourcePaneID: UUID?
@@ -1146,7 +1192,7 @@ private struct SFTPWorkspaceLocalPaneView: View {
                         ownerText: entry.ownerText,
                         permissions: entry.permissions,
                         modifiedText: entry.modifiedText,
-                        sizeText: entry.sizeText
+                        sizeText: entry.sizeText(language: language.selection)
                     )
                     .tag(entry.id)
                     .contentShape(Rectangle())
@@ -1500,7 +1546,7 @@ private struct SFTPWorkspaceLocalPaneView: View {
            !source.remote.isBusy,
            !model.isBusy {
             for provider in remoteProviders {
-                let handler = SFTPMainActorValueHandler<SFTPRemoteDragPayload> { payload in
+                let handler = SFTPMainActorValueHandler<SFTPRemoteDragPayload>(session: source) { payload in
                     source.remote.download(
                         payload: payload,
                         to: destination,
@@ -1522,7 +1568,7 @@ private struct SFTPWorkspaceLocalPaneView: View {
         }
         if !stringProviders.isEmpty {
   for provider in stringProviders {
-      let handler = SFTPMainActorValueHandler<String> { value in
+      let handler = SFTPMainActorValueHandler<String>(session: remoteSource) { value in
           _ = acceptInternalRemoteDrag(
               [value],
               destination: destination
@@ -1554,6 +1600,7 @@ private struct SFTPWorkspaceLocalPaneView: View {
 }
 
 private struct SFTPWorkspaceRemotePaneView: View {
+    @ObservedObject private var language = AppLanguageStore.shared
     @ObservedObject var session: SFTPBrowserSession
     let paneID: UUID
     let remoteSource: SFTPBrowserSession?
@@ -1567,7 +1614,7 @@ private struct SFTPWorkspaceRemotePaneView: View {
     @State private var showsNewFolder = false
     @State private var showsNewFile = false
     @State private var deleteEntries: [SFTPRemoteEntry] = []
-    @State private var renameEntry: SFTPRemoteEntry?
+    @State private var renameEntry: (entry: SFTPRemoteEntry, directory: String, sessionID: UUID)?
     @State private var renameText = ""
     @State private var showsRenamePrompt = false
     @State private var propertiesTarget: SFTPPropertiesTarget?
@@ -1639,7 +1686,7 @@ private struct SFTPWorkspaceRemotePaneView: View {
                             ownerText: entry.ownerText,
                             permissions: entry.permissions,
                             modifiedText: entry.modifiedText,
-                            sizeText: entry.sizeText
+                            sizeText: entry.sizeText(language: language.selection)
                         )
                         .tag(entry.id)
                         .contentShape(Rectangle())
@@ -1777,9 +1824,11 @@ private struct SFTPWorkspaceRemotePaneView: View {
         .alert("Переименовать", isPresented: $showsRenamePrompt) {
             TextField("Новое имя", text: $renameText)
             Button("Переименовать") {
-                guard let settings = session.settings, let renameEntry else { return }
-                remote.rename(renameEntry, to: renameText, settings: settings)
-                self.renameEntry = nil
+                defer { self.renameEntry = nil }
+                guard let settings = session.settings, let renameEntry,
+                      renameEntry.sessionID == session.transfers.sessionID,
+                      renameEntry.directory == remote.currentPath else { return }
+                remote.rename(renameEntry.entry, to: renameText, settings: settings)
             }
             Button("Отмена", role: .cancel) {
                 renameEntry = nil
@@ -1824,7 +1873,7 @@ private struct SFTPWorkspaceRemotePaneView: View {
             get: { remote.editorDocument },
             set: { if $0 == nil { remote.editorDocument = nil } }
         )) { document in
-            SFTPRemoteEditorView(document: document) { text in
+            SFTPRemoteEditorView(document: document, model: remote) { text in
                 guard let settings = session.settings else { return }
                 remote.save(document, text: text, settings: settings)
             }
@@ -1944,7 +1993,7 @@ private struct SFTPWorkspaceRemotePaneView: View {
         Button("Переименовать…", systemImage: "pencil") {
             let entries = actionEntries(for: entry)
             guard entries.count == 1 else { return }
-            renameEntry = entries[0]
+            renameEntry = (entries[0], remote.currentPath, session.transfers.sessionID)
             renameText = entries[0].name
             showsRenamePrompt = true
         }
@@ -2026,6 +2075,7 @@ private struct SFTPWorkspaceRemotePaneView: View {
             from: source.remote.currentPath,
             sourceSettings: sourceSettings,
             destinationSettings: destinationSettings,
+            sourceSessionID: source.transfers.sessionID,
             to: destinationDirectory
         )
         return true
@@ -2036,12 +2086,13 @@ private struct SFTPWorkspaceRemotePaneView: View {
         to destinationDirectory: String,
         destinationSettings: SSHConnectionSettings
     ) -> Bool {
+        guard session.settings == destinationSettings else { return false }
         let fileProviders = providers.filter {
   $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier)
         }
         if !fileProviders.isEmpty {
   for provider in fileProviders {
-      let handler = SFTPMainActorValueHandler<URL> { url in
+      let handler = SFTPMainActorValueHandler<URL>(session: session) { url in
           remote.upload(
               localURLs: [url],
               to: destinationDirectory,
@@ -2063,7 +2114,7 @@ private struct SFTPWorkspaceRemotePaneView: View {
         }
         guard !stringProviders.isEmpty else { return false }
         for provider in stringProviders {
-  let handler = SFTPMainActorValueHandler<String> { value in
+  let handler = SFTPMainActorValueHandler<String>(session: session, source: remoteSource) { value in
       _ = acceptInternalRemoteDrag(
           [value],
           to: destinationDirectory,
@@ -2644,8 +2695,9 @@ private func sftpWorkspaceStatus(_ message: String, error: String?) -> some View
         if let error {
             Image(systemName: "exclamationmark.triangle.fill")
                 .foregroundStyle(.orange)
-            Text(error)
-                .foregroundStyle(.orange)
+            Text(verbatim: SFTPFolderFailure.visible(error))
+                .foregroundStyle(.primary)
+                .lineLimit(2)
         } else {
             Text(message)
                 .foregroundStyle(.secondary)

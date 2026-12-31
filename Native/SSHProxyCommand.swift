@@ -192,6 +192,15 @@ struct SSHProxyCommandMain {
             "-W", "\(args[4]):\(targetPort)"
         ]
         let isolatedWorkspace = args.count == 12
+        var environment = ProcessInfo.processInfo.environment
+        if environment.removeValue(forKey: "SELECTIVEREMOTE_SFTP_OWNED_MASTER") == "1" {
+            // A forwarding child must exit with this master's pipe, never
+            // persist or borrow a user's independent terminal connection.
+            childArguments += ["-o", "ForkAfterAuthentication=no", "-o", "ControlPersist=no", "-o", "ConnectTimeout=15"]
+            if args[10].isEmpty {
+                childArguments += ["-S", "none", "-o", "ControlMaster=no"]
+            }
+        }
         if isolatedWorkspace {
             guard args[10].hasPrefix("/") else { die("workspace jump trust file unavailable") }
             childArguments += ["-F", "/dev/null", "-o", "IdentityFile=none", "-o", "UseKeychain=no"]
@@ -221,7 +230,6 @@ struct SSHProxyCommandMain {
         }
         childArguments.append(args[2])
         process.arguments = childArguments
-        var environment = ProcessInfo.processInfo.environment
         environment.removeValue(forKey: "SELECTIVEREMOTE_ASKPASS_SECRET_FILE")
         environment.removeValue(forKey: "SELECTIVEREMOTE_ASKPASS_CREDENTIAL_IDENTITY")
         environment.removeValue(forKey: "SELECTIVEREMOTE_TERMINAL_PASSWORD_STATE_FILE")

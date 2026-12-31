@@ -1,6 +1,7 @@
 /* Selective Remote — Russian localization for English source keys and 0.21.5 UX */
 "Connection Center" = "Центр подключений";
 "Forwarding" = "Туннели";
+"Runtime state из существующих SSH tunnel processes" = "Состояние SSH-туннелей";
 "Keychain" = "Связка ключей";
 "Terminal" = "Терминал";
 "Profile" = "Профиль";

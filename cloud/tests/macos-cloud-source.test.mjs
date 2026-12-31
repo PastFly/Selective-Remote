@@ -230,7 +230,7 @@ test("macOS groups Cloud and Settings in the sidebar footer and preserves outlin
   assert.doesNotMatch(content, /sidebarCloudExpanded|Облачные сервисы/u);
   assert.match(service, /english \? "Sync Center" : "Центр синхронизации"/u);
   assert.match(service, /english \? "Cloud Management" : "Управление Cloud"/u);
-  assert.match(content, /private func openCloudManagement\(\) \{\s*refreshCloudSessionAvailability \{ available in\s*if available \{ openWindow\(id: SelectiveRemoteWindowID\.teams\) \}/u);
+  assert.match(content, /private func openCloudManagement\(\) \{\s*refreshCloudSessionAvailability\(userInitiated: true\) \{ available in\s*if available \{ openWindow\(id: SelectiveRemoteWindowID\.teams\) \}/u);
   assert.match(content, /SelectiveRemote\.personal-host\.expanded-folders\.v1/u);
   assert.match(hosts, /SelectiveRemote\.team-host\.expanded-teams\.v1/u);
   assert.match(hosts, /SelectiveRemote\.team-host\.expanded-folders\.v1/u);
@@ -454,7 +454,9 @@ test("macOS Team Hosts expose nested shared folders, tags, filtering, and drag-a
   assert.match(hosts, /moveTeamItem/u);
   assert.match(hosts, /SelectiveRemoteHostFolderOrganizer\.move/u);
   assert.match(tree, /SelectiveRemoteTeamHostOutlineItem/u);
-  assert.match(tree, /"\\\(parent\)\/\\\(component\)"/u);
+  assert.match(tree, /groupedChildFolders\(parent: parent, entries: entries\) \{ \$0\.profile\.folderOrderPath \}/u);
+  assert.match(tree, /let prefix = parent\.isEmpty \? "" : "\\\(parent\)\/"/u);
+  assert.match(tree, /prefix \+ \$0\.key, \$0\.value/u);
   assert.match(editor, /Теги через запятую/u);
   assert.match(editor, /Папка/u);
   assert.match(editor, /profile\.group = folder/u);

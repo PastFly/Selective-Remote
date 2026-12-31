@@ -80,15 +80,29 @@ func runtimeSummaryCardsAllowTwoLineTitles() throws {
         .deletingLastPathComponent()
         .deletingLastPathComponent()
         .deletingLastPathComponent()
-    for relativePath in [
-        "Sources/SelectiveRemote/ConnectionCenter.swift",
-        "Sources/SelectiveRemote/ForwardingManager.swift",
-    ] {
+    func titleModifiers(in file: String, title: String) throws -> String {
         let source = try String(
-            contentsOf: projectRoot.appendingPathComponent(relativePath),
+            contentsOf: projectRoot.appendingPathComponent("Sources/SelectiveRemote/\(file).swift"),
             encoding: .utf8
         )
-        #expect(source.contains(".lineLimit(2)"))
-        #expect(source.contains(".minimumScaleFactor(0.82)"))
+        let start = try #require(source.range(of: "func statCard("))
+        let body = source[start.upperBound...]
+        let end = try #require(body.range(of: "\n    }"))
+        let card = body[..<end.lowerBound]
+        let label = try #require(card.range(of: title))
+        // Stop at the next view. The detail label has its own fixedSize.
+        return card[label.upperBound...].split(separator: "\n")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .prefix { $0.hasPrefix(".") || $0.hasPrefix("#") }
+            .joined()
+            .filter { !$0.isWhitespace }
     }
+
+    let center = try titleModifiers(in: "ConnectionCenter", title: "Text(LocalizedStringKey(title))")
+    #expect(center.contains(".lineLimit(2)"))
+    #expect(center.contains(".minimumScaleFactor(0.82)"))
+
+    let forwarding = try titleModifiers(in: "ForwardingManager", title: "Text(title)")
+    #expect(forwarding.contains(".fixedSize(horizontal:false,vertical:true)"))
+    #expect(forwarding.range(of: #"\.lineLimit\((?:1?\.\.\.)?1[),]"#, options: .regularExpression) == nil)
 }

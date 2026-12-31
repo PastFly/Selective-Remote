@@ -4,6 +4,14 @@ enum QuickConnectAction {
     case terminal
     case sftp
     case connect
+
+    func isSupported(by type: ConnectionType) -> Bool {
+        switch self {
+        case .terminal: type != .rdp
+        case .sftp: type == .ssh
+        case .connect: type == .rdp
+        }
+    }
 }
 
 struct QuickConnectView: View {
@@ -36,40 +44,6 @@ struct QuickConnectView: View {
             .sorted {
                 $0.friendlyName.localizedStandardCompare($1.friendlyName) == .orderedAscending
             }
-    }
-
-    private var matchingProfiles: [ConnectionProfile] {
-        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        let source = model.profiles.sorted {
-            if $0.isFavorite != $1.isFavorite { return $0.isFavorite }
-            let left = $0.lastConnectedAt ?? .distantPast
-            let right = $1.lastConnectedAt ?? .distantPast
-            if left != right { return left > right }
-            return $0.friendlyName.localizedStandardCompare($1.friendlyName) == .orderedAscending
-        }
-        guard !needle.isEmpty else { return Array(source.prefix(12)) }
-        return source.filter {
-            $0.friendlyName.localizedCaseInsensitiveContains(needle)
-                || $0.host.localizedCaseInsensitiveContains(needle)
-                || $0.username.localizedCaseInsensitiveContains(needle)
-                || $0.group.localizedCaseInsensitiveContains(needle)
-        }
-    }
-
-    private var matchingConfigHosts: [SSHConfigHost] {
-        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        let importedAliases = Set(
-            model.profiles
-                .filter { $0.connectionType == .ssh }
-                .map { $0.host.lowercased() }
-        )
-        let source = configHosts.filter { !importedAliases.contains($0.alias.lowercased()) }
-        guard !needle.isEmpty else { return Array(source.prefix(8)) }
-        return source.filter {
-            $0.alias.localizedCaseInsensitiveContains(needle)
-                || $0.hostName.localizedCaseInsensitiveContains(needle)
-                || $0.user.localizedCaseInsensitiveContains(needle)
-        }
     }
 
     private var availableIdentityKeys: [SSHKeyRecord] {
@@ -131,6 +105,7 @@ struct QuickConnectView: View {
         let isEmpty = query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let showRecent = isEmpty && !recentTargets.isEmpty
         let selectedID = results.highlightedID(highlightedWorksetID)
+        let hosts = QuickConnectHostSearch(query: query, profiles: model.profiles, configHosts: configHosts)
         return List {
             if let target = results.directTarget { directConnectionSection(target) }
             if !results.matches.isEmpty {
@@ -148,10 +123,10 @@ struct QuickConnectView: View {
                 }
             }
             if showRecent { recentSection }
-            if !matchingProfiles.isEmpty { profilesSection }
-            if !matchingConfigHosts.isEmpty { configSection }
+            if !hosts.profiles.isEmpty { profilesSection(hosts.profiles) }
+            if !hosts.configHosts.isEmpty { configSection(hosts.configHosts) }
             if results.matches.isEmpty, results.directTarget == nil, !showRecent,
-               matchingProfiles.isEmpty, matchingConfigHosts.isEmpty {
+               hosts.profiles.isEmpty, hosts.configHosts.isEmpty {
                 ContentUnavailableView(
                     isEmpty
                         ? UpdateLocalization.text(ru: "Нет сохранённых подключений", en: "No saved connections")
@@ -395,9 +370,9 @@ struct QuickConnectView: View {
         }
     }
 
-    private var profilesSection: some View {
+    private func profilesSection(_ profiles: [ConnectionProfile]) -> some View {
         Section(UpdateLocalization.text(ru: "Подключения", en: "Connections")) {
-            ForEach(matchingProfiles) { profile in
+            ForEach(profiles) { profile in
                 HStack(spacing: 12) {
                     Image(systemName: profile.connectionType.systemImage)
                         .frame(width: 28, height: 28)
@@ -416,7 +391,7 @@ struct QuickConnectView: View {
                     }
                     Spacer()
                     if profile.connectionType != .rdp {
-                        Button("Terminal") { open(profile.id, .terminal) }
+                        Button(MainArea.terminal.title) { open(profile.id, .terminal) }
                             .buttonStyle(.bordered)
                         if profile.connectionType == .ssh {
                             Button("SFTP") { open(profile.id, .sftp) }
@@ -436,9 +411,9 @@ struct QuickConnectView: View {
         }
     }
 
-    private var configSection: some View {
+    private func configSection(_ hosts: [SSHConfigHost]) -> some View {
         Section("~/.ssh/config") {
-            ForEach(matchingConfigHosts) { host in
+            ForEach(hosts) { host in
                 HStack(spacing: 12) {
                     Image(systemName: "terminal.fill")
                         .foregroundStyle(.secondary)

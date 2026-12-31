@@ -56,6 +56,7 @@ enum TerminalWorkspaceInspectorCopy {
 private enum TerminalWorkspaceInspectorFeedback {
     case connectFirst
     case inserted
+    case multiline
     case sent(String)
     case copied
     case snippet(TerminalSnippetRunResult)
@@ -66,6 +67,11 @@ private enum TerminalWorkspaceInspectorFeedback {
             UpdateLocalization.text(ru: "Сначала подключите активную SSH-панель", en: "Connect the active SSH pane first")
         case .inserted:
             UpdateLocalization.text(ru: "Команда вставлена — её можно изменить перед запуском", en: "Command inserted — edit it before running")
+        case .multiline:
+            UpdateLocalization.text(
+                ru: "В команде несколько строк. Терминал может выполнить их при вставке. Скопируйте текст или выберите «Выполнить здесь».",
+                en: "Pasting multiple lines can run commands. Copy the text or choose Run Here."
+            )
         case let .sent(title):
             TerminalWorkspaceInspectorCopy.commandSent(to: title)
         case .copied:
@@ -82,12 +88,47 @@ private enum TerminalWorkspaceInspectorFeedback {
     }
 }
 
+struct TerminalInspectorSnippetSection: Identifiable {
+    let id: UUID
+    let name: String?
+    let snippets: [TerminalCommandTemplate]
+
+    static func sections(
+        groups: [TerminalSnippetGroup], snippets: [TerminalCommandTemplate], normalizedQuery: String
+    ) -> [Self] {
+        var seen = Set<UUID>()
+        let matches = snippets.filter {
+            seen.insert($0.id).inserted && (
+                normalizedQuery.isEmpty
+                    || $0.title.localizedLowercase.contains(normalizedQuery)
+                    || $0.command.localizedLowercase.contains(normalizedQuery)
+                    || $0.category.localizedLowercase.contains(normalizedQuery)
+            )
+        }
+        var remaining = Dictionary(grouping: matches, by: \.groupID)
+        // No Group is a library root, not a stored folder. Keep its identity separate from folder names.
+        let root = TerminalCommandTemplate.legacyUnassignedGroupID
+        let ungrouped = remaining.removeValue(forKey: root)
+        var result = groups.compactMap { group -> Self? in
+            guard let entries = remaining.removeValue(forKey: group.id) else { return nil }
+            return Self(id: group.id, name: group.name, snippets: entries)
+        }
+        if let ungrouped {
+            result.append(Self(id: root, name: nil, snippets: ungrouped))
+        }
+        return result
+    }
+}
+
 struct TerminalWorkspaceInspector: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.locale) private var locale
+    @Environment(\.controlActiveState) private var windowActivity
     @ObservedObject var store: TerminalCommandHistoryStore
 
     let mode: TerminalWorkspaceInspectorMode
     let profileID: UUID
+    let paneID: UUID
     let terminalTitle: String
     let sessionIsRunning: Bool
     let remoteContext: TerminalRemoteContextSnapshot
@@ -113,19 +154,8 @@ struct TerminalWorkspaceInspector: View {
         }
     }
 
-    private var snippets: [TerminalCommandTemplate] {
-        store.templates().filter {
-            normalizedQuery.isEmpty
-                || $0.title.localizedLowercase.contains(normalizedQuery)
-                || $0.command.localizedLowercase.contains(normalizedQuery)
-                || $0.category.localizedLowercase.contains(normalizedQuery)
-        }
-    }
-
     private var catalogEntries: [TerminalBuiltInCommand] {
-        TerminalBuiltInCommandCatalog.entries.filter { entry in
-            matchesQuery(entry)
-        }
+        Self.catalogEntries(locale: locale, normalizedQuery: normalizedQuery)
     }
 
     private var remoteEntries: [TerminalRemoteSuggestion] {
@@ -164,6 +194,7 @@ struct TerminalWorkspaceInspector: View {
             }
             Divider()
             content
+                .id(paneID)
             footer
         }
         .frame(minWidth: 330, idealWidth: 390, maxWidth: 440)
@@ -299,10 +330,43 @@ struct TerminalWorkspaceInspector: View {
         }
     }
 
+    // Invalidate only the gesture when its recipient or window changes during
+    // click recognition. Keep the scroll position and keyboard focus intact.
+    private struct ClickContext: Hashable {
+        let profile: UUID
+        let command: String
+        let locale: Locale
+        let activity: ControlActiveState
+        let running: Bool
+    }
+
+    // A Button plus a simultaneous double tap also inserted the command after running it.
+    // Wait for the click count before sending anything to the active shell.
+    private func commandAction<Label: View>(_ command: String, @ViewBuilder label: () -> Label) -> some View {
+        label()
+            .gesture(TapGesture(count: 2).exclusively(before: TapGesture()).onEnded { action in
+                switch action {
+                case .first: runCommand(command)
+                case .second: insertCommand(command)
+                }
+            })
+            .id(ClickContext(
+                profile: profileID, command: command, locale: locale,
+                activity: windowActivity, running: sessionIsRunning
+            ))
+            .focusable(interactions: .activate)
+            .onKeyPress(keys: [.space, .return], phases: .down) { _ in
+                insertCommand(command)
+                return .handled
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { insertCommand(command) }
+            .accessibilityAction(named: Text("Выполнить здесь")) { runCommand(command) }
+    }
+
     private func historyRow(_ entry: TerminalHistoryEntry) -> some View {
-        Button {
-            insertCommand(entry.command)
-        } label: {
+        commandAction(entry.command) {
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 5) {
                     Text(entry.command)
@@ -329,8 +393,6 @@ struct TerminalWorkspaceInspector: View {
             .background(rowBackground, in: RoundedRectangle(cornerRadius: 10))
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .simultaneousGesture(TapGesture(count: 2).onEnded { runCommand(entry.command) })
         .contextMenu {
             Button("Выполнить здесь", systemImage: "play.fill") { runCommand(entry.command) }
                 .disabled(!sessionIsRunning)
@@ -426,25 +488,27 @@ struct TerminalWorkspaceInspector: View {
         }
     }
 
-    private func commandRow(command: String, description: String, category: String) -> some View {
-        Button { insertCommand(command) } label: {
-            VStack(alignment: .leading, spacing: 5) {
-                Text(command)
-                    .font(.callout.monospaced())
-                    .foregroundStyle(.primary)
-                    .lineLimit(3)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                Text("\(category) · \(description)")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
-            }
-            .padding(10)
-            .background(rowBackground, in: RoundedRectangle(cornerRadius: 10))
-            .contentShape(Rectangle())
+    static func commandLabel(command: String, description: String, category: String) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(command)
+                .font(.callout.monospaced())
+                .foregroundStyle(.primary)
+                .lineLimit(3)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Text("\(category) · \(description)")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .lineLimit(2)
         }
-        .buttonStyle(.plain)
-        .simultaneousGesture(TapGesture(count: 2).onEnded { runCommand(command) })
+    }
+
+    private func commandRow(command: String, description: String, category: String) -> some View {
+        commandAction(command) {
+            Self.commandLabel(command: command, description: description, category: category)
+                .padding(10)
+                .background(rowBackground, in: RoundedRectangle(cornerRadius: 10))
+                .contentShape(Rectangle())
+        }
         .contextMenu {
             Button("Выполнить здесь", systemImage: "play.fill") { runCommand(command) }
                 .disabled(!sessionIsRunning)
@@ -468,7 +532,10 @@ struct TerminalWorkspaceInspector: View {
     private var snippetsContent: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 12) {
-                if snippets.isEmpty {
+                let sections = TerminalInspectorSnippetSection.sections(
+                    groups: store.snippetGroups(), snippets: store.templates(), normalizedQuery: normalizedQuery
+                )
+                if sections.isEmpty {
                     emptyState(
                         title: UpdateLocalization.text(ru: "Сниппеты не найдены", en: "No Snippets found"),
                         message: normalizedQuery.isEmpty
@@ -476,22 +543,22 @@ struct TerminalWorkspaceInspector: View {
                             : UpdateLocalization.text(ru: "Измените поисковый запрос.", en: "Change the search query.")
                     )
                 } else {
-                    ForEach(store.snippetGroups()) { group in
-                        let groupSnippets = snippets.filter { $0.groupID == group.id }
-                        if !groupSnippets.isEmpty {
-                            VStack(alignment: .leading, spacing: 7) {
-                                HStack {
-                                    Label(group.name, systemImage: "folder.fill")
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(.secondary)
-                                    Spacer()
-                                    Text("\(groupSnippets.count)")
-                                        .font(.caption2.monospacedDigit())
-                                        .foregroundStyle(.tertiary)
-                                }
-                                ForEach(groupSnippets) { snippet in
-                                    snippetRow(snippet)
-                                }
+                    ForEach(sections) { section in
+                        VStack(alignment: .leading, spacing: 7) {
+                            HStack {
+                                Label(
+                                    section.name ?? UpdateLocalization.text(ru: "Без группы", en: "No Group"),
+                                    systemImage: section.name == nil ? "curlybraces" : "folder.fill"
+                                )
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                                Spacer()
+                                Text("\(section.snippets.count)")
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundStyle(.tertiary)
+                            }
+                            ForEach(section.snippets) { snippet in
+                                snippetRow(snippet)
                             }
                         }
                     }
@@ -502,9 +569,7 @@ struct TerminalWorkspaceInspector: View {
     }
 
     private func snippetRow(_ snippet: TerminalCommandTemplate) -> some View {
-        Button {
-            insertCommand(snippet.command)
-        } label: {
+        commandAction(snippet.command) {
             VStack(alignment: .leading, spacing: 5) {
                 HStack {
                     Text(snippet.title).font(.callout.weight(.semibold)).lineLimit(1)
@@ -531,8 +596,6 @@ struct TerminalWorkspaceInspector: View {
             )
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .simultaneousGesture(TapGesture(count: 2).onEnded { runCommand(snippet.command) })
         .contextMenu {
             Button("Выполнить здесь", systemImage: "play.fill") { runCommand(snippet.command) }
                 .disabled(!sessionIsRunning)
@@ -601,17 +664,24 @@ struct TerminalWorkspaceInspector: View {
             : UpdateLocalization.text(ru: "Поиск команд", en: "Search Commands")
     }
 
-    private func matchesQuery(_ entry: TerminalBuiltInCommand) -> Bool {
-        normalizedQuery.isEmpty
-            || entry.command.localizedLowercase.contains(normalizedQuery)
-            || entry.description.localizedLowercase.contains(normalizedQuery)
-            || entry.category.localizedLowercase.contains(normalizedQuery)
-            || entry.keywords.localizedLowercase.contains(normalizedQuery)
+    static func catalogEntries(locale: Locale, normalizedQuery: String) -> [TerminalBuiltInCommand] {
+        let entries = TerminalBuiltInCommandCatalog.entries(english: locale.identifier.lowercased().hasPrefix("en"))
+        guard !normalizedQuery.isEmpty else { return entries }
+        return entries.filter { entry in
+            entry.command.localizedLowercase.contains(normalizedQuery)
+                || entry.description.localizedLowercase.contains(normalizedQuery)
+                || entry.category.localizedLowercase.contains(normalizedQuery)
+                || entry.keywords.localizedLowercase.contains(normalizedQuery)
+        }
     }
 
     private func insertCommand(_ command: String) {
         guard sessionIsRunning else {
             feedback = .connectFirst
+            return
+        }
+        guard command.rangeOfCharacter(from: .newlines) == nil else {
+            feedback = .multiline
             return
         }
         insert(command)

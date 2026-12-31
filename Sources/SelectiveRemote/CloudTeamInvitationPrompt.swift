@@ -9,6 +9,8 @@ extension SelectiveRemoteCloudTeamInvitation {
 struct SelectiveRemoteCloudTeamInvitationPrompt: ViewModifier {
     @AppStorage("SelectiveRemote.cloud.endpoint.v1", store: NativeCloudWorkspace.current.defaults)
     private var endpoint = SelectiveRemoteCloudEndpoint.production
+    @AppStorage("SelectiveRemote.cloud.device-id.v1", store: NativeCloudWorkspace.current.defaults)
+    private var deviceID = ""
 
     @State private var invitation: SelectiveRemoteCloudTeamInvitation?
     @State private var dismissedInvitationIDs: Set<UUID> = []
@@ -99,7 +101,7 @@ struct SelectiveRemoteCloudTeamInvitationPrompt: ViewModifier {
         let configuredEndpoint = endpoint
         let revision = MacNotificationCenter.shared.sessionRevision
         guard let url = try? SelectiveRemoteCloudEndpoint.normalized(configuredEndpoint),
-              await client.hasStoredSession(endpoint: url)
+              await CloudSessionAvailability.shared.check(endpoint: url, deviceID: deviceID, client: client)
         else {
             if endpoint == configuredEndpoint &&
                 MacNotificationCenter.shared.sessionRevision == revision {
@@ -109,11 +111,12 @@ struct SelectiveRemoteCloudTeamInvitationPrompt: ViewModifier {
             return
         }
         do {
-            let user = try await client.currentUser(endpoint: url)
-            let pending = try await client.pendingTeamInvitations(endpoint: url)
-            guard let confirmed = try? await client.currentUser(endpoint: url),
+            let poll = CloudNotificationPoll(client: client, endpoint: url)
+            let user = try await poll.currentUser()
+            let pending = try await poll.pendingTeamInvitations()
+            guard let confirmed = try? await poll.currentUser(),
                   confirmed.id == user.id,
-                  await client.hasStoredSession(endpoint: url),
+                  await client.hasPollingSession(endpoint: url, epoch: poll.epoch),
                   !Task.isCancelled,
                   endpoint == configuredEndpoint,
                   MacNotificationCenter.shared.sessionRevision == revision else { return }

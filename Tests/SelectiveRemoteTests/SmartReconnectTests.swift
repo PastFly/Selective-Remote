@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Testing
 @testable import SelectiveRemote
@@ -124,6 +125,86 @@ func rdpConnectFailureLocalNetworkGuidance() {
     #expect(!refused.message.contains("3389"))
 }
 
+@Test("Before the RDP desktop, explain how to retry after granting local access")
+func rdpConnectFailureLocalNetworkRecovery() {
+    LocalizationTestLanguageLock.acquire()
+    defer { LocalizationTestLanguageLock.release() }
+    let key = "SelectiveRemote.applicationLanguage.v1"
+    let previous = UserDefaults.standard.object(forKey: key)
+    defer { UserDefaults.standard.set(previous, forKey: key) }
+
+    let failure = "ERRCONNECT_CONNECT_FAILED"
+    for (language, network, retry) in [
+        ("english", "Local Network", "After granting access, connect again"),
+        ("russian", "Локальная сеть", "После разрешения доступа повторите подключение")
+    ] {
+        UserDefaults.standard.set(language, forKey: key)
+        let result = RDPFailureClassifier.presentation(status: 141, log: failure + "\nERRCONNECT_CONNECT_CANCELLED")
+        #expect(result.message.contains(network))
+        #expect(result.message.contains(retry))
+        #expect(result.offersLocalNetworkSettings)
+        #expect(result.technicalCode == failure)
+        #expect(!result.retryable)
+        #expect(!result.message.contains("~/Applications"))
+        let auth = RDPFailureClassifier.presentation(status: 1, log: "ERRCONNECT_LOGON_FAILURE")
+        #expect(!auth.message.contains(network))
+        #expect(!auth.message.contains(retry))
+    }
+}
+
+@Test("Offer macOS settings only for the original connection error before the desktop")
+func rdpConnectFailureSettingsBoundaries() {
+    let failed = "ERRCONNECT_CONNECT_FAILED [0x00020006]"
+    let cancelled = "ERRCONNECT_CONNECT_CANCELLED"
+    let desktop = "[INFO][com.freerdp.gdi] Local framebuffer format"
+    for log in [failed, failed + "\n" + cancelled] {
+        let alert = AppErrorPresentation.session(log: log, status: 141)
+        #expect(alert.offersLocalNetworkSettings)
+        #expect(alert.message.contains("ERRCONNECT_CONNECT_FAILED"))
+        #expect(!AppErrorPresentation.text(alert.message).offersLocalNetworkSettings)
+    }
+    for log in [
+        "", cancelled, cancelled + "\n" + failed, desktop + "\n" + failed,
+        SessionLogClassifier.windowReadyMarker + "\n" + failed,
+        "ERRCONNECT_GATEWAY_FAILED\n" + failed,
+        "connection refused\n" + failed, "ERRCONNECT_LOGON_FAILURE\n" + failed,
+        "ERRCONNECT_TLS_CONNECT_FAILED\n" + failed, "ERRCONNECT_CONNECT_TRANSPORT_FAILED",
+        "ERRCONNECT_CONNECT_FAILED\nConnection aborted by user"
+    ] {
+        #expect(!AppErrorPresentation.session(log: log, status: 141).offersLocalNetworkSettings)
+    }
+    #expect(!AppErrorPresentation.session(log: failed, status: SIGTERM).offersLocalNetworkSettings)
+    let crash = "[SelectiveRemote Privacy] requesting microphone\n__TCC_CRASHING_DUE_TO_PRIVACY_VIOLATION__"
+    #expect(!AppErrorPresentation.session(log: failed + "\n" + crash, status: 6).offersLocalNetworkSettings)
+    #expect(!AppErrorPresentation.display(.topologyChangedShort).offersLocalNetworkSettings)
+}
+
+@Test("The RDP settings action waits for its own sheet and runs once")
+@MainActor
+func rdpConnectFailureSettingsAfterDismissal() async throws {
+    _ = NSApplication.shared
+    let frame = NSRect(x: 0, y: 0, width: 240, height: 120)
+    let owner = NSWindow(contentRect: frame, styleMask: .titled, backing: .buffered, defer: false)
+    let alert = NSWindow(contentRect: frame, styleMask: .titled, backing: .buffered, defer: false)
+    owner.beginSheet(alert, completionHandler: nil)
+    defer { if owner.attachedSheet === alert { owner.endSheet(alert) } }
+    try #require(owner.attachedSheet === alert)
+    var calls = 0
+    RDPSystemSettings.afterDismissal(of: alert) {
+        #expect(owner.attachedSheet == nil)
+        calls += 1
+    }
+    await Task.yield()
+    NotificationCenter.default.post(name: NSWindow.didEndSheetNotification, object: alert)
+    await Task.yield()
+    #expect(calls == 0)
+    owner.endSheet(alert)
+    for _ in 0..<100 where calls == 0 {
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(calls == 1)
+}
+
 @Test("RDP timeout and transport errors refer to the profile port in both languages", arguments: [
     ("connection timed out", RDPFailureKind.timeout),
     ("ERRCONNECT_CONNECT_TRANSPORT_FAILED", RDPFailureKind.transport)
@@ -146,6 +227,9 @@ func rdpProfilePortGuidance(log: String, expected: RDPFailureKind) {
 
 @Test("Обычная отмена RDP и отмена после запуска рабочего стола остаются отменой")
 func rdpConnectFailureCancelBoundaries() {
+    // Equality includes localized text. Keep both snapshots in one language.
+    LocalizationTestLanguageLock.acquire()
+    defer { LocalizationTestLanguageLock.release() }
     let cancel = "ERRCONNECT_CONNECT_CANCELLED [0x0002000B]"
     let failed = "ERRCONNECT_CONNECT_FAILED [0x00020006]"
     let desktop = "[INFO][com.freerdp.gdi] Local framebuffer format"

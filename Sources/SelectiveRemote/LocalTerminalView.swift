@@ -303,10 +303,12 @@ struct LocalTerminalView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             if inspectorVisible {
+                let tab = selectedTab
                 TerminalWorkspaceInspector(
                     store: snippetStore,
                     mode: inspectorMode,
                     profileID: selectedTab.id,
+                    paneID: tab.id,
                     terminalTitle: selectedTab.title,
                     sessionIsRunning: selectedTab.session.isRunning,
                     remoteContext: .empty,
@@ -320,9 +322,11 @@ struct LocalTerminalView: View {
                         showsSnippets = false
                     },
                     insert: { command in
+                        guard workspace.selectedTabID == tab.id else { return }
                         replaceCurrentLine(command, run: false)
                     },
                     runHere: { command in
+                        guard workspace.selectedTabID == tab.id else { return }
                         replaceCurrentLine(command, run: true)
                     },
                     runOnTargets: executeSnippet,

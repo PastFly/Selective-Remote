@@ -95,28 +95,33 @@ func appendsPublicKeyWithoutReplacingAuthorizedKeys() throws {
     #expect(remoteCommand.contains("chmod 600"))
 }
 
-@Test("SFTP использует ControlPath активной SSH-сессии")
-func reusesActiveSSHControlSocketForSFTP() throws {
+@Test("SFTP использует собственный сокет одной сессии без прямого подключения")
+func sftpOwnsDedicatedControlSocket() throws {
     var profile = ConnectionProfile(connectionType: .ssh)
     profile.host = "server.example.com"
     profile.username = "alice"
     profile.sshPort = 2200
     let settings = try SSHConnectionSettings(profile: profile, identity: nil)
-    let arguments = SFTPService.connectionArguments(settings: settings)
-    let controlPath = SSHService.controlPath(settings: settings)
+    let controlPath = SSHService.newSFTPControlPath()
+    let arguments = SFTPService.connectionArguments(settings: settings, controlPath: controlPath)
+    #expect(controlPath != SSHService.controlPath(settings: settings))
+    #expect(arguments.contains("ProxyCommand=/usr/bin/false"))
+    #expect(arguments.contains("ControlPersist=no"))
+    #expect(arguments.contains("ForkAfterAuthentication=no"))
 
     #expect(arguments.contains("ControlPath=\(controlPath)"))
     #expect(arguments.contains("ControlMaster=no"))
     #expect(arguments.contains("BatchMode=yes"))
     #expect(!arguments.contains("ControlMaster=auto"))
     #expect(!arguments.contains("NumberOfPasswordPrompts=1"))
-    #expect(!arguments.contains("-b"))
+    #expect(arguments.suffix(3).elementsEqual(["-b", "-", settings.host]))
     #expect(controlPath.utf8.count < 100)
 
-    let masterArguments = SFTPService.persistentMasterArguments(settings: settings)
+    let masterArguments = SFTPService.persistentMasterArguments(settings: settings, controlPath: controlPath)
+    #expect(!masterArguments.contains("-b"))
     #expect(masterArguments.contains("ControlPath=\(controlPath)"))
     #expect(masterArguments.contains("ControlMaster=yes"))
-    #expect(masterArguments.contains("ControlPersist=600"))
+    #expect(masterArguments.contains("ControlPersist=no"))
     #expect(masterArguments.contains("BatchMode=no"))
     #expect(masterArguments.contains("NumberOfPasswordPrompts=1"))
     #expect(masterArguments.contains("PreferredAuthentications=publickey,keyboard-interactive,password"))
@@ -126,7 +131,7 @@ func reusesActiveSSHControlSocketForSFTP() throws {
     var changedProfile = profile
     changedProfile.host = "other.example.com"
     let changedSettings = try SSHConnectionSettings(profile: changedProfile, identity: nil)
-    #expect(SSHService.controlPath(settings: changedSettings) != controlPath)
+    #expect(SSHService.controlPath(settings: changedSettings) != SSHService.controlPath(settings: settings))
 }
 
 @Test("SSH режим пароля отключает public key fallback")
@@ -384,7 +389,7 @@ func exportTerminalPasswordArgumentsForSyntheticEndpoint() throws {
     let arguments: [String]
     switch environment["SR_TEST_SSH_ARGUMENT_KIND"] {
     case "sftp":
-        arguments = SFTPService.persistentMasterArguments(settings: settings)
+        arguments = SFTPService.persistentMasterArguments(settings: settings, controlPath: SSHService.newSFTPControlPath())
     case "forwarding":
         let forwardPort = try #require(Int(environment["SR_TEST_FORWARD_PORT"] ?? ""))
         arguments = SSHService.commonSSHArguments(
@@ -486,17 +491,15 @@ func buildsRecursiveSFTPCommands() throws {
         try SFTPService.uploadCommand(
             localURL: local,
             remotePath: "/srv/file.bin",
-            isDirectory: false,
-            resume: true
-        ) == #"reput -p "/tmp/Local Folder" "/srv/file.bin""#
+            isDirectory: false
+        ) == #"put -p "/tmp/Local Folder" "/srv/file.bin""#
     )
     #expect(
         try SFTPService.downloadCommand(
             remotePath: "/srv/file.bin",
             localURL: local,
-            isDirectory: false,
-            resume: true
-        ) == #"reget -p "/srv/file.bin" "/tmp/Local Folder""#
+            isDirectory: false
+        ) == #"get -p "/srv/file.bin" "/tmp/Local Folder""#
     )
 }
 
@@ -580,6 +583,16 @@ func buildsLocalForwarding() throws {
         try SSHService.forwardingArguments(rule)
             == ["-L", "127.0.0.1:5432:db.internal:5432"]
     )
+}
+
+@Test("Reverse forwarding keeps the remote listener and local destination in order")
+func buildsReverseForwarding() throws {
+    var rule = PortForwardRule(kind: .remote)
+    rule.bindAddress = "127.0.0.1"
+    rule.sourcePort = 12_345
+    rule.destinationHost = "127.0.0.1"
+    rule.destinationPort = 23_456
+    #expect(try SSHService.forwardingArguments(rule) == ["-R", "127.0.0.1:12345:127.0.0.1:23456"])
 }
 
 @Test("SOCKS forwarding не требует конечного host")

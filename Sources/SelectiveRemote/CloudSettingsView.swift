@@ -835,6 +835,7 @@ struct CloudSettingsView: View {
             guard accountPresentationGeneration == generation else { return }
             localOwner = try NativeCloudWorkspace.currentOwner()
             storedDeviceID = identity.deviceID.canonicalCloudString
+            CloudSessionAvailability.shared.didRestoreAccount(at: url)
             accountSession = session
             accountUser = identity.user
             accountPhase = .signedIn

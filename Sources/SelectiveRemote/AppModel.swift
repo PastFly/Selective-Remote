@@ -38,6 +38,49 @@ private enum SelectiveRemoteAppError: LocalizedError {
     }
 }
 
+// Keep recovery actions tied to the alert that created them. New messages,
+// display changes and dismissal must not inherit an earlier connection action.
+enum AppErrorPresentation {
+    case text(String)
+    case display(RDPDisplayStatus)
+    case rdp(RDPFailurePresentation)
+
+    var message: String {
+        switch self {
+        case .text(let text): text
+        case .display(let status): status.text
+        case .rdp(let failure): failure.message
+        }
+    }
+
+    var offersLocalNetworkSettings: Bool {
+        guard case .rdp(let failure) = self else { return false }
+        return failure.offersLocalNetworkSettings
+    }
+
+    static func session(
+        log: String, status: Int32, failure: RDPFailurePresentation? = nil
+    ) -> Self {
+        // An ordinary denial is non-fatal and is handled as a disabled
+        // optional channel. Keep a focused message only for an actual TCC
+        // process crash caused by a malformed/missing usage declaration.
+        if log.contains("__TCC_CRASHING_DUE_TO_PRIVACY_VIOLATION__") {
+            switch SessionLogClassifier.deniedCapturePermission(log) {
+            case .microphone:
+                return .text(UpdateLocalization.text(ru: "macOS аварийно остановила доступ к микрофону. Переустановите полную сборку приложения и повторите подключение.", en: "macOS stopped microphone access unexpectedly. Reinstall the full app build and reconnect."))
+            case .camera:
+                return .text(UpdateLocalization.text(ru: "macOS аварийно остановила доступ к камере. Переустановите полную сборку приложения и повторите подключение.", en: "macOS stopped camera access unexpectedly. Reinstall the full app build and reconnect."))
+            case nil:
+                break
+            }
+        }
+        if status == SIGTERM || status == SIGKILL {
+            return .text(UpdateLocalization.text(ru: "RDP-процесс был остановлен без штатной команды \(AppBrand.name). Откройте журнал — причина внутреннего отключения помечается совместимой строкой «SelectiveRemote Host».", en: "The RDP process stopped without a normal \(AppBrand.name) command. Open the log; the internal disconnect reason is marked with “SelectiveRemote Host”."))
+        }
+        return .rdp(failure ?? RDPFailureClassifier.presentation(status: status, log: log))
+    }
+}
+
 enum SessionTerminationClassifier {
     static func isExpected(
         status: Int32,
@@ -61,9 +104,18 @@ enum SessionTerminationClassifier {
         if status == 145 {
             return SessionLogClassifier.hasEstablishedDesktop(log)
                 && log.split(whereSeparator: \.isNewline)
-                    .contains("[SelectiveRemote] RDP desktop window close requested")
+                    .contains(where: isDesktopCloseMarker)
         }
         return status == 131 && log.contains("Connection aborted by user")
+    }
+
+    private static func isDesktopCloseMarker(_ line: Substring) -> Bool {
+        let marker = "[SelectiveRemote] RDP desktop window close requested"
+        guard line.hasSuffix(marker) else { return false }
+        // SDL and FreeRDP can write to the same log concurrently. Only allow
+        // the observed interrupted timestamp/PID prefix, never arbitrary text.
+        let prefix = line.dropLast(marker.count)
+        return prefix.isEmpty || prefix.wholeMatch(of: #/\[[0-9]{2}:[0-9]{2}:[0-9]{2}:[0-9]{3}\] \[[0-9]{1,10}/#) != nil
     }
 
     private static func endedByWindows(status: Int32, log: String) -> Bool {
@@ -96,6 +148,8 @@ enum SessionTerminationClassifier {
 }
 
 enum SessionLogClassifier {
+    static let windowReadyMarker = "[SelectiveRemote Host] Session window detected by macOS"
+
     enum CapturePermission: Equatable {
         case microphone
         case camera
@@ -308,6 +362,7 @@ private final class ManagedRDPSession {
     let selectedDisplayIDs: Set<String>
     let connection: RunningRDPSession
     let persistsProfileState: Bool
+    let reconnectTarget: RDPReconnectTarget?
     let gatewayUsername: String
     let startedAt = Date()
     var phase = RDPSessionPhase.starting
@@ -336,6 +391,7 @@ private final class ManagedRDPSession {
         selectedDisplayIDs = profile.selectedDisplayIDs
         self.connection = connection
         self.persistsProfileState = persistsProfileState
+        reconnectTarget = RDPReconnectTarget(profile, persistsProfileState: persistsProfileState)
         gatewayUsername = profile.gatewayUsername
         self.smartReconnectAttempt = smartReconnectAttempt
     }
@@ -433,20 +489,16 @@ final class AppModel: NSObject, ObservableObject {
         displayStatus = status
         statusBackingMessage = status.text
     }
-    @Published private var errorBackingMessage: String?
-    private var displayErrorStatus: RDPDisplayStatus?
+    @Published private(set) var presentedError: AppErrorPresentation?
     var errorMessage: String? {
-        get { displayErrorStatus?.text ?? errorBackingMessage }
-        set {
-            displayErrorStatus = nil
-            errorBackingMessage = newValue
-        }
+        get { presentedError?.message }
+        set { presentedError = newValue.map(AppErrorPresentation.text) }
     }
 
     func setDisplayErrorStatus(_ status: RDPDisplayStatus) {
-        displayErrorStatus = status
-        errorBackingMessage = status.text
+        presentedError = .display(status)
     }
+
     @Published private(set) var latestSnippetRun: TerminalSnippetRunSummary?
     @Published var updateMessage: String?
     @Published var showsUpdatePopover = false
@@ -662,7 +714,7 @@ final class AppModel: NSObject, ObservableObject {
     private var sshActivityIDs: [UUID: UUID] = [:]
     private var terminalReconnectTasks: [UUID: Task<Void, Never>] = [:]
     private var sshTunnelReconnectTasks: [UUID: Task<Void, Never>] = [:]
-    private var rdpReconnectTasks: [UUID: Task<Void, Never>] = [:]
+    private var rdpReconnectTasks: [UUID: (target: RDPReconnectTarget, task: Task<Void, Never>)] = [:]
     /// Baseline virtual coordinates captured while the complete automatic
     /// monitor set is available. Kept in memory only; the user's saved profile
     /// remains in automatic mode.
@@ -680,7 +732,7 @@ final class AppModel: NSObject, ObservableObject {
     private var updateDownloadTask: Task<Void, Never>?
     private var updateInstallRetryTask: Task<Void, Never>?
     private var updateChannelGeneration = UUID()
-    private var sleepInterruptedProfileIDs: Set<UUID> = []
+    private var sleepInterruptedRDP: [UUID: RDPReconnectTarget] = [:]
     private var sleepInterruptedTerminalTabIDs: Set<UUID> = []
     private var sleepInterruptedTunnelIDs: Set<UUID> = []
 
@@ -2144,6 +2196,7 @@ final class AppModel: NSObject, ObservableObject {
             let value = profile.group.trimmingCharacters(in: .whitespacesAndNewlines)
             return value.isEmpty ? .ungrouped : .named(value)
         }
+        let order = SelectiveRemoteHostFolderOrganizer.Order(profiles: filtered)
         return grouped.keys.sorted { lhs, rhs in
             switch (lhs, rhs) {
             case (.ungrouped, .ungrouped):
@@ -2153,9 +2206,7 @@ final class AppModel: NSObject, ObservableObject {
             case (_, .ungrouped):
                 return false
             case let (.named(left), .named(right)):
-                return SelectiveRemoteHostFolderOrganizer.folderComesBefore(
-                    left, right, profiles: filtered
-                )
+                return order.precedes(left, right)
             }
         }.map { group in
             let name: String
@@ -5039,8 +5090,12 @@ final class AppModel: NSObject, ObservableObject {
     }
 
     func reconnect(profileID: UUID) {
-        guard managedSessions[profileID] != nil else {
+        guard let runtime = managedSessions[profileID] else {
             connectFavorite(profileID: profileID)
+            return
+        }
+        guard let target = runtime.reconnectTarget, target.matchingProfile(in: profiles) != nil else {
+            errorMessage = staleRDPReconnectMessage
             return
         }
         requestDisconnect(profileID: profileID, interruptionReason: nil)
@@ -5048,6 +5103,10 @@ final class AppModel: NSObject, ObservableObject {
             guard let self else { return }
             for _ in 0..<30 {
                 if self.managedSessions[profileID] == nil {
+                    guard target.matchingProfile(in: self.profiles) != nil else {
+                        self.errorMessage = self.staleRDPReconnectMessage
+                        return
+                    }
                     self.connectFavorite(profileID: profileID)
                     return
                 }
@@ -5055,6 +5114,13 @@ final class AppModel: NSObject, ObservableObject {
             }
             self.errorMessage = UpdateLocalization.text(ru: "RDP не успел завершиться; повторите переподключение", en: "RDP did not stop in time; try reconnecting again")
         }
+    }
+
+    private var staleRDPReconnectMessage: String {
+        UpdateLocalization.text(
+            ru: "Переподключение отменено. Проверьте профиль и подключитесь вручную.",
+            en: "Reconnect canceled. Check the profile and connect manually."
+        )
     }
 
     func disconnect() {
@@ -6422,7 +6488,7 @@ final class AppModel: NSObject, ObservableObject {
 
         if detectedFromWindow,
            let marker = (
-               "[SelectiveRemote Host] Session window detected by macOS; "
+               SessionLogClassifier.windowReadyMarker + "; "
                    + "buffered FreeRDP INFO output is not required for readiness\n"
            ).data(using: .utf8) {
             try? runtime.connection.logHandle.write(contentsOf: marker)
@@ -6461,6 +6527,10 @@ final class AppModel: NSObject, ObservableObject {
             log: log,
             disconnectRequested: runtime.disconnectRequested
         )
+        // Activity, Smart Reconnect and the alert refer to the same final log.
+        // Keep the result only for this termination and skip parsing on normal exit.
+        lazy var failure = RDPFailureClassifier.presentation(status: status, log: log)
+        lazy var alert = AppErrorPresentation.session(log: log, status: status, failure: failure)
         let previousReconnectAttempt = runtime.smartReconnectAttempt
         let interruption = runtime.interruption
         if let activityID = rdpActivityIDs.removeValue(forKey: profileID) {
@@ -6475,7 +6545,7 @@ final class AppModel: NSObject, ObservableObject {
                 activityID,
                 outcome: activityOutcome,
                 errorMessage: activityOutcome == .failed
-                    ? sessionFailureMessage(log: log, status: status)
+                    ? alert.message
                     : runtime.interruptionReason
             )
         }
@@ -6492,17 +6562,17 @@ final class AppModel: NSObject, ObservableObject {
         }
 
         if interruption.shouldAttemptSmartReconnect {
-            guard let profile = profiles.first(where: { $0.id == profileID }) else {
+            guard profiles.contains(where: { $0.id == profileID }) else {
                 cancelRDPSmartReconnect(profileID)
                 setDisplayStatus(.teamHostDisconnected)
                 errorMessage = nil
                 return
             }
             reconnectCandidateProfileIDs.insert(profileID)
-            if profile.autoReconnect,
-               passwordStoredProfileIDs.contains(profileID.uuidString) {
+            if let target = runtime.reconnectTarget,
+               target.eligibleProfile(in: profiles, passwordStoredProfileIDs: passwordStoredProfileIDs) != nil {
                 scheduleRDPSmartReconnect(
-                    profileID: profileID,
+                    target: target,
                     attempt: (previousReconnectAttempt ?? 0) + 1,
                     reason: RDPDisplayStatus.topologyChangedShort.text,
                     fastTopologyRecovery: true,
@@ -6523,15 +6593,14 @@ final class AppModel: NSObject, ObservableObject {
 
         if !endedNormally,
            runtime.phase != .disconnecting,
-           let profile = profiles.first(where: { $0.id == profileID }),
-           profile.autoReconnect,
-           passwordStoredProfileIDs.contains(profileID.uuidString),
-           SmartReconnectClassifier.shouldRetryRDP(status: status, log: log) {
+           let target = runtime.reconnectTarget,
+           target.eligibleProfile(in: profiles, passwordStoredProfileIDs: passwordStoredProfileIDs) != nil,
+           SmartReconnectClassifier.shouldRetryRDP(status: status, failure: failure) {
             reconnectCandidateProfileIDs.insert(profileID)
             scheduleRDPSmartReconnect(
-                profileID: profileID,
+                target: target,
                 attempt: (previousReconnectAttempt ?? 0) + 1,
-                reason: SmartReconnectClassifier.rdpReason(log: log)
+                reason: failure.reconnectReason
             )
             if selectedProfileID == profileID {
                 errorMessage = nil
@@ -6550,18 +6619,19 @@ final class AppModel: NSObject, ObservableObject {
                 errorMessage = nil
             } else {
                 statusMessage = UpdateLocalization.text(ru: "FreeRDP завершился с кодом \(status)", en: "FreeRDP exited with code \(status)")
-                errorMessage = sessionFailureMessage(log: log, status: status)
+                presentedError = alert
             }
         }
     }
 
     private func scheduleRDPSmartReconnect(
-        profileID: UUID,
+        target: RDPReconnectTarget,
         attempt: Int,
         reason: String,
         fastTopologyRecovery: Bool = false,
         displayReason: RDPDisplayStatus? = nil
     ) {
+        let profileID = target.profileID
         guard attempt <= SmartReconnectPolicy.maximumAttempts else {
             cancelRDPSmartReconnect(profileID)
             reconnectCandidateProfileIDs.insert(profileID)
@@ -6575,16 +6645,6 @@ final class AppModel: NSObject, ObservableObject {
             }
             return
         }
-        guard let profile = profiles.first(where: { $0.id == profileID }),
-              profile.connectionType == .rdp,
-              profile.autoReconnect,
-              passwordStoredProfileIDs.contains(profileID.uuidString)
-        else {
-            cancelRDPSmartReconnect(profileID)
-            reconnectCandidateProfileIDs.insert(profileID)
-            return
-        }
-
         let reconnectDelay: Duration = fastTopologyRecovery
             ? .milliseconds(500)
             : SmartReconnectPolicy.delay(for: attempt)
@@ -6592,7 +6652,7 @@ final class AppModel: NSObject, ObservableObject {
             ? Date().addingTimeInterval(0.5)
             : SmartReconnectPolicy.nextAttemptDate(for: attempt)
 
-        rdpReconnectTasks[profileID]?.cancel()
+        rdpReconnectTasks[profileID]?.task.cancel()
         rdpReconnectProgress[profileID] = SmartReconnectProgress(
             attempt: attempt,
             maximumAttempts: SmartReconnectPolicy.maximumAttempts,
@@ -6602,7 +6662,7 @@ final class AppModel: NSObject, ObservableObject {
         )
         setDisplayStatus(.reconnecting(attempt, SmartReconnectPolicy.maximumAttempts))
 
-        rdpReconnectTasks[profileID] = Task { @MainActor [weak self] in
+        let task = Task { @MainActor [weak self] in
             do {
                 try await Task.sleep(for: reconnectDelay)
             } catch {
@@ -6620,39 +6680,38 @@ final class AppModel: NSObject, ObservableObject {
                 reason: reason,
                 displayReason: displayReason
             )
-            self.connectProfile(
-                profileID,
-                typedPassword: "",
-                typedGatewayPassword: "",
-                automatic: true,
-                smartReconnectAttempt: attempt
-            )
+            self.retryRDP(target, attempt: attempt)
         }
+        rdpReconnectTasks[profileID] = (target, task)
+    }
+
+    private func retryRDP(_ target: RDPReconnectTarget, attempt: Int? = nil) {
+        // Re-read eligibility after the delay, before any credential lookup.
+        guard let profile = target.eligibleProfile(
+            in: profiles, passwordStoredProfileIDs: passwordStoredProfileIDs, afterWake: attempt == nil
+        ) else {
+            if attempt != nil {
+                cancelRDPSmartReconnect(target.profileID)
+                if selectedProfileID == target.profileID {
+                    statusMessage = staleRDPReconnectMessage
+                }
+            }
+            return
+        }
+        connectRDPProfile(
+            profile,
+            typedPassword: "",
+            typedGatewayPassword: "",
+            automatic: true,
+            smartReconnectAttempt: attempt,
+            allowsStoredCredentials: true,
+            persistsProfileState: true
+        )
     }
 
     private func cancelRDPSmartReconnect(_ profileID: UUID) {
-        rdpReconnectTasks.removeValue(forKey: profileID)?.cancel()
+        rdpReconnectTasks.removeValue(forKey: profileID)?.task.cancel()
         rdpReconnectProgress.removeValue(forKey: profileID)
-    }
-
-    private func sessionFailureMessage(log: String, status: Int32) -> String {
-        // An ordinary denial is non-fatal and is handled as a disabled
-        // optional channel. Keep a focused message only for an actual TCC
-        // process crash caused by a malformed/missing usage declaration.
-        if log.contains("__TCC_CRASHING_DUE_TO_PRIVACY_VIOLATION__") {
-            switch SessionLogClassifier.deniedCapturePermission(log) {
-            case .microphone:
-                return UpdateLocalization.text(ru: "macOS аварийно остановила доступ к микрофону. Переустановите полную сборку приложения и повторите подключение.", en: "macOS stopped microphone access unexpectedly. Reinstall the full app build and reconnect.")
-            case .camera:
-                return UpdateLocalization.text(ru: "macOS аварийно остановила доступ к камере. Переустановите полную сборку приложения и повторите подключение.", en: "macOS stopped camera access unexpectedly. Reinstall the full app build and reconnect.")
-            case nil:
-                break
-            }
-        }
-        if status == SIGTERM || status == SIGKILL {
-            return UpdateLocalization.text(ru: "RDP-процесс был остановлен без штатной команды \(AppBrand.name). Откройте журнал — причина внутреннего отключения помечается совместимой строкой «SelectiveRemote Host».", en: "The RDP process stopped without a normal \(AppBrand.name) command. Open the log; the internal disconnect reason is marked with “SelectiveRemote Host”.")
-        }
-        return RDPFailureClassifier.presentation(status: status, log: log).message
     }
 
     private func saveCredential(
@@ -7092,7 +7151,8 @@ final class AppModel: NSObject, ObservableObject {
     }
 
     @objc private func workspaceWillSleep() {
-        sleepInterruptedProfileIDs = Set(managedSessions.keys).union(rdpReconnectProgress.keys)
+        sleepInterruptedRDP = managedSessions.compactMapValues { $0.reconnectTarget }
+            .merging(rdpReconnectTasks.mapValues { $0.target }) { active, _ in active }
         sleepInterruptedTerminalTabIDs = Set(
             terminalWorkspaces
                 .filter { $0.key != Self.localTerminalWorkspaceID }
@@ -7105,7 +7165,7 @@ final class AppModel: NSObject, ObservableObject {
         )
         sleepInterruptedTunnelIDs = Set(managedSSHTunnels.keys).union(sshTunnelReconnectProgress.keys)
 
-        rdpReconnectTasks.values.forEach { $0.cancel() }
+        rdpReconnectTasks.values.forEach { $0.task.cancel() }
         rdpReconnectTasks.removeAll()
         rdpReconnectProgress.removeAll()
         terminalReconnectTasks.values.forEach { $0.cancel() }
@@ -7137,10 +7197,10 @@ final class AppModel: NSObject, ObservableObject {
     }
 
     @objc private func workspaceDidWake() {
-        let interruptedRDP = sleepInterruptedProfileIDs
+        let interruptedRDP = sleepInterruptedRDP
         let interruptedTerminals = sleepInterruptedTerminalTabIDs
         let interruptedTunnels = sleepInterruptedTunnelIDs
-        sleepInterruptedProfileIDs = []
+        sleepInterruptedRDP = [:]
         sleepInterruptedTerminalTabIDs = []
         sleepInterruptedTunnelIDs = []
 
@@ -7149,19 +7209,9 @@ final class AppModel: NSObject, ObservableObject {
             guard let self else { return }
             refreshDisplays(configureEmptyProfile: false)
 
-            for profileID in interruptedRDP {
-                reconnectCandidateProfileIDs.insert(profileID)
-                guard let profile = profiles.first(where: { $0.id == profileID }),
-                      profile.autoReconnect,
-                      profile.reconnectAfterWake,
-                      passwordStoredProfileIDs.contains(profileID.uuidString)
-                else { continue }
-                connectProfile(
-                    profileID,
-                    typedPassword: "",
-                    typedGatewayPassword: "",
-                    automatic: true
-                )
+            for target in interruptedRDP.values {
+                reconnectCandidateProfileIDs.insert(target.profileID)
+                retryRDP(target)
             }
 
             for tabID in interruptedTerminals {
@@ -7210,6 +7260,10 @@ final class AppModel: NSObject, ObservableObject {
     }
 
     @objc private func applicationWillTerminate() {
+        sftpWorkspace.cancelAllTransfers()
+        if !SFTPService.shutdown() {
+            NSLog("SFTP shutdown timed out while waiting for staged uploads or owned processes")
+        }
         updateChannelGeneration = UUID()
         updateCheckTask?.cancel()
         updateCheckTask = nil
@@ -7227,7 +7281,7 @@ final class AppModel: NSObject, ObservableObject {
         terminalReconnectTasks.removeAll()
         sshTunnelReconnectTasks.values.forEach { $0.cancel() }
         sshTunnelReconnectTasks.removeAll()
-        rdpReconnectTasks.values.forEach { $0.cancel() }
+        rdpReconnectTasks.values.forEach { $0.task.cancel() }
         rdpReconnectTasks.removeAll()
         sessionTimer?.invalidate()
         sshTunnelTimer?.invalidate()
