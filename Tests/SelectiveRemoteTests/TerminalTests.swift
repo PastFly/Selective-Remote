@@ -491,7 +491,7 @@ func includesEnglishLocalizationAndDocumentation() throws {
     #expect(localization.contains("\"Другой сервер\" = \"Other server\""))
     #expect(localization.contains("\"Язык приложения\" = \"Application Language\""))
     #expect(localization.contains("\"SFTP не подключён\" = \"SFTP is not connected\""))
-    #expect(readme.contains("https://github.com/PastFly/Selective-Remote/releases/latest"))
+    #expect(readme.contains("https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.17"))
     #expect(readme.contains("(docs/cloud-v0.32-architecture.md)"))
     #expect(readme.contains("(docs/FEATURES-EN.md)"))
     #expect(features.contains("### SSH Workspace"))
