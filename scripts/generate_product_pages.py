@@ -10,10 +10,14 @@ ORIGIN = 'https://pastfly.github.io'
 REPO = 'https://github.com/PastFly/Selective-Remote'
 CLOUD = 'https://cloud.pastfly.ru/'
 # GitHub Latest can move independently of the Stable channel.
-VERSION = '0.32.17'
-BUILD = '213'
+VERSION = '0.32.20'
+BUILD = '267'
 DOWNLOAD = f'{REPO}/releases/tag/v{VERSION}'
-PUBLISHED = '2026-12-21'
+PUBLISHED = '2026-12-31'
+STABLE_VERSION = '0.32.17'
+STABLE_BUILD = '213'
+STABLE = f'{REPO}/releases/tag/v{STABLE_VERSION}'
+STABLE_PUBLISHED = '2026-12-21'
 PRERELEASE_VERSION = '0.32.20'
 PRERELEASE_BUILD = '265'
 PRERELEASE_PUBLISHED = '2026-12-31'
@@ -33,7 +37,8 @@ def shell(lang, title, description, content, path=''):
 
     other = t('ru', 'en')
     switch = t('Русский', 'English')
-    github_download = t('Download on GitHub', 'Скачать с GitHub')
+    download_section = (home(lang) if path else '') + '#download'
+    download_label = t('Download for Mac', 'Скачать для Mac')
     url = ORIGIN + home(lang) + path
     links = [
         ('displays', t('Displays', 'Мониторы')),
@@ -50,7 +55,8 @@ def shell(lang, title, description, content, path=''):
     }
     if not path:
         structured.update(applicationCategory='UtilitiesApplication', operatingSystem='macOS 15+ (Apple silicon)',
-                          softwareVersion=VERSION, downloadUrl=DOWNLOAD, license=f'{REPO}/blob/main/LICENSE')
+                          softwareVersion=VERSION, datePublished=PUBLISHED, downloadUrl=DOWNLOAD,
+                          license=f'{REPO}/blob/main/LICENSE')
     return f"""<!doctype html>
 <html lang="{lang}">
 <head>
@@ -77,7 +83,7 @@ def shell(lang, title, description, content, path=''):
     <a class="brand" href="{home(lang)}">Selective Remote</a>
     <nav class="site-nav" aria-label="{t('Main navigation', 'Главное меню')}">{nav}</nav>
     <a class="lang" href="{home(other)}{path}" hreflang="{other}" lang="{other}" aria-label="{switch} ({other.upper()})"><span>{switch}</span><b>{other.upper()}</b></a>
-    <a class="button primary download header-download" href="{DOWNLOAD}">{github_download}</a>
+    <a class="button primary download header-download" href="{download_section}">{download_label}</a>
     <button class="menu-button" type="button" aria-controls="site-menu" aria-expanded="false" aria-label="{t('Menu', 'Меню')}">☰</button>
   </div>
   <nav class="menu-panel" id="site-menu" data-open="false" aria-label="{t('Navigation', 'Навигация')}">{nav}<a href="{REPO}">GitHub</a></nav>
@@ -91,7 +97,7 @@ def shell(lang, title, description, content, path=''):
   <a href="{REPO}/blob/main/LICENSE">MIT</a>
   <a href="{REPO}/blob/main/SUPPORT.md">{t('Support the project', 'Поддержать проект')}</a>
   <a href="https://t.me/SelectiveRemoteApp">Telegram</a>
-  <a class="download" href="{DOWNLOAD}">{github_download} ↗</a>
+  <a class="download" href="{download_section}">{download_label}</a>
 </footer>
 </body>
 </html>
@@ -163,18 +169,18 @@ def page(lang):
 </section>
 <section class="wrap split" id="download">
   <div>
-    <p class="eyebrow">Selective Remote Community</p>
+    <p class="eyebrow">Selective Remote Community · GitHub Latest</p>
     <h2>{t('Download for Mac', 'Скачать для Mac')}</h2>
-    <p class="version"><a href="{DOWNLOAD}">{VERSION} ({BUILD})</a> · <time datetime="{PUBLISHED}">{t('December 21, 2026', '21 декабря 2026')}</time></p>
+    <p class="version">{VERSION} ({BUILD}) · <time datetime="{PUBLISHED}">{t('December 31, 2026', '31 декабря 2026')}</time></p>
     <p>Apple silicon · {t('macOS 15 or later', 'macOS 15 или новее')}</p>
+    <p><strong>{t('Gatekeeper blocked the first launch of build 267.', 'Gatekeeper заблокировал первый запуск сборки 267.')}</strong> {t('In our macOS 26.6.2 test, Safari downloaded the DMG from a local server (127.0.0.1) and macOS applied quarantine automatically. This build has an ad hoc signature and no Apple notarization. Keep your working copy and leave macOS security protections in place.', 'В тесте на macOS 26.6.2 мы скачали DMG через Safari с локального сервера (127.0.0.1). Система автоматически пометила файл как загруженный из сети. Подпись ad hoc, без нотарификации Apple. Сохраните рабочую копию и не обходите защиту macOS.')}</p>
     <div class="actions">
-      <a class="button primary download" href="{DOWNLOAD}">{t('Get the stable release', 'Стабильная версия')} ↗</a>
+      <a class="button primary download" href="{DOWNLOAD}">{t('Download', 'Скачать')} {VERSION} ({BUILD}) ↗</a>
       <a class="link" href="{changes}">{t('Changelog', 'История изменений')} →</a>
     </div>
     <aside class="prerelease" aria-labelledby="prerelease-title">
-      <p class="eyebrow">{t('Limited Community preview · Manual install', 'Ограниченный предрелиз Community · Установка вручную')} · <time datetime="{PRERELEASE_PUBLISHED}">{t('Dec 31, 2026', '31 декабря 2026')}</time></p>
+      <p class="eyebrow">{t('Previous preview', 'Предыдущий предрелиз')} · <time datetime="{PRERELEASE_PUBLISHED}">{t('Dec 31, 2026', '31 декабря 2026')}</time></p>
       <h3 id="prerelease-title"><a href="{prerelease}">{t('SFTP and SSH', 'SFTP и SSH')} <span>· {PRERELEASE_VERSION} ({PRERELEASE_BUILD}) ↗</span></a></h3>
-      <p>{t('<strong>Gatekeeper blocked the first launch</strong> after a Safari download in our macOS 26.6.2 test. This build has an ad hoc signature and no Apple notarization. Keep your working copy and leave security settings unchanged.', '<strong>Gatekeeper заблокировал первый запуск</strong> после загрузки через Safari в тесте на macOS 26.6.2. Подпись ad hoc, без нотарификации Apple. Сохраните рабочую версию и не меняйте настройки безопасности.')}</p>
       <p>{t('<strong>Live RDP was not tested on 265.</strong> The DMG and SHA-256 are on GitHub.', '<strong>Подключение по RDP на 265 не проверяли.</strong> DMG и SHA-256 доступны на GitHub.')}</p>
       <p>{t('SFTP keeps the original file until its replacement finishes downloading. Retry starts over. Quitting closes SFTP connections through Jump while independent SSH sessions stay open.', 'При замене файла по SFTP оригинал сохраняется до конца скачивания. Повтор начинается заново. При выходе соединения SFTP через Jump закрываются, независимые сеансы SSH продолжают работать.')}</p>
       <details>
@@ -189,10 +195,11 @@ def page(lang):
     </aside>
   </div>
   <div class="install">
-    <h3>{t('Install Stable (ARM64)', 'Установка стабильной версии (ARM64)')}</h3>
+    <h3>{t('Manual installation (ARM64)', 'Установка вручную (ARM64)')}</h3>
     <p>{t('Download the DMG and its SHA-256 file from the same release. Verify the checksum, quit Selective Remote, then drag the app into Applications in Finder.', 'Скачайте DMG и файл SHA-256 из одного релиза. Сверьте контрольную сумму, закройте Selective Remote и перетащите приложение из образа в «Программы» через Finder.')}</p>
-    <p>{t('This Community build uses an ad hoc signature and has no Apple notarization. macOS may block the first launch.', 'У этой сборки Community подпись ad hoc без нотарификации Apple. macOS может заблокировать первый запуск.')}</p>
-    <a class="link" href="{DOWNLOAD}">{t('DMG, SHA-256 and release notes for', 'DMG, SHA-256 и описание версии')} {VERSION} ↗</a>
+    <p>{t('In a separate test, we installed build 267 directly from the DMG into /Applications. With Local Network access enabled, we verified a local RDP connection on one virtual display, keyboard input, reconnection and session exit.', 'В отдельном тесте мы установили сборку 267 напрямую из DMG в /Applications. С разрешением «Локальная сеть» на одном виртуальном экране проверили подключение по RDP в локальной сети, ввод с клавиатуры, переподключение и выход из сеанса.')}</p>
+    <p class="version">{t('The signed Stable feed still points to', 'В подписанном канале Stable остаётся версия')} <a href="{STABLE}">{STABLE_VERSION} ({STABLE_BUILD})</a> · <time datetime="{STABLE_PUBLISHED}">{t('December 21, 2026', '21 декабря 2026')}</time></p>
+    <p>{t('The app may also offer a manual download from GitHub.', 'Приложение также может предложить скачать версию с GitHub для ручной установки.')}</p>
   </div>
 </section>
 <section class="optional" id="cloud"><div class="wrap split">

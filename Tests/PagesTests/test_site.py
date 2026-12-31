@@ -15,7 +15,8 @@ PAGES = [ROOT / 'index.html', ROOT / 'ru' / 'index.html']
 GUIDES = ['multi-monitor-rdp-macos.html', 'server-to-server-sftp-macos.html']
 ALL_PAGES = PAGES + [page.parent / 'guides' / guide for page in PAGES for guide in GUIDES]
 SECTIONS = ['product', 'displays', 'workspace', 'tools', 'download', 'cloud', 'teams', 'security', 'guides', 'about']
-RELEASE = 'https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.17'
+RELEASE = 'https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.20'
+STABLE = 'https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.17'
 PREVIEW = 'https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.20-preview.265'
 
 class Tags(HTMLParser):
@@ -59,25 +60,67 @@ class SiteTests(unittest.TestCase):
                 self.assertTrue(any(t=='a' and a.get('href')=='#main' for t,a in tags))
                 self.assertFalse(any(t=='a' and 'README' in a.get('href','') for t,a in tags))
 
-    def test_downloads_point_to_pinned_stable_release(self):
+    def test_downloads_route_through_localized_notice(self):
         for page in ALL_PAGES:
             with self.subTest(page=page):
                 tags=self.parsed(page).tags
                 downloads=[a for t,a in tags if t=='a' and 'download' in a.get('class','').split()]
-                self.assertGreaterEqual(len(downloads),2)
-                self.assertTrue(all(a.get('href')==RELEASE for a in downloads))
+                lang = next(a['lang'] for t, a in tags if t == 'html')
+                home = '/Selective-Remote/ru/' if lang == 'ru' else '/Selective-Remote/'
+                section = '#download' if page in PAGES else home + '#download'
+                expected = [section, RELEASE, section] if page in PAGES else [section, section]
+                self.assertEqual([a['href'] for a in downloads], expected)
                 content = page.read_text()
                 for stale in ('releases/latest', 'v0.31.0', 'coming in 0.32', 'скоро в 0.32'):
                     self.assertNotIn(stale, content.lower())
                 self.assertNotIn('releases/download/v0.32', content)
                 self.assertFalse(any(a.get('http-equiv','').lower()=='refresh' for t,a in tags))
 
-    def test_readmes_separate_stable_from_manual_preview(self):
-        for name in ('README.md', 'README_EN.md'):
+    def test_manual_install_warning_precedes_release_links(self):
+        for page, name, terms in (
+            (PAGES[0], 'README_EN.md', ('no Apple notarization', 'Gatekeeper blocked the first launch of build 267',
+                                        'quarantine automatically', 'Keep your working copy')),
+            (PAGES[1], 'README.md', ('без нотарификации Apple', 'Gatekeeper заблокировал первый запуск сборки 267',
+                                     'автоматически пометила файл', 'Сохраните рабочую копию')),
+        ):
+            for path in (page, ROOT.parent / name):
+                with self.subTest(path=path):
+                    text = path.read_text()
+                    body = text.split('<body>', 1)[-1]
+                    before_link = body.split('https://github.com/PastFly/Selective-Remote/releases/', 1)[0]
+                    for term in ('ad hoc', 'Safari', '127.0.0.1', 'macOS 26.6.2', *terms):
+                        self.assertIn(term, before_link)
+                    self.assertIn('GitHub Latest', body)
+                    self.assertIn('signed Stable feed' if page == PAGES[0] else 'подписанном канале Stable', body)
+                    self.assertIn('may also offer a manual download' if page == PAGES[0] else 'может предложить скачать', body)
+
+    def test_rdp_evidence_is_for_a_separate_install(self):
+        for page, name, terms in (
+            (PAGES[0], 'README_EN.md', ('separate test', 'directly from the DMG', 'Local Network',
+                                        'one virtual display', 'keyboard input', 'reconnection', 'session exit')),
+            (PAGES[1], 'README.md', ('отдельном тесте', 'напрямую из DMG', 'Локальная сеть',
+                                     'одном виртуальном экране', 'ввод', 'переподключение', 'выход из сеанса')),
+        ):
+            for path in (page, ROOT.parent / name):
+                with self.subTest(path=path):
+                    content = path.read_text()
+                    evidence = [line for line in content.splitlines() if '267' in line and '/Applications' in line]
+                    self.assertEqual(len(evidence), 1)
+                    line = evidence[0]
+                    for term in ('RDP', *terms):
+                        self.assertIn(term, line)
+                    self.assertNotIn('0x112F', line)
+                    self.assertNotIn('243', line)
+
+    def test_readmes_separate_manual_install_stable_and_preview(self):
+        for name, heading in (('README.md', 'Установка'), ('README_EN.md', 'Installation')):
             with self.subTest(name=name):
                 content = (ROOT.parent / name).read_text()
-                self.assertIn(f'href="{RELEASE}"', content)
-                self.assertIn(f'0.32.17 (213)]({RELEASE})', content)
+                self.assertIn(f'href="#{heading.lower()}"', content)
+                self.assertIn(f'## {heading}\n', content)
+                self.assertIn('31 декабря 2026' if name == 'README.md' else 'December 31, 2026', content)
+                self.assertIn(f'0.32.20 (267)]({RELEASE})', content)
+                self.assertIn(f'0.32.17 (213)]({STABLE})', content)
                 self.assertIn(f'0.32.20 (265)]({PREVIEW})', content)
                 self.assertNotIn('releases/latest', content)
 
@@ -93,11 +136,15 @@ class SiteTests(unittest.TestCase):
                 html = page.read_text()
                 metadata = json.loads(html.split('<script type="application/ld+json">', 1)[1].split('</script>', 1)[0])
                 self.assertEqual(metadata['downloadUrl'], RELEASE)
-                self.assertEqual(metadata['softwareVersion'], '0.32.17')
+                self.assertEqual(metadata['softwareVersion'], '0.32.20')
+                self.assertEqual(metadata['datePublished'], '2026-12-31')
+                self.assertIn('0.32.20 (267) · <time datetime="2026-12-31">', html)
+                self.assertIn(f'href="{STABLE}"', html)
                 block = html.split('<aside class="prerelease"', 1)[1].split('</aside>', 1)[0]
-                self.assertIn(PREVIEW, block)
-                self.assertNotIn(RELEASE, block)
-                self.assertIn('Manual install' if page == PAGES[0] else 'Установка вручную', block)
+                self.assertIn(f'href="{PREVIEW}"', block)
+                self.assertNotIn(f'href="{RELEASE}"', block)
+                self.assertNotIn(f'href="{STABLE}"', block)
+                self.assertIn('Previous preview' if page == PAGES[0] else 'Предыдущий предрелиз', block)
                 self.assertIn('Worksets' if page == PAGES[0] else 'Рабочие наборы', block)
                 self.assertIn('macOS', block)
                 self.assertIn('SHA-256', block)
@@ -110,14 +157,12 @@ class SiteTests(unittest.TestCase):
                 self.assertIn('~/Applications', block)
                 self.assertIn('from /Applications' if page == PAGES[0] else 'из /Applications', block)
                 self.assertIn('Local Network' if page == PAGES[0] else 'локальной сети', block)
-                self.assertIn('Install Stable' if page == PAGES[0] else 'Установка стабильной версии', html)
+                self.assertIn('Manual installation' if page == PAGES[0] else 'Установка вручную', html)
 
     def test_preview_shows_limits_before_optional_details(self):
         for page, terms in zip(PAGES, (
-            ('Limited', 'Gatekeeper blocked', 'Safari', 'no Apple notarization',
-             'Live RDP was not tested on 265', 'Retry starts over'),
-            ('Ограниченный', 'Gatekeeper заблокировал', 'Safari', 'без нотарификации Apple',
-             'RDP на 265 не проверяли', 'Повтор начинается заново'),
+            ('Previous preview', 'Live RDP was not tested on 265', 'Retry starts over'),
+            ('Предыдущий предрелиз', 'RDP на 265 не проверяли', 'Повтор начинается заново'),
         )):
             with self.subTest(page=page):
                 block = page.read_text().split('<aside class="prerelease"', 1)[1].split('</aside>', 1)[0]
@@ -155,10 +200,11 @@ class SiteTests(unittest.TestCase):
         for page in PAGES:
             with self.subTest(page=page):
                 links = self.parsed(page).links
-                local, = [text.rstrip(' ↓') for a, text in links if a['href'] == '#download']
+                local = [text.rstrip(' ↓') for a, text in links if a['href'] == '#download']
                 external = [text.rstrip(' ↗') for a, text in links if a['href'] == RELEASE]
                 self.assertTrue(local)
-                self.assertNotIn(local, external)
+                self.assertTrue(external)
+                self.assertTrue(set(local).isdisjoint(external))
 
     def test_local_links_images_and_alt_text(self):
         for page in ALL_PAGES:
@@ -232,7 +278,9 @@ class SiteTests(unittest.TestCase):
             self.assertIn('0.32.17 (213)', html)
             self.assertIn('datetime="2026-12-21"', html)
             stable_links = [a['href'] for a, text in self.parsed(page).links if '0.32.17' in text]
-            self.assertEqual(stable_links, [RELEASE, RELEASE])
+            self.assertEqual(stable_links, [STABLE])
+            release_links = [a['href'] for a, text in self.parsed(page).links if '0.32.20 (267)' in text]
+            self.assertEqual(release_links, [RELEASE])
             self.assertIn('CHANGELOG_EN.md' if lang == 'en' else 'CHANGELOG.md', html)
             self.assertIn(f'docs/FEATURES-{lang.upper()}.md', html)
             self.assertIn('two of three physical displays' if lang == 'en' else 'два из трёх физических экранов', html)

@@ -12,7 +12,7 @@
 <meta property="og:url" content="https://pastfly.github.io/Selective-Remote/ru/">
 <meta property="og:title" content="Selective Remote — RDP на нескольких мониторах, SSH и SFTP для Mac">
 <meta property="og:description" content="Выберите два внешних монитора для одного сеанса Windows по RDP. Оставьте SSH, SFTP и приложения Mac на экране MacBook.">
-<script type="application/ld+json">{"@context": "https://schema.org", "@type": "SoftwareApplication", "name": "Selective Remote", "inLanguage": "ru", "url": "https://pastfly.github.io/Selective-Remote/ru/", "description": "Выберите два внешних монитора для одного сеанса Windows по RDP. Оставьте SSH, SFTP и приложения Mac на экране MacBook.", "applicationCategory": "UtilitiesApplication", "operatingSystem": "macOS 15+ (Apple silicon)", "softwareVersion": "0.32.17", "downloadUrl": "https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.17", "license": "https://github.com/PastFly/Selective-Remote/blob/main/LICENSE"}</script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "SoftwareApplication", "name": "Selective Remote", "inLanguage": "ru", "url": "https://pastfly.github.io/Selective-Remote/ru/", "description": "Выберите два внешних монитора для одного сеанса Windows по RDP. Оставьте SSH, SFTP и приложения Mac на экране MacBook.", "applicationCategory": "UtilitiesApplication", "operatingSystem": "macOS 15+ (Apple silicon)", "softwareVersion": "0.32.20", "datePublished": "2026-12-31", "downloadUrl": "https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.20", "license": "https://github.com/PastFly/Selective-Remote/blob/main/LICENSE"}</script>
 <link rel="icon" href="/Selective-Remote/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/Selective-Remote/site.css">
 <script src="/Selective-Remote/site.js" defer></script>
@@ -24,7 +24,7 @@
     <a class="brand" href="/Selective-Remote/ru/">Selective Remote</a>
     <nav class="site-nav" aria-label="Главное меню"><a href="#displays">Мониторы</a><a href="#tools">SSH &amp; SFTP</a><a href="#cloud">Cloud</a><a href="#guides">Руководства</a></nav>
     <a class="lang" href="/Selective-Remote/" hreflang="en" lang="en" aria-label="English (EN)"><span>English</span><b>EN</b></a>
-    <a class="button primary download header-download" href="https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.17">Скачать с GitHub</a>
+    <a class="button primary download header-download" href="#download">Скачать для Mac</a>
     <button class="menu-button" type="button" aria-controls="site-menu" aria-expanded="false" aria-label="Меню">☰</button>
   </div>
   <nav class="menu-panel" id="site-menu" data-open="false" aria-label="Навигация"><a href="#displays">Мониторы</a><a href="#tools">SSH &amp; SFTP</a><a href="#cloud">Cloud</a><a href="#guides">Руководства</a><a href="https://github.com/PastFly/Selective-Remote">GitHub</a></nav>
@@ -84,18 +84,18 @@
 </section>
 <section class="wrap split" id="download">
   <div>
-    <p class="eyebrow">Selective Remote Community</p>
+    <p class="eyebrow">Selective Remote Community · GitHub Latest</p>
     <h2>Скачать для Mac</h2>
-    <p class="version"><a href="https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.17">0.32.17 (213)</a> · <time datetime="2026-12-21">21 декабря 2026</time></p>
+    <p class="version">0.32.20 (267) · <time datetime="2026-12-31">31 декабря 2026</time></p>
     <p>Apple silicon · macOS 15 или новее</p>
+    <p><strong>Gatekeeper заблокировал первый запуск сборки 267.</strong> В тесте на macOS 26.6.2 мы скачали DMG через Safari с локального сервера (127.0.0.1). Система автоматически пометила файл как загруженный из сети. Подпись ad hoc, без нотарификации Apple. Сохраните рабочую копию и не обходите защиту macOS.</p>
     <div class="actions">
-      <a class="button primary download" href="https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.17">Стабильная версия ↗</a>
+      <a class="button primary download" href="https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.20">Скачать 0.32.20 (267) ↗</a>
       <a class="link" href="https://github.com/PastFly/Selective-Remote/blob/main/CHANGELOG.md">История изменений →</a>
     </div>
     <aside class="prerelease" aria-labelledby="prerelease-title">
-      <p class="eyebrow">Ограниченный предрелиз Community · Установка вручную · <time datetime="2026-12-31">31 декабря 2026</time></p>
+      <p class="eyebrow">Предыдущий предрелиз · <time datetime="2026-12-31">31 декабря 2026</time></p>
       <h3 id="prerelease-title"><a href="https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.20-preview.265">SFTP и SSH <span>· 0.32.20 (265) ↗</span></a></h3>
-      <p><strong>Gatekeeper заблокировал первый запуск</strong> после загрузки через Safari в тесте на macOS 26.6.2. Подпись ad hoc, без нотарификации Apple. Сохраните рабочую версию и не меняйте настройки безопасности.</p>
       <p><strong>Подключение по RDP на 265 не проверяли.</strong> DMG и SHA-256 доступны на GitHub.</p>
       <p>При замене файла по SFTP оригинал сохраняется до конца скачивания. Повтор начинается заново. При выходе соединения SFTP через Jump закрываются, независимые сеансы SSH продолжают работать.</p>
       <details>
@@ -110,10 +110,11 @@
     </aside>
   </div>
   <div class="install">
-    <h3>Установка стабильной версии (ARM64)</h3>
+    <h3>Установка вручную (ARM64)</h3>
     <p>Скачайте DMG и файл SHA-256 из одного релиза. Сверьте контрольную сумму, закройте Selective Remote и перетащите приложение из образа в «Программы» через Finder.</p>
-    <p>У этой сборки Community подпись ad hoc без нотарификации Apple. macOS может заблокировать первый запуск.</p>
-    <a class="link" href="https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.17">DMG, SHA-256 и описание версии 0.32.17 ↗</a>
+    <p>В отдельном тесте мы установили сборку 267 напрямую из DMG в /Applications. С разрешением «Локальная сеть» на одном виртуальном экране проверили подключение по RDP в локальной сети, ввод с клавиатуры, переподключение и выход из сеанса.</p>
+    <p class="version">В подписанном канале Stable остаётся версия <a href="https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.17">0.32.17 (213)</a> · <time datetime="2026-12-21">21 декабря 2026</time></p>
+    <p>Приложение также может предложить скачать версию с GitHub для ручной установки.</p>
   </div>
 </section>
 <section class="optional" id="cloud"><div class="wrap split">
@@ -147,7 +148,7 @@
   <a href="https://github.com/PastFly/Selective-Remote/blob/main/LICENSE">MIT</a>
   <a href="https://github.com/PastFly/Selective-Remote/blob/main/SUPPORT.md">Поддержать проект</a>
   <a href="https://t.me/SelectiveRemoteApp">Telegram</a>
-  <a class="download" href="https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.17">Скачать с GitHub ↗</a>
+  <a class="download" href="#download">Скачать для Mac</a>
 </footer>
 </body>
 </html>
