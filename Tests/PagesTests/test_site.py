@@ -71,7 +71,7 @@ class SiteTests(unittest.TestCase):
                 self.assertFalse(any(a.get('http-equiv','').lower()=='refresh' for t,a in tags))
 
     def test_manual_prerelease_keeps_stable_download_separate(self):
-        prerelease = 'https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.19-preview.243'
+        prerelease = 'https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.20-preview.265'
         for page in PAGES:
             with self.subTest(page=page):
                 links = self.parsed(page).links
@@ -79,7 +79,7 @@ class SiteTests(unittest.TestCase):
                 self.assertEqual(len(alternate), 1)
                 attrs, label = alternate[0]
                 self.assertNotIn('download', attrs.get('class', '').split())
-                self.assertIn('0.32.19 (243)', label)
+                self.assertIn('0.32.20 (265)', label)
                 html = page.read_text()
                 self.assertIn(f'"downloadUrl": "{RELEASE}"', html)
                 block = html.split('<aside class="prerelease"', 1)[1].split('</aside>', 1)[0]
@@ -92,11 +92,31 @@ class SiteTests(unittest.TestCase):
                 self.assertIn('0.32.17 (213)', html)
                 self.assertIn('datetime="2026-12-21"', html)
                 self.assertIn('⌘K', block)
-                self.assertIn('datetime="2026-12-25"', block)
+                self.assertIn('datetime="2026-12-31"', block)
+                self.assertIn('Dec 31, 2026' if page == PAGES[0] else '31 декабря 2026', block)
+                self.assertNotIn('v0.32.19-preview.243', block)
                 self.assertIn('~/Applications', block)
                 self.assertIn('from /Applications' if page == PAGES[0] else 'из /Applications', block)
                 self.assertIn('Local Network' if page == PAGES[0] else 'локальной сети', block)
                 self.assertIn('Install Stable' if page == PAGES[0] else 'Установка стабильной версии', html)
+
+    def test_preview_shows_limits_before_optional_details(self):
+        for page, terms in zip(PAGES, (
+            ('Limited', 'Gatekeeper blocked', 'Safari', 'no Apple notarization',
+             'Live RDP was not tested on 265', 'Retry starts over'),
+            ('Ограниченный', 'Gatekeeper заблокировал', 'Safari', 'без нотарификации Apple',
+             'RDP на 265 не проверяли', 'Повтор начинается заново'),
+        )):
+            with self.subTest(page=page):
+                block = page.read_text().split('<aside class="prerelease"', 1)[1].split('</aside>', 1)[0]
+                visible, details = block.split('<details>', 1)
+                for term in terms:
+                    self.assertIn(term, visible)
+                self.assertIn('0.32.19 (243)', details)
+                self.assertIn('SFTP', visible)
+                self.assertIn('Jump', visible)
+                self.assertIn('SHA-256', visible)
+                self.assertNotIn('releases/latest', block)
 
     def test_manual_prerelease_explains_sftp_selection_and_retry(self):
         for page, terms in zip(PAGES, (

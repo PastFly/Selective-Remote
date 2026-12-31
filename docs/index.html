@@ -93,13 +93,20 @@
       <a class="link" href="https://github.com/PastFly/Selective-Remote/blob/main/CHANGELOG_EN.md">Changelog →</a>
     </div>
     <aside class="prerelease" aria-labelledby="prerelease-title">
-      <p class="eyebrow">Community pre-release · Manual install · <time datetime="2026-12-25">Dec 25, 2026</time></p>
-      <h3 id="prerelease-title"><a href="https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.19-preview.243">Worksets <span>· 0.32.19 (243) ↗</span></a></h3>
-      <p>Group RDP, SSH and SFTP profiles by task. Press ⌘K to preview a workset and choose a connection.</p>
-      <p>Copy or drag a file from the server to your Mac over SFTP. The file list updates when the download finishes. Your current folder, filter, sort order and selection stay in place.</p>
-      <p><strong>Keep both</strong> saves a separate copy. <strong>Skip</strong> leaves a matching file out of the queue. Both check transfers in other tabs and files hidden by the filter. If another transfer used that path, choose a new name before retrying.</p>
-      <p><strong>Local RDP.</strong> In an upgrade test on macOS 26.6.2, RDP failed from /Applications. From ~/Applications it worked after we granted Local Network access and retried. Keep your working copy until you test the connection.</p>
-      <p>DMG and SHA-256 on GitHub. macOS may block the first launch.</p>
+      <p class="eyebrow">Limited Community preview · Manual install · <time datetime="2026-12-31">Dec 31, 2026</time></p>
+      <h3 id="prerelease-title"><a href="https://github.com/PastFly/Selective-Remote/releases/tag/v0.32.20-preview.265">SFTP and SSH <span>· 0.32.20 (265) ↗</span></a></h3>
+      <p><strong>Gatekeeper blocked the first launch</strong> after a Safari download in our macOS 26.6.2 test. This build has an ad hoc signature and no Apple notarization. Keep your working copy and leave security settings unchanged.</p>
+      <p><strong>Live RDP was not tested on 265.</strong> The DMG and SHA-256 are on GitHub.</p>
+      <p>SFTP keeps the original file until its replacement finishes downloading. Retry starts over. Quitting closes SFTP connections through Jump while independent SSH sessions stay open.</p>
+      <details>
+        <summary>SFTP transfers and Worksets</summary>
+        <p>After a download the list refreshes without changing the folder, filter, sort order and selection. Press ⌘K to preview a workset and choose a connection.</p>
+        <p><strong>Keep both</strong> saves a separate copy. <strong>Skip</strong> leaves a matching file out of the queue. Both check transfers in other tabs and files hidden by the filter. If another transfer used that path, choose a new name before retrying.</p>
+      </details>
+      <details>
+        <summary>Local RDP in 0.32.19 (243)</summary>
+        <p>In one macOS 26.6.2 test, RDP failed from /Applications even with Local Network access enabled. From ~/Applications it worked after permission and retry. The cause remains unknown.</p>
+      </details>
     </aside>
   </div>
   <div class="install">
